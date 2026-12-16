@@ -150,6 +150,12 @@ export async function streamChat(
   try {
     const extrasWanted = !noExtras.has(req.providerId)
     const body = buildOpenAIBody(req, messages, { extras: extrasWanted })
+    // row 80: a loopback engine is asked for its prompt progress
+    // (llama.cpp server README: `return_progress` "Include prompt processing
+    // progress in stream mode", read 2026-12-16; Strata ignores unknown
+    // fields, the Strata README). The plain body never
+    // carries it, so a server that answers 400 gets the retry without it.
+    if (req.promptProgress === true && extrasWanted) body['return_progress'] = true
     const plain = buildOpenAIBody(req, messages, { extras: false })
     let res = await post(body)
     // row 13 (f): 400 inaintea stream-ului, pe un request care purta macar un
@@ -199,6 +205,13 @@ export async function streamChat(
       if (obj['error']) {
         const e = obj['error'] as { message?: string } | string
         throw new Error(typeof e === 'string' ? e : (e.message ?? 'engine error'))
+      }
+      // row 80: llama.cpp's prompt progress ("contained inside
+      // prompt_progress with 4 values: total, cache, processed, and
+      // time_ms", server README); read where the chunk carries it
+      const pp = obj['prompt_progress'] as { total?: unknown; cache?: unknown; processed?: unknown } | undefined
+      if (pp && typeof pp === 'object' && typeof pp.total === 'number' && typeof pp.processed === 'number' && pp.total > 0) {
+        send({ requestId: req.requestId, done: false, promptProgress: { total: pp.total, cache: typeof pp.cache === 'number' ? pp.cache : 0, processed: pp.processed } })
       }
       const usage = obj['usage'] as
         | { completion_tokens?: number; prompt_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } }

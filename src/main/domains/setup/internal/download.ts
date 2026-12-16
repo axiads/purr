@@ -12,11 +12,12 @@
  */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, rename, rm, stat, statfs } from 'node:fs/promises'
+import { mkdir, rm, stat, statfs } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fetchSource } from './sourceOrigin'
+import { renameRetry } from '../../../lib/fsRetry'
 
 export interface DownloadSpec {
   url: string
@@ -183,6 +184,7 @@ export async function download(
     await rm(part, { force: true })
     throw new Error(CHECKSUM_MISMATCH_MESSAGE)
   }
-  await rename(part, spec.dest)
+  // row 79 (O4): an antivirus scanning the fresh download holds it for a moment
+  await renameRetry(part, spec.dest)
   onProgress(total ?? 0, total ?? 0)
 }

@@ -2,11 +2,12 @@
  * Procesul principal: fereastra desktop, IPC-ul securizat, exportul PDF
  * (printToPDF intr-o fereastra ascunsa) si registrul handlerelor.
  */
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import { join, basename } from 'node:path'
 import type { AgentEvent, AgentStartRequest, UndoResult } from '../shared/contracts/agent'
 import { safeExternalUrl } from '../shared/links'
+import { allowSubframeNavigation } from '../shared/pdfView'
 import { isTerminalAgentEvent } from '../shared/runLifecycle'
 // the domains (src/main/domains/*): app wiring imports only their public entries
 import { applyChatSummary, confirmAgentRun, extractFactsForSession, handleRunDiffRequest, handleUndoRequest, processRegistry, SenderRuns, startAgentRun, steerAgentRun, stopAgentRun, type RunRoute } from './domains/agent-runtime/index'
@@ -31,7 +32,7 @@ import {
   type ExportFormat,
   type ExportSource,
 } from './domains/documents/index'
-import { lockRendererNetwork, lockWebRtc, regArtifacts, regExplorer, registerArtifactScheme, regProjects, regScm, setupArtifactProtocol } from './domains/documents/ipc'
+import { lockRendererNetwork, lockWebRtc, regArtifacts, regExplorer, registerArtifactScheme, regProjects, regScm, setupArtifactProtocol, setupPdfProtocol, regPdfTest } from './domains/documents/ipc'
 import { hasLiveServers, shutdownAll } from './domains/extensions/index'
 import { regMcp, regSkills } from './domains/extensions/ipc'
 import { isProtectedPath } from './domains/safety/index'
@@ -42,6 +43,17 @@ import { getSetupManager } from './domains/setup/index'
 import { regSetup } from './domains/setup/ipc'
 import { applyUpdateSetting, stopUpdates } from './domains/updates/index'
 import { initUpdates } from './domains/updates/ipc'
+import { appMenuTemplate } from './lib/appMenu'
+import { withMacToolPaths } from './lib/macPath'
+import { createQuitSequence } from './lib/quitSequence'
+
+// row 79 (O5): an app started from Finder gets launchd's PATH, without the
+// Homebrew folders a shell config adds; append them (macOS only) before any
+// tool, engine or MCP server is spawned (lib/macPath.ts)
+{
+  const p = withMacToolPaths(process.env['PATH'], process.platform)
+  if (p !== undefined) process.env['PATH'] = p
+}
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL']
 
@@ -106,6 +118,8 @@ function createWindow(): void {
     },
   })
   mainWindow = win
+  // row 79 (O13): Windows shutdown / restart / log off (lib/quitSequence.ts)
+  win.on('session-end', () => quitSequence.onSessionEnd())
 
   if (hiddenTestMode) {
     // row 30: the window is never shown and therefore never focused; blur()
@@ -135,9 +149,18 @@ function createWindow(): void {
   // clicked link, location.href) and the artifact CSP does not govern
   // navigation: every non-main-frame navigation whose URL is not
   // purr-artifact: is prevented here, never opened externally
+  // row 77: plus the read-only purr-pdf: frame of the editor's PDF tab and,
+  // only under a purr-pdf: frame, Chromium's PDF viewer extension frame
+  // (allowSubframeNavigation in shared/pdfView.ts)
   win.webContents.on('will-frame-navigate', (details) => {
     if (details.isMainFrame) return
-    if (!details.url.startsWith('purr-artifact:')) details.preventDefault()
+    let parentUrl: string | null = null
+    try {
+      parentUrl = details.frame?.parent?.url ?? null
+    } catch {
+      parentUrl = null
+    }
+    if (!allowSubframeNavigation(details.url, parentUrl)) details.preventDefault()
   })
   // row 24 review (F2): no WebRTC UDP from this window (an artifact's
   // RTCPeerConnection is not governed by its CSP); see lockRendererNetwork
@@ -182,6 +205,28 @@ function regWinControls(): void {
     // row 47 part 2: the URLs the external-open path recorded instead of
     // opening (test mode only; the preload wires it under the same flag)
     ipcMain.handle('win:test-external-opens', () => [...testExternalOpens])
+    // row 79 (O12): the application menu as set (roles and accelerators,
+    // submenus flattened), for the runtime check of the shipped menu
+    ipcMain.handle('win:test-menu', () => {
+      const out: Array<{ label: string; role: string | null; accelerator: string | null }> = []
+      const walk = (items: Electron.MenuItem[]): void => {
+        for (const it of items) {
+          out.push({ label: it.label, role: typeof it.role === 'string' ? it.role : null, accelerator: it.accelerator ? String(it.accelerator) : null })
+          if (it.submenu) walk(it.submenu.items)
+        }
+      }
+      walk(Menu.getApplicationMenu()?.items ?? [])
+      return { packaged: app.isPackaged, items: out }
+    })
+    // row 79 (O13): Windows' session end cannot be produced on Linux; the
+    // runtime check emits the window's 'session-end' (test mode only) and
+    // watches the app save and exit through the same path
+    ipcMain.handle('win:test-session-end', () => {
+      const w = mainWindow
+      if (!w || w.isDestroyed()) return false
+      setTimeout(() => { w.emit('session-end', { preventDefault: () => undefined, reasons: ['shutdown'] }) }, 50)
+      return true
+    })
   }
 }
 
@@ -498,7 +543,8 @@ function regMemory(): void {
 
 // row 24: the privileged-scheme registration must happen ONCE, before the
 // app is ready (protocol.registerSchemesAsPrivileged); module top level is
-// the one place that runs before app.whenReady below
+// the one place that runs before app.whenReady below. Row 77: the same call
+// registers purr-pdf: too (the method may be called only once)
 registerArtifactScheme()
 
 /* Audit 55 zone 3 (F4): one purr per profile. Two processes on the same
@@ -525,6 +571,10 @@ if (singleInstance) void app.whenReady().then(async () => {
   // row 24 review (F2): the window's session reaches no non-loopback host
   // (WebRTC TURN over TCP included); main's own network is Node's
   await lockRendererNetwork(session.defaultSession)
+  // row 79 (O12): purr's own menu instead of Electron's default one (no
+  // Reload, devtools or Close accelerators in the shipped app; the Edit
+  // roles and the macOS app menu stay), lib/appMenu.ts
+  Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(process.platform, app.isPackaged)))
   regWinControls()
   regEngine(applyChatSummary)
   regAgent()
@@ -546,6 +596,10 @@ if (singleInstance) void app.whenReady().then(async () => {
   // default session) and the artifacts:serve registration channel
   setupArtifactProtocol()
   regArtifacts(hiddenTestMode)
+  // row 77: purr-pdf:// serving (read-only, scoped to a session's work
+  // folder) for the editor's PDF viewer
+  setupPdfProtocol()
+  regPdfTest(hiddenTestMode)
   // row 17: canalele setup:probe / setup:recommend / setup:catalog;
   // row 19: si setup:install/download/start/stop/remove/cancel
   regSetup()
@@ -588,58 +642,23 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-/* ---------------- quit sequence (rows 19, 26, 48, 55) ----------------
-   One sequence, two bounded holds, each taken once:
-
-   1. before-quit (cap QUIT_SHUTDOWN_CAP_MS, 8 s). The background processes
-      die with purr (row 48 part 6, whole process group). The engines purr
-      started are stopped unless "Keep engines running after purr quits" is on
-      (row 19, decision 1.5): SIGTERM, ENGINE_QUIT_GRACE_MS of grace, SIGKILL
-      of the survivors (audit 55 zone 4, F6). The MCP servers get the spec
-      shutdown when any is live (row 26 / review 26 F3: close stdin, 2 s,
-      SIGTERM, 2 s, SIGKILL; every start in flight cancelled). The store and
-      memory writes already queued are awaited too (audit 55 zone 3 F12,
-      zone 4 F5).
-   2. will-quit (cap QUIT_WRITES_CAP_MS, 2 s). The windows are closed by now,
-      so the renderer's beforeunload flush of a pending debounced save
-      (shell/persist.ts) has been sent; the quit waits until the queued
-      purr-data.json and memory.json writes land, so a save that reached main
-      is never cut off by the exit. With nothing queued it lasts one tick.
-
-   Worst case the quit is held 10 s; normally a few milliseconds. */
-const QUIT_SHUTDOWN_CAP_MS = 8000
-const QUIT_WRITES_CAP_MS = 2000
-
-function queuedWrites(): Promise<unknown> {
-  return Promise.all([pendingStoreWrites(), pendingMemoryWrites()])
-}
-
-function holdQuit(work: Promise<unknown>[], capMs: number): void {
-  const cap = new Promise<void>((resolve) => setTimeout(resolve, capMs))
-  void Promise.race([Promise.all(work.map((w) => w.catch(() => undefined))), cap]).finally(() => app.quit())
-}
-
-let shutdownHeld = false
-app.on('before-quit', (ev) => {
-  processRegistry.stopAll()
-  stopUpdates()
-  const engines = getSettings().keepEnginesRunning ? undefined : getSetupManager()?.stopEnginesNow()
-  if (shutdownHeld) {
-    void shutdownAll()
-    return
-  }
-  ev.preventDefault()
-  shutdownHeld = true
-  const holds: Promise<unknown>[] = [queuedWrites(), engines ?? Promise.resolve()]
-  if (hasLiveServers()) holds.push(shutdownAll())
-  else void shutdownAll()
-  holdQuit(holds, QUIT_SHUTDOWN_CAP_MS)
+/* ---------------- quit sequence (rows 19, 26, 48, 55, 79) ----------------
+   The sequence itself (two bounded holds: before-quit 8 s for the process
+   trees, the engines, the MCP servers and the queued writes; will-quit 2 s
+   for the writes the renderer's last flush queued) lives in
+   lib/quitSequence.ts with its documentation. Row 79 (O13): on Windows a
+   shutdown, restart or log off emits neither before-quit nor will-quit;
+   the main window's 'session-end' runs the same work (see createWindow). */
+const quitSequence = createQuitSequence({
+  stopProcesses: () => processRegistry.stopAll(),
+  stopUpdates: () => stopUpdates(),
+  stopEngines: (graceMs) => (getSettings().keepEnginesRunning ? undefined : getSetupManager()?.stopEnginesNow(graceMs)),
+  queuedWrites: () => Promise.all([pendingStoreWrites(), pendingMemoryWrites()]),
+  hasLiveServers: () => hasLiveServers(),
+  shutdownServers: () => shutdownAll(),
+  quit: () => app.quit(),
+  exit: () => app.exit(0),
+  closeWindows: () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.close() },
 })
-
-let writesDrained = false
-app.on('will-quit', (ev) => {
-  if (writesDrained) return
-  writesDrained = true
-  ev.preventDefault()
-  holdQuit([queuedWrites()], QUIT_WRITES_CAP_MS)
-})
+app.on('before-quit', (ev) => quitSequence.onBeforeQuit(ev))
+app.on('will-quit', (ev) => quitSequence.onWillQuit(ev))

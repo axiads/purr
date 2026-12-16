@@ -97,6 +97,12 @@ export function syncNewSessionButton(): void {
 }
 
 $('#btnNewSession').addEventListener('click', createSession)
+// row 78: the shortcut hint names the key of this OS (Cmd on macOS, Ctrl on
+// Windows and Linux); index.html ships the macOS glyph
+{
+  const kbd = document.querySelector('#btnNewSession kbd')
+  if (kbd && !/Mac/i.test(navigator.platform)) kbd.textContent = 'Ctrl+N'
+}
 document.addEventListener('keydown', (ev) => {
   // row 42 part 8: Ctrl/Cmd+N creates the session inside the active project
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'n') { ev.preventDefault(); createSession() }

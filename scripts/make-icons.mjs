@@ -24,9 +24,16 @@ if (!MAGICK) { console.error('ImageMagick (magick/convert) not found'); process.
 rmSync(tmp, { recursive: true, force: true });
 mkdirSync(tmp, { recursive: true });
 
-function renderPng(size) {
-  const out = join(tmp, `icon-${size}.png`);
-  execFileSync(MAGICK, [svg, '-background', 'none', '-resize', `${size}x${size}`, 'PNG32:' + out], { stdio: 'ignore' });
+// '-background none' must come BEFORE the SVG is read: placed after it, the
+// SVG is rasterised on the default white canvas and the rounded corners come
+// out opaque white (seen on macOS in 0.1.1 and 0.1.2).
+// macOS icons follow Apple's grid: the artwork is 824 px inside a 1024 px
+// canvas (about 10% transparent margin), so purr is not drawn larger than
+// the other apps in the Dock and Finder.
+function renderPng(size, macGrid = false) {
+  const out = join(tmp, `icon-${size}${macGrid ? '-mac' : ''}.png`);
+  const art = macGrid ? Math.round((size * 824) / 1024) : size;
+  execFileSync(MAGICK, ['-background', 'none', svg, '-resize', `${art}x${art}`, '-gravity', 'center', '-extent', `${size}x${size}`, 'PNG32:' + out], { stdio: 'ignore' });
   return readFileSync(out);
 }
 
@@ -35,7 +42,7 @@ function renderPng(size) {
 // produced by ImageMagick (BMP-encoded payloads); only the ICNS container
 // is assembled here with pure Node built-ins.
 {
-  execFileSync(MAGICK, [svg, '-background', 'none', '-define', 'icon:auto-resize=16,24,32,48,64,128,256', join(root, 'build', 'icon.ico')], { stdio: 'ignore' });
+  execFileSync(MAGICK, ['-background', 'none', svg, '-define', 'icon:auto-resize=16,24,32,48,64,128,256', join(root, 'build', 'icon.ico')], { stdio: 'ignore' });
   console.log('wrote build/icon.ico (16, 24, 32, 48, 64, 128, 256 px, ImageMagick ICO)');
 }
 
@@ -49,7 +56,7 @@ const ICNS_ENTRIES = [
   ['ic10', 1024],
 ];
 {
-  const entries = ICNS_ENTRIES.map(([type, size]) => ({ type, data: renderPng(size) }));
+  const entries = ICNS_ENTRIES.map(([type, size]) => ({ type, data: renderPng(size, true) }));
   const total = 8 + entries.reduce((n, e) => n + 8 + e.data.length, 0);
   const head = Buffer.alloc(8);
   head.write('icns', 0, 'ascii');

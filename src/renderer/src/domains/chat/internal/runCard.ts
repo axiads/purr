@@ -9,7 +9,9 @@ import { renderCodeTokens } from '../../../highlight'
 import { setConfirmAnswer } from '../../../agentView'
 import { fileIconSvg, fileIcon } from '../../../fileIcons'
 import { openEditorFile, openRunDiff } from '../../workspace'
-import { stopRun, undoRunChanges } from './runActions'
+import { undoRunChanges } from './runActions'
+import { restartManaged } from '../../providers'
+import { waitingLine, toolWaitLabel } from '../../../../../shared/runWait'
 import { visiblePlanSteps, stepInner, progressOf, renderActivitySection, retryRun, markRunInactive } from './runActivity'
 import { renderMessages } from './messages'
 import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
@@ -51,13 +53,8 @@ export function renderRun(m: RunMsg): HTMLElement {
     <span class="run-meta mono">
       ${stats.map((st) => `<span><b data-role="${st.role}">${esc(st.value)}</b> ${esc(st.unit)}</span>`).join('')}
     </span>`
-  if (m.status === 'running') {
-    const stop = document.createElement('button')
-    stop.className = 'link-stop'
-    stop.textContent = 'Stop'
-    stop.addEventListener('click', () => stopRun(m))
-    top.appendChild(stop)
-  }
+  // row 80: Stop lives in ONE place, the composer's Stop button (Esc);
+  // the card header no longer carries a second plain-text Stop
   card.appendChild(top)
 
   // row 48 part 8: the horizontal stepper is for the model's PLAN steps only
@@ -90,8 +87,30 @@ export function renderRun(m: RunMsg): HTMLElement {
   bar.className = 'run-bar'
   const fill = document.createElement('div')
   fill.style.width = (m.status === 'done' ? 100 : progressOf(m)) + '%'
+  // row 80: while the engine reads the prompt the bar shows its percent
+  // when the engine reports one, else it pulses (the existing keyframes):
+  // the card never sits still while the run waits
+  const w = m.status === 'running' ? m.wait ?? null : null
+  if (w && (w.phase === 'reading' || w.phase === 'retry')) {
+    if (typeof w.progress === 'number') fill.style.width = Math.round(w.progress * 100) + '%'
+    else { fill.style.width = '100%'; fill.style.animation = 'pulse 1.6s ease-in-out infinite' }
+  }
   bar.appendChild(fill)
   card.appendChild(bar)
+  // row 80: the phase line - what the run waits for, with the elapsed
+  // time, for every engine (purr's own timing): 'Reading your request
+  // (7,400 tokens)... 34 s', 'Writing... 18.2 tok/s', the running tool.
+  // The 1 s ticker (tickRunWaits) refreshes the text without a re-render.
+  if (m.status === 'running') {
+    const line = document.createElement('div')
+    line.className = 'run-detail run-wait'
+    line.dataset.msgId = m.id
+    line.setAttribute('aria-live', 'polite')
+    trackRunWait(m)
+    line.textContent = runWaitText(m, Date.now())
+    card.appendChild(line)
+    ensureWaitTicker()
+  }
 
   const detail = document.createElement('div')
   detail.className = 'run-detail'
@@ -117,10 +136,12 @@ export function renderRun(m: RunMsg): HTMLElement {
   const act = renderActivitySection(m)
   if (act) card.appendChild(act)
 
+  // row 80: the notes the user sent to the running task ('You: <note>'),
+  // in the run's activity, so the user sees each one was received
   m.notes.forEach((n) => {
     const note = document.createElement('div')
-    note.className = 'run-note'
-    note.textContent = 'Instruction: ' + n
+    note.className = 'run-detail run-steer-note'
+    note.textContent = 'You: ' + n
     card.appendChild(note)
   })
 
@@ -156,8 +177,12 @@ export function renderRun(m: RunMsg): HTMLElement {
     err.textContent = m.error
     card.appendChild(err)
     // row 48 part 4/5: the interrupted or inactive run offers Retry, which
-    // resends the request (the raw failing reply stays on its activity row)
-    if (m.interrupted === true || m.confirmAnswer === 'inactive') {
+    // resends the request (the raw failing reply stays on its activity row).
+    // Row 80: a run that ended on an error (the model did not answer, a
+    // budget, a cut) offers Retry too, and Restart engine when purr manages
+    // the engine that did not answer (row 69's server controls).
+    const showRetry = m.interrupted === true || m.confirmAnswer === 'inactive' || (m.endedWithError === true && m.status !== 'running')
+    if (showRetry) {
       const row = document.createElement('div')
       row.className = 'run-intervene'
       const retry = document.createElement('button')
@@ -165,6 +190,17 @@ export function renderRun(m: RunMsg): HTMLElement {
       retry.textContent = 'Retry'
       retry.addEventListener('click', () => retryRun(m))
       row.appendChild(retry)
+      if (m.engine?.managed === true) {
+        const restart = document.createElement('button')
+        restart.className = 'act'
+        restart.textContent = 'Restart engine'
+        restart.addEventListener('click', () => {
+          restart.disabled = true
+          restart.textContent = 'Restarting...'
+          void restartManaged().finally(() => { restart.disabled = false; restart.textContent = 'Restart engine' })
+        })
+        row.appendChild(restart)
+      }
       card.appendChild(row)
     }
   }
@@ -329,7 +365,11 @@ export function renderRun(m: RunMsg): HTMLElement {
       const minus = document.createElement('span')
       minus.style.color = 'var(--bad)'
       minus.textContent = ` -${fc.removed}`
-      counts.append(plus, minus)
+      // a binary (PDF, image, archive) has no line counts: '+222' on a PDF
+      // was the byte lines of the file, noise for the user
+      const binary = /\.(pdf|png|jpe?g|gif|webp|bmp|ico|docx|xlsx|pptx|zip|gz|exe|dll|bin)$/i.test(fc.path)
+      if (!binary) counts.append(plus, minus)
+      else row.title = `${fc.path} - click to open it`
       row.append(ico, nameEl, counts)
       if (fc.tag) {
         const tag = document.createElement('span')
@@ -411,4 +451,44 @@ export function renderRun(m: RunMsg): HTMLElement {
   // in the main composer: while the run is active the send button becomes
   // 'Steer' and Enter delivers the text as a user note at the next turn.
   return card
+}
+
+/* ---------------- row 80: the phase line and its ticker ---------------- */
+
+/** The phase line of a running card: the open tool call (its label, timed
+    from the call) wins, else the model phase the loop reported; before the
+    first event the request is on its way. Pure but for the message. */
+export function runWaitText(m: RunMsg, now: number): string {
+  const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
+  if (open && !m.confirm) return waitingLine({ phase: 'tool', since: open.ts, label: toolWaitLabel(open.label) }, now)
+  if (m.confirm) return 'Waiting for your approval...'
+  return waitingLine(m.wait ?? null, now)
+}
+
+let waitTicker: ReturnType<typeof setInterval> | null = null
+const waitMsgs = new Map<string, RunMsg>()
+
+/** One 1 s interval while a running card is on screen: it rewrites the
+    phase lines' text only (no re-render), and stops when none is left. */
+function ensureWaitTicker(): void {
+  if (waitTicker) return
+  waitTicker = setInterval(tickRunWaits, 1000)
+}
+
+export function trackRunWait(m: RunMsg): void {
+  waitMsgs.set(m.id, m)
+}
+
+function tickRunWaits(): void {
+  const lines = document.querySelectorAll<HTMLElement>('#messages .run-wait')
+  if (lines.length === 0) {
+    if (waitTicker) clearInterval(waitTicker)
+    waitTicker = null
+    return
+  }
+  const now = Date.now()
+  lines.forEach((el) => {
+    const m = waitMsgs.get(el.dataset.msgId ?? '')
+    if (m && m.status === 'running') el.textContent = runWaitText(m, now)
+  })
 }

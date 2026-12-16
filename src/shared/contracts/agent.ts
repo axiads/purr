@@ -5,6 +5,7 @@
    ============================================================ */
 import type { ChatStats } from './providers'
 import type { McpToolName } from '../mcp'
+import type { RunWaitState } from '../runWait'
 
 /** Row 48 part 1: the mode selector is GONE - every run gets the union of all
     tools and the model chooses. The type stays because sessions persisted
@@ -136,7 +137,13 @@ export type AgentEvent =
   // row 48 part 3/9c: endedWithError marks a done that follows an error which
   // ended the run (budget, timeout, cut, repetition guard): the card then
   // keeps the steps after the failure neutral instead of checking them.
-  | { kind: 'done';       runId: string; stats: ChatStats; summary: string; canUndo?: boolean; shellRan?: boolean; mcpRan?: boolean; docsRead?: { path: string; digest: string }[]; codeModeHint?: boolean; autoMode?: 'code' | 'docs' | 'chat'; endedWithError?: boolean; filesChanged?: { path: string; added: number; removed: number; tag?: 'new' | 'deleted' | 'moved' }[] }
+  // row 80: engine names the connection when the run ended because the model
+  // did not answer (managed: purr started it, so the card offers Restart).
+  | { kind: 'done';       runId: string; stats: ChatStats; summary: string; canUndo?: boolean; shellRan?: boolean; mcpRan?: boolean; docsRead?: { path: string; digest: string }[]; codeModeHint?: boolean; autoMode?: 'code' | 'docs' | 'chat'; endedWithError?: boolean; filesChanged?: { path: string; added: number; removed: number; tag?: 'new' | 'deleted' | 'moved' }[]; engine?: { providerId: string; label: string; managed: boolean } }
+  // row 80: what the run waits for right now (shared/runWait.ts): the model
+  // phases ('reading' until the first token, 'generating' with the live
+  // count, 'retry', 'none'), from purr's own timing for every engine
+  | ({ kind: 'wait'; runId: string } & RunWaitState)
   // row 48 part 5: raw carries the first 2000 chars of the failing model reply
   // when a run ended on an unparsable tool-call attempt; the card keeps it on
   // the run's activity area instead of losing it.

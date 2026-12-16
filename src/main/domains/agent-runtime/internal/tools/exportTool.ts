@@ -63,7 +63,7 @@ export async function exportDocumentTool(
   if (fileName.includes('/') || fileName.includes('\\')) throw new Error(`Path rejected (fileName must be a plain file name): ${askedName.slice(0, 120)}`)
   const p = resolve(ctx.workFolder, fileName)
   const workRoot = resolve(ctx.workFolder)
-  if (p === workRoot || !p.startsWith(workRoot + sep)) throw new Error(`Path rejected (outside the work folder): ${fileName.slice(0, 120)}`)
+  if (p === workRoot || !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) throw new Error(`Path rejected (outside the work folder): ${fileName.slice(0, 120)}`)
   if (isInternalPath(ctx.workFolder, p)) throw new Error(`Path rejected (purr internal folder): ${fileName.slice(0, 120)}`)
   // row 62 part 2 (merged with row 64): the protected folders of the run
   // (~/.ssh, browser profiles, purr's userData, the user's list) are refused

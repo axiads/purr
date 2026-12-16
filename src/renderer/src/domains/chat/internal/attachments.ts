@@ -130,8 +130,14 @@ export async function renderActiveFiles(): Promise<void> {
   updateComposerCtx()
 }
 
+/** row 77 part 3: the attached DOCX/XLSX the modal's 'Open in the default
+    app' opens (null: the button is hidden) */
+let previewOpenPath: string | null = null
+
 async function openPreview(f: FileInfo): Promise<void> {
   $('#previewTitle').textContent = `${f.name} · ${fmtSize(f.size)}`
+  previewOpenPath = /\.(docx|xlsx)$/i.test(f.name) ? f.path : null
+  $('#btnPreviewOpenDefault').style.display = previewOpenPath ? '' : 'none'
   const box = $('#previewContent')
   box.innerHTML = '<div class="empty-hint">Reading file...</div>'
   $('#previewModal').classList.add('open')
@@ -147,4 +153,12 @@ async function openPreview(f: FileInfo): Promise<void> {
   }
 }
 $('#btnPreviewClose').addEventListener('click', () => $('#previewModal').classList.remove('open'))
+$('#btnPreviewOpenDefault').addEventListener('click', () => {
+  const p = previewOpenPath
+  if (!p) return
+  void api.fs.openDefault(p).then(
+    (r) => { if (!r.ok) toast(r.error ?? 'The file could not be opened.', '!') },
+    () => toast('The file could not be opened.', '!'),
+  )
+})
 $('#previewModal').addEventListener('click', (ev) => { if (ev.target === $('#previewModal')) $('#previewModal').classList.remove('open') })

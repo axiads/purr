@@ -1,11 +1,12 @@
 /* providers: the footer status pill and telemetry render */
 import type { ModelMeta } from '../../../../../shared/contracts/providers'
 import { footerPill } from '../../../../../shared/uxFixes'
-import { engine, knownProviders, requestHealth } from './state'
+import { engine, knownProviders, requestHealth, setupViewRef } from './state'
 import { settings, $, esc, emit } from '../../../shell'
 import { vramUsedGb, selectedModel } from './engine'
 import { isLoopbackConnection, refreshServerInfo } from './serverInfo'
 import { pop } from './popovers'
+import { ctlPill, renderEngineCtl } from './engineControl'
 /** Row 50 (owner addition 7): the footer pill's view of the active provider. */
 function pillView(sel: ModelMeta | undefined): ReturnType<typeof footerPill> {
   const pid = engine.selectedProvider ?? sel?.providerId ?? null
@@ -46,6 +47,16 @@ export function renderEngine(): void {
   $('#modelPillText').innerHTML = pill.model ? `${esc(pill.where)} · <b>${esc(pill.model)}</b>` : `<b>${esc(pill.text)}</b>`
   $('#modelPill').title = pill.title
   $('#modelPill').setAttribute('data-state', pill.state)
+  // row 69: a managed local engine that is not running says so in plain
+  // words (Starting..., Loading model..., Stopped, Failed, Can't reach)
+  const ctlView = ctlPill()
+  if (ctlView) {
+    $('#engineDot').className = 'dot' + (ctlView.state === 'starting' ? ' wait' : ' off')
+    $('#modelPillText').innerHTML = `<b>${esc(ctlView.text)}</b>`
+    $('#modelPill').setAttribute('data-state', ctlView.state === 'starting' ? 'starting' : 'offline')
+    $('#modelPill').title = `${ctlView.text}. Click for the server controls.`
+  }
+  renderEngineCtl()
   const prov = engine.providers.find((p) => p.id === engine.selectedProvider)
   $('#engineState').textContent = !engine.online ? 'offline' : `${prov?.label ?? 'Local engine'} · online`
   if (sel) {
@@ -85,11 +96,65 @@ export function renderEngine(): void {
   const serverBlock = $('#serverBlock')
   if (serverBlock) serverBlock.style.display = engine.online && !loopback ? '' : 'none'
   if (engine.online && !loopback && pop.classList.contains('open')) void refreshServerInfo()
+  // row 76: the quiet hint only for a loopback connection with the popover
+  // open (the findings are the local engines'; a remote server is not purr's
+  // to tune); closed or remote, the hint stays hidden
+  if (engine.online && loopback && pop.classList.contains('open')) void maybeRefreshOptimizeHint()
+  else { optimizeHintCache = null; renderOptimizeHint(0) }
   // row 14: the thinking controls follow the selected model (support) and
   // the current session (choice); renderEngine is the choke point every
   // state change that can move either one goes through (the chat's
   // syncThinkUI, subscribed on the bus)
   emit('engine:rendered', undefined)
+}
+
+/* row 76: the quiet hint in the status popover - when something is clearly
+   off on the local engine (the optimize report's findings), one line names
+   the count and offers the Engines & models manager. Cached for a minute:
+   renderEngine runs on every engine tick. */
+const OPTIMIZE_HINT_TTL_MS = 60_000
+let optimizeHintCache: { at: number; count: number } | null = null
+// renderEngine runs on every tick: one report read at a time
+let optimizeHintInFlight = false
+
+function renderOptimizeHint(count: number): void {
+  const hint = $('#optimizeHint')
+  if (!hint) return
+  if (count <= 0) {
+    if (hint.style.display !== 'none') {
+      hint.style.display = 'none'
+      hint.innerHTML = ''
+    }
+    return
+  }
+  hint.style.display = ''
+  hint.innerHTML = `<div class="set-row" style="font-size:10.5px;color:var(--warn);">${count} thing${count === 1 ? '' : 's'} on the local engine could be tuned.</div><button class="act" id="optimizeHintOpen" style="padding:2px 8px;font-size:10.5px;margin-top:4px;">Open Engines &amp; models</button>`
+  $('#optimizeHintOpen', hint).addEventListener('click', () => setupViewRef?.openManager())
+}
+
+export async function maybeRefreshOptimizeHint(): Promise<void> {
+  if (!pop.classList.contains('open')) return
+  const now = Date.now()
+  if (optimizeHintCache && now - optimizeHintCache.at < OPTIMIZE_HINT_TTL_MS) {
+    renderOptimizeHint(optimizeHintCache.count)
+    return
+  }
+  if (optimizeHintInFlight) return
+  optimizeHintInFlight = true
+  try {
+    const report = await window.purr.setup.optimize()
+    // 'clearly off' = a setting of the running engine (split model, small
+    // context, flash attention off); a faster engine for this GPU is advice
+    // the panel shows, not something off
+    const count = report.engines.reduce((n, e) => n + e.findings.filter((f) => f.kind !== 'faster-engine').length, 0)
+    optimizeHintCache = { at: now, count }
+    renderOptimizeHint(count)
+  } catch {
+    // a failed read stays quiet: no hint, no error inside the telemetry popover
+    renderOptimizeHint(0)
+  } finally {
+    optimizeHintInFlight = false
+  }
 }
 
 export function engineTick(): void {

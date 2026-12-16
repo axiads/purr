@@ -1,5 +1,6 @@
 /* Refactor C2: shared pieces of the agent tools (result shape, caps, argument helpers), moved verbatim from tools.ts. */
-import { resolve, sep } from 'node:path'
+import { resolve, sep, posix, win32 } from 'node:path'
+import { newNameError } from '../../../../../shared/fileNames'
 import { isProtectedPath, noSymlinkBelow, protectedBelowRoot, type ContainmentContext } from '../../../safety/index'
 
 export interface ToolResult {
@@ -65,7 +66,7 @@ export function truncate(s: string, max: number): string {
 export function assertNoSymlinkBelowInCode(ctx: ContainmentContext, abs: string, raw: unknown, tool: string): void {
   if (ctx.mode !== 'code' || ctx.workFolder === null) return
   const workRoot = resolve(ctx.workFolder)
-  if (abs === workRoot || !abs.startsWith(workRoot + sep)) return
+  if (abs === workRoot || !abs.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) return
   // the segments only: the code-mode walk never descends into a symlink
   if (!noSymlinkBelow(workRoot, abs, { subtree: false })) {
     throw new Error(`${tool} refused (the path crosses a symlink): ${String(raw).slice(0, 120)}`)
@@ -79,4 +80,15 @@ export function protectedSkip(ctx: ContainmentContext): ((full: string) => boole
   const list = ctx.workFolder !== null ? protectedBelowRoot(ctx.workFolder, ctx.protectedPaths ?? []) : (ctx.protectedPaths ?? [])
   if (list.length === 0) return undefined
   return (full: string) => isProtectedPath(full, list)
+}
+
+/** Row 79 (O3): a new name the model chose (write_file, write_report,
+    move_file's destination, rename_file's newName) must be a valid file
+    name on this OS; on Windows CON, NUL.txt, 'a:b' or 'notes.' are refused
+    with a plain message before anything is written (src/shared/fileNames.ts).
+    `abs` lies inside `workRoot` (the caller checked containment first). */
+export function assertPortableNewName(workRoot: string, abs: string, platform: string = process.platform): void {
+  const p = platform === 'win32' ? win32 : posix
+  const err = newNameError(p.relative(p.resolve(workRoot), abs), platform)
+  if (err !== null) throw new Error(err)
 }

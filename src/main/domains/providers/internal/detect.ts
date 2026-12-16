@@ -153,7 +153,7 @@ let vramTotalCache: number | null | undefined
 function detectVramTotalGb(): Promise<number | null> {
   if (vramTotalCache !== undefined) return Promise.resolve(vramTotalCache)
   return new Promise((resolve) => {
-    execFile('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { timeout: 2500 }, (err, stdout) => {
+    execFile('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { timeout: 2500, windowsHide: true }, (err, stdout) => {
       const first = String(stdout ?? '').split('\n')[0]?.trim()
       const mib = first && !err ? Number.parseFloat(first) : Number.NaN
       vramTotalCache = Number.isFinite(mib) && mib > 0 ? Math.round((mib / 1024) * 10) / 10 : null
@@ -334,7 +334,15 @@ export async function testEndpoint(address: string, apiKey?: string, preset?: Pr
       let list: { name: string; contextLength?: number }[] = []
       try {
         const metas = await listPresetModelsFor(preset, root, 'wizard-test', key)
-        list = metas.map((m) => ({ name: m.name, ...(m.contextLength !== undefined ? { contextLength: m.contextLength } : {}) }))
+        // row 75: the wizard's pick cards need to know which ids the key's
+        // own list carries (preListed), and the name / price where reported
+        list = metas.map((m) => ({
+          name: m.name,
+          ...(m.contextLength !== undefined ? { contextLength: m.contextLength } : {}),
+          ...(m.preListed ? { preListed: true } : {}),
+          ...(m.displayName ? { displayName: m.displayName } : {}),
+          ...(m.pricing ? { pricing: m.pricing } : {}),
+        }))
       } catch {
         list = []
       }

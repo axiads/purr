@@ -308,6 +308,8 @@ await check('S3: 12 GiB NVIDIA (RTX 3060): strata first, then ollama, then llama
   assert.equal(recs[0].model.id, 'f-strata-small')
   assert.equal(recs[0].fit, 'gpu')
   assert.equal(recs[0].spareMiB, 0)
+  // row 71 (owner rule 2026-12-16): RTX 30 -> Strata, cu why-ul owner-ului
+  assert.equal(recs[0].why, 'Strata is the fastest engine for RTX 30 cards')
   assert.equal(recs[1].model.id, 'f-ollama-medium') // 6000 <= 12288, cel mai mare
   assert.equal(recs[1].spareMiB, 12288 - 6000)
   assert.equal(recs[2].model.id, 'f-llama-medium') // 9000 <= 12288, cel mai mare llamacpp
@@ -319,12 +321,17 @@ await check('S3: 12 GiB NVIDIA (RTX 3060): strata first, then ollama, then llama
   assert.ok(!recs.some((r) => r.engine === 'vllm'))
 })
 
-await check('S3: 32 GiB Blackwell (driver 580+, glibc 2.39): strata, then basalt, then ollama', () => {
+await check('S3: 32 GiB Blackwell (driver 580+, glibc 2.39): basalt first (row 71), then strata, then ollama', () => {
+  // row 71 (owner rule 2026-12-16): "NVIDIA RTX 50 series (Blackwell,
+  // compute 12.x) -> Basalt as the first choice (Strata second)"
   const recs = recommend({ hardware: HW_BLACKWELL, engines: [], catalog: FX_CATALOG })
-  assert.deepStrictEqual(recs.map((r) => r.engine), ['strata', 'basalt', 'ollama'])
-  assert.equal(recs[0].model.id, 'f-strata-big') // 24576 <= 32768
-  assert.equal(recs[1].model.id, 'f-basalt-big') // 24576 <= 32768
+  assert.deepStrictEqual(recs.map((r) => r.engine), ['basalt', 'strata', 'ollama'])
+  assert.equal(recs[0].model.id, 'f-basalt-big') // 24576 <= 32768
+  assert.equal(recs[1].model.id, 'f-strata-big') // 24576 <= 32768
   assert.equal(recs[2].model.id, 'f-ollama-medium')
+  assert.equal(recs[0].why, 'Basalt is the first choice for RTX 50 (Blackwell) cards')
+  // Strata pe Blackwell nu prinde regula RTX 30 (numele e RTX 5090)
+  assert.equal(recs[1].why, undefined)
   assert.ok(!recs.some((r) => r.engine === 'vllm'))
 })
 
@@ -429,7 +436,10 @@ await check('S3 (review F1): shipped catalog - a Strata pack needs its documente
   for (const h of [HW_RTX3060, rtx3060ram16]) {
     const recs = recommend({ hardware: h, engines: [], catalog })
     assert.equal(recs[0].engine, 'strata')
-    assert.equal(recs[0].model.id, 'strata-inkling-2-mini-sq-10') // "SQ-10 for 12 GiB" (Strata README)
+    // row 71: an RTX 30 card gets Strata's Qwen3.6 pack when its 32 GB RAM
+    // figure is met, otherwise "SQ-10 for 12 GiB" (Strata README); never SQ-64
+    const want = h.totalRamMiB >= 32768 ? 'strata-qwen3.6-35b-a3b-ud-q4-k-xl' : 'strata-inkling-2-mini-sq-10'
+    assert.equal(recs[0].model.id, want)
   }
   const rtx4060 = hw({ gpus: [{ vendor: 'nvidia', name: 'NVIDIA GeForce RTX 4060', vramMiB: 8192, driver: '620.85.02', computeCap: '8.9' }] })
   const recs8 = recommend({ hardware: rtx4060, engines: [], catalog })
@@ -936,8 +946,9 @@ await check('detection: supported flags and reasons follow the hardware rules', 
   assert.deepEqual(acts({ id: 'llamacpp', installed: 'system', running: true, supported: true }), [])
   // not installed and not running: Install, not the disabled Start
   assert.deepEqual(acts({ id: 'llamacpp', installed: 'none', running: false, supported: true }), ['install'])
-  // vllm keeps the plain Start (the rows 19-20 rule names llamacpp/basalt only)
-  assert.deepEqual(acts({ id: 'vllm', installed: 'system', running: false, supported: true }), ['start'])
+  // row 69: vllm's bare Start always failed (no model): disabled with the
+  // hint; the manager's vLLM field starts it with an owner/name model
+  assert.deepEqual(acts({ id: 'vllm', installed: 'system', running: false, supported: true }), ['start(disabled)'])
   // the external title explains the Stop rule
   assert.ok(EXTERNAL_TITLE.length > 0 && /only stops/.test(EXTERNAL_TITLE), EXTERNAL_TITLE)
   // positive control: the table is not vacuous - the Stop act exists for
@@ -4349,7 +4360,11 @@ await check('row 20: buildBasaltConfig emite config-ul v2 documentat, cu calea m
   assert.equal(m.model, 'fx.basalt') // relativ la configDir (docs/configuration/models.md:20)
   assert.equal(m.alias, 'fx')
   assert.equal(m.gpu, 0)
-  assert.equal(m.kv, 'int8')
+  // row 70: default-ul kv e fp16, default-ul documentat al lui Basalt
+  // (docs/configuration/index.md:142); int8 e recomandat doar pentru
+  // Qwen4-35B-A3B, iar Gemma 4 il refuza ("A model refuses another model's
+  // values"). Managerul transmite kv-ul tensionat per model (tuneBasalt).
+  assert.equal(m.kv, 'fp16')
   assert.equal(m['max-context'], 8192)
   assert.equal(config.server.host, '127.0.0.1')
   assert.equal(config.server.port, 4321)

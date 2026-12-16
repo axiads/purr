@@ -101,7 +101,7 @@ export function scmSyncSection(): void {
     status = null
     statusFor = s.id
   }
-  const show = !!status?.available && !hooks.isRightViewOpen()
+  const show = sectionWanted(status) && !hooks.isRightViewOpen()
   sec.style.display = show ? '' : 'none'
   void refresh()
 }
@@ -131,8 +131,22 @@ export async function refresh(): Promise<void> {
   status = next
   statusFor = sid
   const sec = $('#scmSection')
-  if (sec) sec.style.display = next?.available && !h.isRightViewOpen() ? '' : 'none'
+  if (sec) sec.style.display = sectionWanted(next) && !h.isRightViewOpen() ? '' : 'none'
   render()
+}
+
+/** The section shows for a repository, and (row 79, O7) when git itself
+    is missing, so the user learns why there is no source control. */
+function sectionWanted(st: ScmStatus | null): boolean {
+  return !!st && (st.available || st.gitMissing === true)
+}
+
+/** Row 79 (O7): the hint under 'git not found'; on macOS git comes with
+    Apple's Command Line Tools (xcode-select --install). */
+export function gitMissingHint(platform: string): string {
+  return /Mac/i.test(platform)
+    ? 'Install the Xcode Command Line Tools (xcode-select --install in Terminal), then refresh.'
+    : 'Install Git (git-scm.com), then refresh.'
 }
 
 /* ---------------- rendering ---------------- */
@@ -143,10 +157,16 @@ function render(): void {
   const push = $<HTMLButtonElement>('#btnScmPush')
   const pull = $<HTMLButtonElement>('#btnScmPull')
   if (!branch || !ab || !push || !pull) return
+  // row 79 (O7): no commit box when git is missing (nothing could commit)
+  const missing = status?.gitMissing === true
+  const msg = $('#scmMessage')
+  const commitRow = $('#scmCommitRow')
+  if (msg) msg.style.display = missing ? 'none' : ''
+  if (commitRow) commitRow.style.display = missing ? 'none' : 'flex'
   if (!status?.available) {
-    branch.textContent = '-'
+    branch.textContent = missing ? 'git not found' : '-'
     branch.title = ''
-    ab.textContent = ''
+    ab.textContent = missing ? gitMissingHint(navigator.platform) : ''
     push.textContent = 'Push'
     pull.textContent = 'Pull'
     push.disabled = true

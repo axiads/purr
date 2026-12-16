@@ -2,6 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { binaryNames, findInPath, isExecutableFile } from './engines'
@@ -159,7 +160,7 @@ export async function installUv(opts: InstallOptions): Promise<InstallResult> {
     return { version: tag, binary: join(targetDir, findBinaryRel(targetDir, [name]) as string) }
   }
   const stageDir = join(opts.enginesDir, 'uv', '.staging')
-  await rm(targetDir, { recursive: true, force: true })
+  await rm(targetDir, { recursive: true, force: true, ...RM_RETRY })
   try {
     opts.onProgress('download', `Downloading ${asset.name} (${picked.description})`)
     const archive = await downloadAsset(asset, `https://github.com/${UV_OWNER}/${UV_REPO}/releases/download`, tag, stageDir, opts)
@@ -175,7 +176,7 @@ export async function installUv(opts: InstallOptions): Promise<InstallResult> {
         for (const entry of readdirSync(join(targetDir, top))) {
           renameSync(join(targetDir, top, entry), join(targetDir, entry))
         }
-        rmSync(join(targetDir, top), { recursive: true, force: true })
+        rmSync(join(targetDir, top), { recursive: true, force: true, ...RM_RETRY })
         rel = findBinaryRel(targetDir, [name])
       }
     }
@@ -187,10 +188,10 @@ export async function installUv(opts: InstallOptions): Promise<InstallResult> {
     opts.onProgress('done', `uv ${tag} installed`)
     return { version: tag, binary }
   } catch (e) {
-    await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     throw e
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   }
 }
 
@@ -216,7 +217,7 @@ export async function installStrata(opts: InstallOptions): Promise<InstallResult
   try {
     installerPath = await downloadAsset(asset, STRATA_RELEASE_BASE, tag, stageDir, opts)
   } catch (e) {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     throw e
   }
   const [bin, binArgs] =
@@ -237,7 +238,7 @@ export async function installStrata(opts: InstallOptions): Promise<InstallResult
       onLog: (line) => opts.onProgress('install', line),
     })
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   }
   if (result.code !== 0) {
     throw new Error(`The Strata installer failed (exit ${result.code}).${outputTail(result.output)}`)
@@ -278,7 +279,7 @@ export async function installBasalt(opts: InstallOptions): Promise<InstallResult
     return { version: tag, binary: join(targetDir, findBinaryRel(targetDir, names) as string) }
   }
   const stageDir = join(opts.enginesDir, 'basalt', '.staging')
-  await rm(targetDir, { recursive: true, force: true })
+  await rm(targetDir, { recursive: true, force: true, ...RM_RETRY })
   let extracted = false
   try {
     opts.onProgress('download', `Downloading ${asset.name} (${picked.description})`)
@@ -321,11 +322,11 @@ export async function installBasalt(opts: InstallOptions): Promise<InstallResult
     return { version: tag, binary: basaltBin }
   } catch (e) {
     if (extracted || existsSync(targetDir)) {
-      await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+      await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     }
     throw e
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   }
 }
 

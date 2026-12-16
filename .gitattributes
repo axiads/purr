@@ -1,0 +1,10 @@
+# Source files keep LF line ends on every OS (the source checks in the test
+# gates read them as text; a Windows checkout would otherwise get CRLF).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.zip binary

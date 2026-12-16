@@ -9,7 +9,7 @@
    ============================================================ */
 import type { ChatChunk, ChatRequest, ProviderInfo } from '../../../../shared/contracts/providers'
 import type { ChatMessage, PersistedState } from '../../../../shared/contracts/types'
-import { pickEngine } from './loop'
+import { isAnyRunActive, pickEngine } from './loop'
 import { streamFor } from '../../providers/index'
 import {
   EXTRACT_MAX_TOKENS, EXTRACT_PROMPT,
@@ -127,11 +127,18 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
     const lastCount = lastExtractCount.get(sessionId) ?? 0
     if (!meetsExtractThreshold(lastCount, count)) return { extracted: 0 }
 
+    // row 80: never while an agent run is active - the extraction's model
+    // request would compete with the run's turn on a one-request engine and
+    // leave the run waiting with nothing on screen. The trigger is not
+    // consumed: the run's own done triggers the extraction again.
+    if (isAnyRunActive()) return { extracted: 0 }
+
     // row 42 part 20: a run for this session is still going (a slow model
     // call outlived the 60 s throttle): refuse the second one
     if (inFlight.has(sessionId)) return { extracted: 0 }
 
     // the trigger fires here, whatever the model does with it
+    const prevAt = lastExtractAt.get(sessionId)
     lastExtractAt.set(sessionId, now)
     lastExtractCount.set(sessionId, count)
     inFlight.add(sessionId)
@@ -145,6 +152,16 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
       if (!picked) return { extracted: 0 }
       const { provider, model } = picked
 
+      // row 80: checked again right before the request (the engine pick
+      // above probes, and a run may have started meanwhile); the trigger is
+      // given back, so the run's done extracts these messages
+      if (isAnyRunActive()) {
+        if (prevAt === undefined) lastExtractAt.delete(sessionId)
+        else lastExtractAt.set(sessionId, prevAt)
+        if (lastCount === 0) lastExtractCount.delete(sessionId)
+        else lastExtractCount.set(sessionId, lastCount)
+        return { extracted: 0 }
+      }
       const requestId = `extract-${sessionId}-${now}`
       const text = await callExtractor(provider, model, conversation, requestId)
 

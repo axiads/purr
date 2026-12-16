@@ -235,6 +235,35 @@ const SUMMARY_PROMPT_MARKER = 'Summarize the material below for your own later u
 const FIXED_SUMMARY = 'V24-SUMMARY-TEXT the goal, the decisions and the learned facts are kept as bullets.';
 
 const server = createServer((req, res) => {
+  // row 69 (part 7): the fake also stands in for `ollama serve` started by the
+  // setup manager (the end-to-end setup check): /api/version is its readiness
+  // URL and /api/pull streams the documented NDJSON progress
+  // ({status, digest, total, completed}, then {status: "success"})
+  if (req.method === 'GET' && req.url === '/api/version') {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ version: '0.0.0-purr-fake' }));
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/pull') {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/x-ndjson');
+      const total = 2_000_000_000;
+      const steps = [
+        { status: 'pulling manifest' },
+        ...[0, 0.25, 0.5, 0.75, 1].map((f) => ({ status: 'pulling fakedigest', digest: 'sha256:fakedigest', total, completed: Math.round(total * f) })),
+        { status: 'verifying sha256 digest' },
+        { status: 'writing manifest' },
+        { status: 'success' },
+      ];
+      let i = 0;
+      const timer = setInterval(() => {
+        if (i >= steps.length) { clearInterval(timer); res.end(); return; }
+        res.write(JSON.stringify(steps[i++]) + '\n');
+      }, 300);
+    });
+    return;
+  }
   if (req.method === 'GET' && req.url === '/api/tags') {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
@@ -258,7 +287,26 @@ const server = createServer((req, res) => {
   }
   if (req.method === 'GET' && req.url === '/api/ps') {
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ models: [] }));
+    // row 76: FAKE_OLLAMA_PS_PARTIAL=1 reports a loaded model with part of
+    // its weights in VRAM and a small running context (docs/openapi.yaml,
+    // schema Ps: name, model, size, digest, details, expires_at, size_vram,
+    // context_length; 3.2 of 5.3 GB = 60% on GPU, the row's example). The
+    // model's own maximum (/api/show below) is 40960, so the small context is
+    // a setting purr shows the step for. The default stays empty so the
+    // existing checks keep passing.
+    const psModels = process.env['FAKE_OLLAMA_PS_PARTIAL'] === '1'
+      ? [{
+          name: 'qwen3-partial:8b',
+          model: 'qwen3-partial:8b',
+          size: 5_300_000_000,
+          digest: 'abc',
+          details: { format: 'gguf', family: 'qwen3', families: ['qwen3'], parameter_size: '8.2B', quantization_level: 'Q4_K_M' },
+          expires_at: '2026-12-16T12:00:00Z',
+          size_vram: 3_200_000_000,
+          context_length: 8192,
+        }]
+      : [];
+    res.end(JSON.stringify({ models: psModels }));
     return;
   }
   if (req.method === 'GET' && req.url === '/last-request') {
@@ -280,14 +328,17 @@ const server = createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
-      const { name } = JSON.parse(body || '{}');
+      // docs/openapi.yaml ShowRequest documents {model}; the older {name}
+      // body is still accepted here because the provider sends it
+      const parsed = JSON.parse(body || '{}');
+      const name = parsed.model ?? parsed.name;
       // row 62: every send is an agent run, and the loop budgets the usable
       // conversation at max(1024, window - 1024 reserve - 2048 turn) while the
       // agent system prompt alone is ~1074 tokens (read-only) to ~2170 (code):
       // a reported window below ~4300 would end every run with the budget
       // error, so the small stand-ins report 6144 and qwen3:8b keeps the 8192
       // the num_ctx checks pin
-      const ctx = name === 'qwen3:8b' ? 8192 : 6144;
+      const ctx = name === 'qwen3:8b' ? 8192 : name === 'qwen3-partial:8b' ? 40960 : 6144;
       // row 14: thinking metadata per model; llama3.2:3b reports none
       const thinking = name === 'qwen3:8b'
         ? { values: ['low', 'medium', 'high'], default: 'low' }
@@ -296,7 +347,9 @@ const server = createServer((req, res) => {
           : undefined;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({
-        model_info: { 'general.architecture': 'llama', [`llama.context_length`]: ctx },
+        model_info: name === 'qwen3-partial:8b'
+          ? { 'general.architecture': 'qwen3', 'qwen3.context_length': ctx }
+          : { 'general.architecture': 'llama', [`llama.context_length`]: ctx },
         modelfile: `FROM ${name}\nPARAMETER num_ctx ${ctx}\n`,
         ...(thinking ? { thinking } : {}),
       }));
@@ -400,7 +453,11 @@ const server = createServer((req, res) => {
 // row 39: the fake listens on an ephemeral port by default (FAKE_OLLAMA_PORT
 // overrides it for manual runs) and reports the actual port on stdout, so a
 // runtime test never fights the real Ollama over the default port 11434.
-const FAKE_PORT = Number(process.env.FAKE_OLLAMA_PORT || 0);
+// row 69: started as `ollama serve` by purr, the port comes from OLLAMA_HOST
+// (127.0.0.1:<port>), the variable purr gives its Ollama child
+// only when started as `serve` (never from a stray OLLAMA_HOST in a shell)
+const hostPort = process.argv.includes('serve') ? /:(\d+)$/.exec(process.env.OLLAMA_HOST || '')?.[1] : undefined;
+const FAKE_PORT = Number(process.env.FAKE_OLLAMA_PORT || hostPort || 0);
 server.listen(FAKE_PORT, '127.0.0.1', () => {
   const port = server.address().port;
   console.log(`fake ollama on 127.0.0.1:${port}`);

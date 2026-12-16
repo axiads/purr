@@ -5,7 +5,7 @@
    status main pushes (update:status) and asks check / download / install /
    cancel / open. Existing classes and theme variables only.
    ============================================================ */
-import { aboutStatusText, pillLabel, pillVersion, type UpdateStatus } from '../../shared/updateCheck'
+import { aboutStatusText, pillLabel, pillTitle, pillVersion, type UpdateStatus } from '../../shared/updateCheck'
 import { api, emit, settings, setSettings, toast } from './shell'
 import { renderRichInto } from './richRender'
 
@@ -35,7 +35,10 @@ function renderPill(): void {
     return
   }
   pill.textContent = pillLabel(status, v)
-  pill.setAttribute('aria-label', `Update available: v${v}`)
+  // row 74: the tooltip says what the last check ran into (GitHub busy, offline)
+  const title = pillTitle(status, v)
+  pill.setAttribute('aria-label', title)
+  pill.title = title
   pill.style.display = ''
 }
 
@@ -144,6 +147,10 @@ function apply(s: UpdateStatus): void {
 
 export function initUpdateView(): void {
   api.update.onStatus(apply)
+  // row 74: 'will try again in N min' counts down while it is shown
+  setInterval(() => {
+    if (status?.problem?.kind === 'rate-limited') { renderAbout(); renderPill() }
+  }, 30_000)
   void api.update.status().then(apply, () => undefined)
 
   $('#btnUpdatePill').addEventListener('click', (ev) => {
@@ -184,5 +191,8 @@ export function initUpdateView(): void {
   })
   $('#btnCheckUpdates').addEventListener('click', () => {
     void api.update.check().then(apply, () => undefined)
+  })
+  $('#btnStarGithub').addEventListener('click', () => {
+    void api.win.openExternal('https://github.com/axiads/purr').then((ok) => { if (!ok) toast('That link cannot be opened', '!') }, () => undefined)
   })
 }

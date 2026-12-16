@@ -25,6 +25,7 @@
     table.data, .summary-box, .codebox, .result-actions).
     ============================================================ */
 import type { AgentEvent, ToolCall } from '../../shared/contracts/agent'
+import type { RunWaitState } from '../../shared/runWait'
 import { actionPhase, mergedPhaseLabel } from '../../shared/uxFixes'
 
 export interface RunStepView {
@@ -141,6 +142,12 @@ export interface RunView {
       the loop returns them on its done event (max 3); persisted with the run
       message like the artifacts, turned into the history line by buildHistory. */
   docsRead: { path: string; digest: string }[]
+  /** Row 80: what the run waits for right now (the last 'wait' event);
+      null once the run ended. The card's phase line reads it. */
+  wait?: RunWaitState | null
+  /** Row 80: the connection of a run that ended because the model did not
+      answer (managed: purr started it, the banner offers Restart engine). */
+  engine?: { providerId: string; label: string; managed: boolean } | null
 }
 
 /** Row 11 review: the loop's web_search step detail starts with this. */
@@ -184,6 +191,8 @@ export function createRunView(runId: string): RunView {
     mcpRan: false,
     searches: [],
     docsRead: [],
+    wait: null,
+    engine: null,
   }
   views.set(runId, view)
   return view
@@ -432,6 +441,20 @@ function foldActionStepEnd(view: RunView, ev: Extract<AgentEvent, { kind: 'step_
 export function applyAgentEvent(runId: string, ev: AgentEvent): RunView {
   const view = views.get(runId) ?? createRunView(runId)
   switch (ev.kind) {
+    case 'wait': {
+      // row 80: the phase line; only while the run runs
+      if (view.status === 'running') {
+        const { kind: _k, runId: _r, ...w } = ev
+        void _k; void _r
+        view.wait = w.phase === 'none' ? null : w
+        // the live count of a generating turn also drives the header meter
+        if (w.phase === 'generating') {
+          if (typeof w.tokPerSec === 'number') view.speed = w.tokPerSec
+          if (typeof w.tokens === 'number') view.tokens = w.tokens
+        }
+      }
+      break
+    }
     case 'plan': {
       // row 09 (plan 3.2): running -> active, done -> done, failed -> the
       // existing stopped state, pending/missing -> pending; the source says
@@ -607,7 +630,12 @@ export function applyAgentEvent(runId: string, ev: AgentEvent): RunView {
       view.speed = ev.stats.tokPerSec
       view.tokens = ev.stats.evalCount
       view.summary = ev.summary
-      if (!view.answer) view.answer = ev.summary
+      view.wait = null
+      // row 80: a run that ended on an error shows it ONCE, in the banner
+      // (it used to become the answer text too, a duplicate line)
+      // (and a stopped run shows 'Stopped by user.' once, as its note)
+      if (!view.answer && !endedWithError && !wasStopped) view.answer = ev.summary
+      view.engine = ev.engine ? { providerId: String(ev.engine.providerId), label: String(ev.engine.label), managed: ev.engine.managed === true } : null
       view.confirm = null
       // row 10 (§4.5 item 3): every terminal done carries the undo state
       view.canUndo = ev.canUndo === true
@@ -634,6 +662,7 @@ export function applyAgentEvent(runId: string, ev: AgentEvent): RunView {
       // the final answer; the banner belongs to run-ending errors (fatal here,
       // the done event's endedWithError there).
       if (ev.fatal) {
+        view.wait = null
         view.error = ev.message
         // row 48 part 5: the raw failing reply stays on the activity area
         if (ev.raw) view.rawError = ev.raw

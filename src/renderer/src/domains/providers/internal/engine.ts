@@ -2,11 +2,12 @@
    after a local start */
 import type { ModelMeta } from '../../../../../shared/contracts/providers'
 import { engine, knownProviders, recentRequestOk, settingsViewHandle } from './state'
-import { emit, api, settings, $ } from '../../../shell'
+import { emit, api, settings, schedulePersist, setSettings, $ } from '../../../shell'
 import type { EngineId } from '../../../../../shared/contracts/types'
 import { renderEngine } from './footer'
 import { modelPop } from './popovers'
 import { renderModelList } from './picker'
+import { chooseConnectionModel } from '../../../../../shared/providerPresets'
 /* ---------------- local engine (real Ollama) ---------------- */
 
 export function selectedModel(): ModelMeta | undefined {
@@ -80,10 +81,29 @@ export async function refreshEngineStatus(): Promise<void> {
   if (modelPop.classList.contains('open')) renderModelList()
 }
 
+/** Row 75: after the connection wizard saved a cloud connection, select the
+    model picked on its last step, or (a NEW connection, nothing picked) the
+    'Recommended' pick when the connection's live list carries it. The probe
+    runs first so the connection's models are known; a model the list does
+    not carry is never selected. The user can change it in the picker. */
+export async function selectConnectionModel(providerId: string, explicit: string | null, auto: boolean): Promise<void> {
+  await refreshEngineStatus()
+  const own = engine.models.filter((m) => m.providerId === providerId)
+  const preset = engine.providers.find((p) => p.id === providerId)?.preset
+  const name = chooseConnectionModel({ preset, models: own, explicit, auto })
+  if (name === null) return
+  engine.selected = name
+  engine.selectedProvider = providerId
+  engine.ttftMs = 0
+  renderEngine()
+  if (modelPop.classList.contains('open')) renderModelList()
+  schedulePersist()
+}
+
 /* row 21 (README item (d)): after a start task reaches done, run the existing
    provider probe and select the new endpoint + model. registerEndpoint in main
    put Settings.defaultModel pe modelul pornit, deci selectorul il gasesc. */
-export async function selectStartedEngine(engineId: EngineId): Promise<{ label: string; model: string | null } | null> {
+export async function selectStartedEngine(engineId: EngineId): Promise<{ label: string; model: string | null; online: boolean } | null> {
   const wasOnline = engine.online
   try {
     const st = await api.engine.probe()
@@ -93,6 +113,9 @@ export async function selectStartedEngine(engineId: EngineId): Promise<{ label: 
     const prov = st.providers.find((p) => p.id === `purr:${engineId}`) ?? null
     if (prov) {
       const s = await api.settings.get()
+      // row 69: main saved the new connection and the managed engine; the
+      // renderer's copy follows so the server controls know the engine
+      setSettings(s)
       const def = s.defaultModel
         ? st.models.find((m) => m.name === s.defaultModel && m.providerId === prov.id) ?? null
         : null
@@ -103,7 +126,9 @@ export async function selectStartedEngine(engineId: EngineId): Promise<{ label: 
     renderEngine()
     syncEmptySessionNotice(wasOnline)
     if (modelPop.classList.contains('open')) renderModelList()
-    return { label: prov?.label ?? 'Local engine', model: engine.selected }
+    // row 69 (part 6): online = the probe reached the started engine's
+    // endpoint; the wizard says Ready only then
+    return { label: prov?.label ?? 'Local engine', model: prov ? engine.selected : null, online: !!prov && prov.online }
   } catch {
     return null
   }

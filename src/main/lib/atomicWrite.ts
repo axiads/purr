@@ -17,6 +17,7 @@
 import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
+import { renameRetry } from './fsRetry'
 
 function tempPathFor(file: string): string {
   return join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`)
@@ -38,7 +39,9 @@ export async function writeFileAtomic(file: string, data: string | Uint8Array, m
   try {
     await writeTempSynced(tmp, data, mode)
     if (mode !== undefined) await fs.chmod(tmp, mode)
-    await fs.rename(tmp, file)
+    // row 79 (O4): on Windows an antivirus or indexer holding the target
+    // open makes the rename fail for a moment (EPERM/EBUSY): short retries
+    await renameRetry(tmp, file)
   } catch (e) {
     await fs.unlink(tmp).catch(() => undefined)
     throw e

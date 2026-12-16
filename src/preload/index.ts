@@ -4,7 +4,7 @@
  * din src/shared/types.ts. sandbox = true in fereastra principala.
  */
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
-import type { CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSource, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus } from '../shared/contracts/types'
+import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview } from '../shared/contracts/types'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView } from '../shared/contracts/agent'
 import type { UpdateStatus } from '../shared/updateCheck'
 
@@ -29,6 +29,9 @@ const api: PurrApi = {
           isVisible: () => ipcRenderer.invoke('win:test-is-visible') as Promise<boolean | null>,
           // row 47 part 2: the URLs recorded instead of opened (test mode only)
           testExternalOpens: () => ipcRenderer.invoke('win:test-external-opens') as Promise<string[]>,
+          // row 79 (O12/O13): the application menu as set; emit 'session-end'
+          testMenu: () => ipcRenderer.invoke('win:test-menu') as Promise<{ packaged: boolean; items: Array<{ label: string; role: string | null; accelerator: string | null }> }>,
+          testSessionEnd: () => ipcRenderer.invoke('win:test-session-end') as Promise<boolean>,
         }
       : {}),
   },
@@ -111,6 +114,8 @@ const api: PurrApi = {
     listFolder: (path: string) => ipcRenderer.invoke('fs:list-folder', path) as Promise<FileInfo[]>,
     stat: (path: string) => ipcRenderer.invoke('fs:stat', path) as Promise<FileInfo>,
     readFile: (path: string) => ipcRenderer.invoke('fs:read-file', path) as Promise<FileReadResult>,
+    // row 77 part 3: an attached DOCX/XLSX in the default app (read gate first)
+    openDefault: (path: string) => ipcRenderer.invoke('fs:open-default', path) as Promise<{ ok: boolean; path: string | null; error: string | null }>,
     writeFile: (path: string, content: string) => ipcRenderer.invoke('fs:write-file', path, content) as Promise<void>,
     saveDialog: (defaultName: string, baseDir: string | null) =>
       ipcRenderer.invoke('dialog:save', defaultName, baseDir) as Promise<string | null>,
@@ -229,6 +234,20 @@ const api: PurrApi = {
     // row 47 part 6: open the work folder in the system file manager
     reveal: (req: { sessionId: string }) =>
       ipcRenderer.invoke('explorer:reveal', req) as Promise<{ ok: boolean; path: string | null; error: string | null }>,
+    // row 77 part 3: a DOCX/XLSX of the work folder in the default app
+    openDefault: (req: { sessionId: string; rel: string }) =>
+      ipcRenderer.invoke('explorer:open-default', req) as Promise<{ ok: boolean; path: string | null; error: string | null }>,
+    // row 77 (test mode only, main registers the handlers under the same
+    // flag): a purr-pdf: URL fetched through the real protocol, and the
+    // window's frame tree (the viewer's frames)
+    ...(process.env['PURR_TEST_HIDDEN'] === '1'
+      ? {
+          testPdfFetch: (url: string) =>
+            ipcRenderer.invoke('pdf:test-fetch', url) as Promise<{ status: number; contentType: string | null; head: string }>,
+          testFrames: () =>
+            ipcRenderer.invoke('pdf:test-frames') as Promise<Array<{ url: string; parentUrl: string | null; pid: number }>>,
+        }
+      : {}),
   },
   // row 45 part 4: the source-control panel; main spawns the system git
   // binary (no shell) in the work folder resolved from the persisted session
@@ -281,6 +300,15 @@ const api: PurrApi = {
     probe: () => ipcRenderer.invoke('setup:probe') as Promise<SetupProbeResult>,
     recommend: () => ipcRenderer.invoke('setup:recommend') as Promise<Recommendation[]>,
     catalog: () => ipcRenderer.invoke('setup:catalog') as Promise<CatalogModel[]>,
+    // row 71 part 2: intrarile 'Too large' ale listei Other options din wizard
+    tooLarge: () => ipcRenderer.invoke('setup:too-large') as Promise<TooLargeOption[]>,
+    // row 76: the Optimize panel reads the engines' current settings from
+    // their own documented endpoints (main cites every one)
+    optimize: () => ipcRenderer.invoke('setup:optimize') as Promise<OptimizeReport>,
+    // row 76: 'Apply' on an engine purr manages (row 70's tuning seam); the
+    // restart runs through the existing stop + start path with progress
+    applyOptimize: (req: { engine: EngineId; modelId?: string }) =>
+      ipcRenderer.invoke('setup:apply-optimize', req) as Promise<ApplyOptimizeResult>,
     // row 19 (§2.2): task-urile de instalare/download/start si controlul lor;
     // progresul e push (setup:progress), throttled in main
     install: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:install', req) as Promise<SetupTaskResult>,
@@ -290,8 +318,16 @@ const api: PurrApi = {
     stop: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:stop', req) as Promise<boolean>,
     remove: (req: { engine: EngineId } | { modelId: string }) => ipcRenderer.invoke('setup:remove', req) as Promise<boolean>,
     cancel: (req: { taskId: string }) => ipcRenderer.invoke('setup:cancel', req) as Promise<boolean>,
+    // row 69: an engine's last output lines (Show log in the main window)
+    engineLog: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:engine-log', req) as Promise<string[]>,
     // row 21 (§7): modelele cunoscute de purr - catalog + GGUF-uri custom
     models: () => ipcRenderer.invoke('setup:models') as Promise<LocalModelInfo[]>,
+    // row 70 (partea 2): tuning-ul de lansare (preview + overrides per
+    // engine + model); deciziile (tuning, validare, persistare) sunt ale main-ului
+    tuning: (req: { engine: EngineId; modelId?: string }) =>
+      ipcRenderer.invoke('setup:tuning', req) as Promise<EngineTuningPreview>,
+    tuningSet: (req: { engine: EngineId; modelId: string; overrides: Record<string, string> | null }) =>
+      ipcRenderer.invoke('setup:tuning:set', req) as Promise<EngineTuningPreview>,
     onProgress: (cb: (p: SetupProgress) => void) => {
       const listener = (_ev: IpcRendererEvent, p: SetupProgress) => cb(p)
       ipcRenderer.on('setup:progress', listener)

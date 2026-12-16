@@ -6,14 +6,25 @@
 // the assets: /download/<name> answers 302 to /objects/<name> (the redirect
 // hop a real download takes), /objects/<name> the bytes. SHA256SUMS.txt is
 // the `sha256sum` format of the release workflow.
+// Row 74: it also serves the web route the check falls back to:
+// GET /axiads/purr/releases/latest answers 302 to /axiads/purr/releases/tag/<tag>
+// (the Location github.com gives), and /axiads/purr/releases/download/<tag>/<name>
+// redirects to /objects/<name> like a real asset download.
 // Control (test only):
-//   GET /__set?tag=v99.0.0&mode=ok|badsum|nosums|404|offhost
-//     ok      correct checksums
-//     badsum  SHA256SUMS.txt lists a wrong hash for every asset
-//     nosums  the release has no SHA256SUMS.txt
-//     404     the endpoint answers 404 (a private repository)
-//     offhost /download/<name> redirects to a host outside the allow-list
-//   GET /__hits  -> { latest, download, objects, sums }
+//   GET /__set?tag=v99.0.0&mode=ok|badsum|nosums|404|offhost|ratelimit|ratelimit429|busy|down|badlocation
+//     ok          correct checksums
+//     badsum      SHA256SUMS.txt lists a wrong hash for every asset
+//     nosums      the release has no SHA256SUMS.txt
+//     404         the endpoint and the web route answer 404 (a private repository)
+//     offhost     /download/<name> redirects to a host outside the allow-list
+//     ratelimit   the API answers 403 with x-ratelimit-remaining: 0 and
+//                 x-ratelimit-reset 10 min ahead; the web route works
+//     ratelimit429 the API answers 429 with retry-after: 120; the web route works
+//     busy        the API is rate limited (reset 12 min ahead) and the web
+//                 route answers 429 with retry-after: 300
+//     down        the API and the web route answer 500
+//     badlocation the API is rate limited; the web route redirects off the repository
+//   GET /__hits  -> { latest, download, objects, sums, web }
 // The real api.github.com is NEVER contacted from any test.
 // Usage: node scripts/fake-releases-server.mjs
 import { createServer } from 'node:http';
@@ -22,7 +33,7 @@ import { createHash } from 'node:crypto';
 const PORT = Number(process.env.PURR_FAKE_RELEASES_PORT ?? 0);
 let tag = 'v0.0.1';
 let mode = 'ok';
-const hits = { latest: 0, download: 0, objects: 0, sums: 0 };
+const hits = { latest: 0, download: 0, objects: 0, sums: 0, web: 0 };
 
 const NAMES = (v) => [
   `purr-${v}-linux-x86_64.AppImage`,
@@ -69,6 +80,14 @@ const server = createServer((req, res) => {
   if (url.pathname === '/repos/axiads/purr/releases/latest') {
     hits.latest += 1;
     if (mode === '404') return send(404, { message: 'Not Found', documentation_url: 'https://docs.github.com/rest/releases/releases#get-the-latest-release', status: '404' });
+    const nowS = Math.floor(Date.now() / 1000);
+    const limited = (resetIn) => send(403, { message: 'API rate limit exceeded for 127.0.0.1.' }, 'application/json', {
+      'x-ratelimit-limit': '60', 'x-ratelimit-remaining': '0', 'x-ratelimit-used': '60', 'x-ratelimit-reset': String(nowS + resetIn), 'x-ratelimit-resource': 'core',
+    });
+    if (mode === 'ratelimit' || mode === 'badlocation') return limited(600);
+    if (mode === 'busy') return limited(720);
+    if (mode === 'ratelimit429') return send(429, { message: 'Too many requests' }, 'application/json', { 'retry-after': '120' });
+    if (mode === 'down') return send(500, { message: 'Server Error' });
     const v = tag.replace(/^v/, '');
     const names = NAMES(v);
     const assets = names.map((n, i) => ({ id: i + 1, name: n, size: bytesOf(n).length, browser_download_url: `${base}/download/${encodeURIComponent(n)}` }));
@@ -84,10 +103,21 @@ const server = createServer((req, res) => {
       assets,
     });
   }
-  const dl = /^\/download\/(.+)$/.exec(url.pathname);
+  if (url.pathname === '/axiads/purr/releases/latest') {
+    hits.web += 1;
+    if (mode === '404') return send(404, 'Not Found', 'text/html');
+    if (mode === 'down') return send(500, 'Server Error', 'text/html');
+    if (mode === 'busy') return send(429, 'Too Many Requests', 'text/html', { 'retry-after': '300' });
+    const loc = mode === 'badlocation' ? `${base}/someone/else/releases/tag/${tag}` : `${base}/axiads/purr/releases/tag/${tag}`;
+    res.writeHead(302, { location: loc, 'content-type': 'text/html; charset=utf-8', 'content-length': 0 });
+    return res.end();
+  }
+  const wdl = /^\/axiads\/purr\/releases\/download\/([^/]+)\/(.+)$/.exec(url.pathname);
+  const dl = wdl ? [null, wdl[2]] : /^\/download\/(.+)$/.exec(url.pathname);
   if (dl) {
     hits.download += 1;
     const name = decodeURIComponent(dl[1]);
+    if (wdl && (decodeURIComponent(wdl[1]) !== tag || (mode === 'nosums' && name === 'SHA256SUMS.txt'))) return send(404, 'Not Found', 'text/plain');
     if (mode === 'offhost') {
       res.writeHead(302, { location: `https://example.com/${encodeURIComponent(name)}` });
       return res.end();

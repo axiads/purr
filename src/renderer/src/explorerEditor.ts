@@ -13,6 +13,8 @@
 import { renderCodeTokens } from './highlight'
 import { fileIcon, fileIconSvg, folderIcon, treeChevronSvg } from './fileIcons'
 import { shouldShowGeneratedNotice } from '../../shared/generatedFile'
+import { joinWorkRel } from '../../shared/attachPaths'
+import { detectLineEnding, toLf, withLineEnding, type LineEnding } from '../../shared/lineEndings'
 import { treeStatusGlyph, treeStatusSeverity } from '../../shared/scm'
 import { afterRunTarget, parseProjectViewSessionId, type FolderAction, type FolderMenuItem } from '../../shared/layoutUx'
 
@@ -66,15 +68,28 @@ export interface ExplorerEditorHooks {
 interface Tab {
   rel: string
   name: string
-  kind: 'text' | 'image' | 'pdf' | 'notice' | 'diff'
+  kind: 'text' | 'image' | 'pdf' | 'document' | 'notice' | 'diff'
   lang: string
-  /** the text as last loaded from disk (text/pdf kinds) */
+  /** the text as last loaded from disk (text/pdf kinds); row 79 (O2): a
+      text tab keeps it with LF line breaks, the form the textarea gives
+      back, so a CRLF file is not dirty on open */
   baseline: string
+  /** row 79 (O2): the line ending of the file on disk (a text tab); a save
+      writes the text back with it, so CRLF stays CRLF */
+  eol?: LineEnding
   /** the live edits, kept while the tab is not the visible one */
   draft?: string
   dirty: boolean
   dataUrl?: string
   notice?: string
+  /** row 77: the purr-pdf: URL main built for Chromium's PDF viewer (null:
+      the text view only); pdfText = the 'Text' toggle is on (in memory) */
+  viewUrl?: string | null
+  pdfText?: boolean
+  /** row 77: why a PDF has no extracted text (scanned, too large, ...) */
+  textNote?: string
+  /** row 77 part 3: the format of a 'document' tab (extracted text) */
+  docFormat?: 'docx' | 'xlsx'
   /** the checkpoint run id of the last save; the editor's Undo covers it */
   lastRunId?: string | null
   /** the agent changed the file on disk while this tab had unsaved edits */
@@ -431,7 +446,8 @@ function renderFolderRoot(): void {
     root.style.display = folder ? '' : 'none'
     root.title = folder ?? ''
     const name = $('#explorerRootName')
-    if (name) name.textContent = folder ? (basename(folder.replace(/[\\/]+$/, '')) || folder) : ''
+    // row 78: the work folder is an OS path (C:\\Users\\x\\proj on Windows)
+    if (name) name.textContent = folder ? (basename(folder.replace(/\\/g, '/').replace(/\/+$/, '')) || folder) : ''
     const ico = $('#explorerRootIco')
     if (ico && !ico.firstChild) ico.innerHTML = fileIconSvg(folderIcon(true), 14)
   }
@@ -807,8 +823,9 @@ function attachRelToContext(rel: string): void {
   if (isProjectView(h.getSession())) h.ensureSession()
   const s = h.getSession()
   if (!s?.workFolder) return
-  const base = s.workFolder.replace(/\/+$/, '')
-  h.attachFiles([`${base}/${rel}`])
+  // row 79 (O10): joined in the folder's own separator style (C:\proj\src\a.ts
+  // on Windows, the spelling the paperclip's dialog gives for the same file)
+  h.attachFiles([joinWorkRel(s.workFolder, rel)])
 }
 
 /* ---------------- tabs (part 2) ---------------- */
@@ -878,6 +895,13 @@ export async function openRunDiff(runId: string, rel: string): Promise<void> {
     await tabsLoadPromise
     if (h.getSession()?.id !== s.id) return
   }
+  // 0.1.3 (owner screenshot, Windows): a PDF the run created opened as an
+  // empty diff tab named 'run:run-...'. A binary has no text diff: open the
+  // file itself (image or PDF preview) instead.
+  if (/\.(pdf|png|jpe?g|gif|webp|bmp|ico|docx|xlsx|pptx|zip|gz|exe|dll|bin)$/i.test(rel)) {
+    await openEditorFile(rel)
+    return
+  }
   const key = `run:${runId}:${rel}`
   let res: { ok: boolean; diff: string | null; error?: string }
   try {
@@ -909,9 +933,10 @@ export function refreshExplorerTree(): void {
 
 function tabFromRead(rel: string, res: import('../../shared/contracts/types').ExplorerReadResult): Tab {
   const base: Tab = { rel, name: basename(rel), kind: 'text', lang: '', baseline: '', dirty: false }
-  if (res.kind === 'text') return { ...base, baseline: res.text, lang: res.lang }
+  if (res.kind === 'text') return { ...base, baseline: toLf(res.text), eol: detectLineEnding(res.text), lang: res.lang }
   if (res.kind === 'image') return { ...base, kind: 'image', dataUrl: res.dataUrl }
-  if (res.kind === 'pdf') return { ...base, kind: 'pdf', baseline: res.text }
+  if (res.kind === 'pdf') return { ...base, kind: 'pdf', baseline: res.text, textNote: res.textNote, viewUrl: res.viewUrl ?? null }
+  if (res.kind === 'document') return { ...base, kind: 'document', baseline: res.text, docFormat: res.format }
   return { ...base, kind: 'notice', notice: res.message }
 }
 
@@ -1227,20 +1252,115 @@ function renderEditorBody(): void {
     img.alt = `Preview of ${tab.name}`
     wrap.appendChild(img)
   } else if (tab.kind === 'pdf') {
+    // row 77: Chromium's viewer by default; 'Text' shows the extracted text
+    // (useful for copying). A tab without a viewer URL shows the text only.
+    const showText = tab.pdfText === true || !tab.viewUrl
+    if (tab.viewUrl) {
+      body.appendChild(pdfModeBar(tab, showText))
+      if (!showText) {
+        body.appendChild(pdfFrame(tab))
+        return
+      }
+    }
+    appendExtractedText(wrap, tab, 'PDF - read-only text preview.')
+  } else if (tab.kind === 'document') {
+    // row 77 part 3: DOCX/XLSX keep the extracted text, plus a short
+    // 'Open in the default app' (main checks the file and the extension)
+    const bar = document.createElement('div')
+    bar.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:8px;'
     const hint = document.createElement('div')
     hint.className = 'empty-hint'
-    hint.textContent = 'PDF - read-only text preview.'
-    hint.style.marginBottom = '8px'
-    const box = document.createElement('div')
-    box.className = 'codebox'
-    box.style.cssText = 'margin:0;max-height:none;'
-    box.textContent = tab.baseline
-    wrap.append(hint, box)
+    hint.style.cssText = 'flex:1;min-width:0;'
+    hint.textContent = `${(tab.docFormat ?? 'document').toUpperCase()} - read-only text preview.`
+    const open = document.createElement('button')
+    open.type = 'button'
+    open.className = 'act'
+    open.id = 'btnEditorOpenDefault'
+    open.style.cssText = 'padding:3px 9px;font-size:10.5px;flex:none;'
+    open.textContent = 'Open in the default app'
+    open.addEventListener('click', () => void openTabInDefaultApp(tab))
+    bar.append(hint, open)
+    wrap.appendChild(bar)
+    appendExtractedText(wrap, tab, null)
   } else {
     // binaries and files over 2 MB: a short notice, never the bytes
     wrap.appendChild(emptyHint(tab.notice ?? 'This file cannot be previewed.'))
   }
   body.appendChild(wrap)
+}
+
+/** Row 77: the extracted text of a PDF / DOCX / XLSX tab (read-only). */
+function appendExtractedText(wrap: HTMLElement, tab: Tab, hintText: string | null): void {
+  if (hintText) {
+    const hint = document.createElement('div')
+    hint.className = 'empty-hint'
+    hint.textContent = hintText
+    hint.style.marginBottom = '8px'
+    wrap.appendChild(hint)
+  }
+  if (!tab.baseline && tab.textNote) {
+    wrap.appendChild(emptyHint(tab.textNote))
+    return
+  }
+  const box = document.createElement('div')
+  box.className = 'codebox'
+  box.id = 'editorExtractedText'
+  box.style.cssText = 'margin:0;max-height:none;'
+  box.textContent = tab.baseline
+  wrap.appendChild(box)
+}
+
+/** Row 77: the Preview / Text switch above a PDF tab. */
+function pdfModeBar(tab: Tab, showText: boolean): HTMLElement {
+  const bar = document.createElement('div')
+  bar.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 12px;flex:none;'
+  const mk = (label: string, text: boolean): HTMLButtonElement => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = showText === text ? 'act primary' : 'act'
+    b.id = text ? 'btnPdfText' : 'btnPdfPreview'
+    b.style.cssText = 'padding:3px 9px;font-size:10.5px;'
+    b.textContent = label
+    b.setAttribute('aria-pressed', String(showText === text))
+    b.addEventListener('click', () => {
+      if (tab.pdfText === text) return
+      tab.pdfText = text
+      renderEditorBody()
+    })
+    return b
+  }
+  bar.append(mk('Preview', false), mk('Text', true))
+  return bar
+}
+
+/** Row 77: the viewer frame. The PDF comes from main's read-only purr-pdf:
+    protocol (scoped to the session's work folder); the main CSP allows
+    exactly that frame source. No `sandbox` attribute: Chromium refuses to
+    run its PDF viewer in a sandboxed iframe (verified on Electron 45.7.0,
+    REPORT.md); the frame is cross-origin to the app page and runs in its
+    own renderer process, and the main window's navigation guard keeps it
+    on purr-pdf: and the viewer. */
+function pdfFrame(tab: Tab): HTMLIFrameElement {
+  const frame = document.createElement('iframe')
+  frame.id = 'editorPdfFrame'
+  frame.title = `PDF preview of ${tab.name}`
+  frame.style.cssText = 'flex:1;min-height:0;width:100%;border:0;display:block;background:var(--surface);'
+  frame.referrerPolicy = 'no-referrer'
+  frame.src = tab.viewUrl ?? 'about:blank'
+  return frame
+}
+
+/** Row 77 part 3: a DOCX/XLSX in the system's default app. */
+async function openTabInDefaultApp(tab: Tab): Promise<void> {
+  const h = hooks
+  const s = h?.getSession()
+  if (!h || !s) return
+  try {
+    const res = await api.explorer.openDefault({ sessionId: s.id, rel: tab.rel })
+    if (!res.ok) h.toast(res.error ?? 'The file could not be opened.', '!')
+  } catch {
+    h.toast('The file could not be opened.', '!')
+  }
 }
 
 function buildTextEditor(body: HTMLElement, tab: Tab): void {
@@ -1298,7 +1418,9 @@ function buildTextEditor(body: HTMLElement, tab: Tab): void {
   ta.addEventListener('scroll', syncEditorScroll)
   ta.addEventListener('keydown', (ev) => {
     // row 45 part 2: Alt+Z toggles the word wrap (VS Code's shortcut)
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'z') {
+    // row 78: on macOS Option+Z types a character (ev.key is not 'z'); ev.code
+    // names the physical key on every OS
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key.toLowerCase() === 'z' || ev.code === 'KeyZ')) {
       ev.preventDefault()
       toggleWrap()
       return
@@ -1447,7 +1569,8 @@ async function saveActiveTab(): Promise<void> {
   const content = ta.value
   let res: import('../../shared/contracts/types').ExplorerSaveResult
   try {
-    res = await api.explorer.save({ sessionId: s.id, rel: tab.rel, content })
+    // row 79 (O2): the textarea holds LF; the file gets its own ending back
+    res = await api.explorer.save({ sessionId: s.id, rel: tab.rel, content: withLineEnding(content, tab.eol ?? '\n') })
   } catch {
     h.toast('The save failed.', '!')
     return
@@ -1523,8 +1646,12 @@ async function reloadTabFromDisk(tab: Tab): Promise<void> {
     tab.kind = fresh.kind
     tab.lang = fresh.lang
     tab.baseline = fresh.baseline
+    tab.eol = fresh.eol
     tab.dataUrl = fresh.dataUrl
     tab.notice = fresh.notice
+    tab.viewUrl = fresh.viewUrl
+    tab.textNote = fresh.textNote
+    tab.docFormat = fresh.docFormat
     tab.draft = undefined
     tab.dirty = false
     tab.conflict = false

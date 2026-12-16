@@ -26,6 +26,7 @@
  */
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { join } from 'node:path'
 import { binaryNames } from './engines'
 import { download } from './download'
@@ -69,7 +70,7 @@ export async function installOllama(opts: InstallOptions): Promise<InstallResult
   // un folder de versiune fara binar (ramas de la o incercare esuata) e al
   // purr si nu e o instalare: se curata, altfel extractArchive refuza tinta
   // existenta la fiecare Retry
-  await rm(targetDir, { recursive: true, force: true })
+  await rm(targetDir, { recursive: true, force: true, ...RM_RETRY })
   opts.onProgress('download', `Downloading ${asset.name} (${picked.description})`)
   let rel: string
   try {
@@ -80,10 +81,10 @@ export async function installOllama(opts: InstallOptions): Promise<InstallResult
     await rm(archive, { force: true })
   } catch (e) {
     // §8: un install esuat nu lasa o jumatate de motor in engines/
-    await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     throw e
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   }
   opts.onProgress('done', `Ollama ${tag} installed`)
   return { version: tag, binary: join(targetDir, rel) }
@@ -107,7 +108,7 @@ export async function installLlamacpp(opts: InstallOptions): Promise<InstallResu
   }
   const stageDir = join(opts.enginesDir, 'llamacpp', '.staging')
   // ca la Ollama: un folder de versiune fara binar nu e o instalare
-  await rm(targetDir, { recursive: true, force: true })
+  await rm(targetDir, { recursive: true, force: true, ...RM_RETRY })
   let extracted = false
   try {
     for (let i = 0; i < picked.assets.length; i++) {
@@ -124,31 +125,31 @@ export async function installLlamacpp(opts: InstallOptions): Promise<InstallResu
       } else {
         // arhivele suplimentare (cudart) se fuzioneaza in tinta existenta
         const mergeDir = `${targetDir}.merge-${i}`
-        await rm(mergeDir, { recursive: true, force: true })
+        await rm(mergeDir, { recursive: true, force: true, ...RM_RETRY })
         await extractArchive(archive, mergeDir)
         // un folder-top intr-o arhiva de cudart se flatten-eaza inainte de fuziune
         const topEntries = readdirSync(mergeDir)
         if (topEntries.length === 1 && statSync(join(mergeDir, topEntries[0])).isDirectory()) {
           const inner = join(mergeDir, topEntries[0])
           moveTreeContents(inner, mergeDir)
-          rmSync(inner, { recursive: true, force: true })
+          rmSync(inner, { recursive: true, force: true, ...RM_RETRY })
         }
         moveTreeContents(mergeDir, targetDir)
-        await rm(mergeDir, { recursive: true, force: true })
+        await rm(mergeDir, { recursive: true, force: true, ...RM_RETRY })
       }
       await rm(archive, { force: true })
     }
   } catch (e) {
     // un install esuat nu lasa o jumatate de motor in engines/ (§8)
     if (extracted || existsSync(targetDir)) {
-      await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+      await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     }
     throw e
   }
-  await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
+  await rm(stageDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   const rel = findBinaryRel(targetDir, names)
   if (!rel) {
-    await rm(targetDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
     throw new Error(`The extracted llama.cpp archives do not contain llama-server; refusing to guess the layout`)
   }
   opts.onProgress('done', `llama.cpp ${tag} installed`)

@@ -475,7 +475,12 @@ check('wiring: the will-frame-navigate guard prevents non-artifact frame navigat
   const start = idx.indexOf("win.webContents.on('will-frame-navigate'")
   assert.ok(start > 0, 'main/index.ts must carry a will-frame-navigate guard')
   const body = idx.slice(start, idx.indexOf('})', start))
-  const pass = /isMainFrame/.test(body) && /startsWith\('purr-artifact:'\)/.test(body) && /preventDefault\(\)/.test(body)
+  // row 77: the frame rule moved to shared/pdfView.ts (allowSubframeNavigation:
+  // purr-artifact:, purr-pdf: and the PDF viewer under a purr-pdf: frame;
+  // its behaviour is tested in scripts/test-pdf-preview.mjs)
+  const rule = fs.readFileSync(path.join(dir, '../src/shared/pdfView.ts'), 'utf8')
+  const pass = /isMainFrame/.test(body) && /allowSubframeNavigation\(/.test(body) && /preventDefault\(\)/.test(body) &&
+    /startsWith\('purr-artifact:'\)/.test(rule)
   assert.ok(pass, 'the guard must let main frames through and prevent non-purr-artifact frame navigations')
   // control negativ: un guard fara preventDefault nu trece
   assert.ok(!(/isMainFrame/.test('if (d.isMainFrame) return') && /preventDefault/.test('x')))

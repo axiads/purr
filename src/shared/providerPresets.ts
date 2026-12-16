@@ -161,6 +161,11 @@ export const OPENAI_PRELISTED_MODELS: readonly PreListedModel[] = [
   { id: 'gpt-5.6-luna', contextLength: 1050000 },
   { id: 'gpt-6-astra' },
   { id: 'gpt-6.1-sol' },
+  // row 75: the two GPT-6.2 picks below; window from their model pages
+  // (developers.openai.com/api/docs/models/gpt-6.2-sol.md and
+  // gpt-6.2-astra.md, fetched 2026-12-16: "1,050,000 context window")
+  { id: 'gpt-6.2-sol', contextLength: 1050000 },
+  { id: 'gpt-6.2-astra', contextLength: 1050000 },
 ]
 
 export const DEEPSEEK_PRELISTED_MODELS: readonly PreListedModel[] = [
@@ -182,3 +187,202 @@ export const ANTHROPIC_SAMPLING_NOTE = 'not used by Claude'
 /** Shown by the reasoning picker for a model whose thinking can not be
     turned off (row 51 part 3). */
 export const ANTHROPIC_ALWAYS_THINKS_NOTE = 'this model always thinks'
+
+/* ---------------- row 75: the recommended picks per cloud preset ----------------
+   After a cloud key is added the model list can hold dozens of ids; the
+   picker and the wizard show these 1-3 picks first as cards. Every id and
+   every claim below comes from the provider's own documentation, never from
+   memory; the source is named next to each pick. A pick is shown ONLY when
+   the live model list of the connection's key contains its id (livePicks):
+   purr never offers a model the account cannot use. */
+
+export type ModelPickBadge = 'Recommended' | 'Fast & cheap' | 'Best for code' | 'Reasoning'
+
+export interface ModelPick {
+  id: string
+  badge: ModelPickBadge
+  /** one plain line for a beginner, taken from the provider's own words */
+  oneLine: string
+  /** the context window in tokens, from the source; absent = take the live
+      list's value (OpenRouter reports it) */
+  contextLength?: number
+  /** USD per 1M tokens, from the source; absent = take the live list's
+      value (OpenRouter reports it) or show none */
+  pricing?: { prompt: number; completion: number; note?: string }
+}
+
+export const PRESET_MODEL_PICKS: Record<ProviderPreset, readonly ModelPick[]> = {
+  openai: [
+    // developers.openai.com/api/docs/models.md (api-docs openai/source/
+    // docs-models.md, 2026-12-04): "GPT-6.2 Sol: Our go-to model for everyday
+    // work, from coding to powering agents at scale"; "Choose GPT-6.2 Sol to
+    // balance intelligence and cost". Page gpt-6.2-sol.md (fetched
+    // 2026-12-16): 1,050,000 context; Input $2, Output $10 per 1M; Chat
+    // Completions supported.
+    {
+      id: 'gpt-6.2-sol',
+      badge: 'Recommended',
+      oneLine: 'Go-to model for everyday work, from coding to agents.',
+      contextLength: 1050000,
+      pricing: { prompt: 2, completion: 10 },
+    },
+    // docs-models.md: "GPT-6.2 Astra, our flagship model for complex
+    // reasoning and coding". Page gpt-6.2-astra.md (fetched 2026-12-16):
+    // "A reasoning model for coding, computer use, and document editing";
+    // 1,050,000 context; Input $8, Output $40 per 1M; Chat Completions
+    // supported.
+    {
+      id: 'gpt-6.2-astra',
+      badge: 'Reasoning',
+      oneLine: 'Flagship model for complex reasoning and coding.',
+      contextLength: 1050000,
+      pricing: { prompt: 8, completion: 40 },
+    },
+    // api-docs openai/source/docs-model-gpt-6-luna.md (2026-12-04): "Our most
+    // efficient model for focused, high-volume tasks"; 1,050,000 context;
+    // Input $0.1, Output $0.5 per 1M; Chat Completions supported.
+    {
+      id: 'gpt-6-luna',
+      badge: 'Fast & cheap',
+      oneLine: 'Most efficient model for focused, high-volume tasks.',
+      contextLength: 1050000,
+      pricing: { prompt: 0.1, completion: 0.5 },
+    },
+  ],
+  anthropic: [
+    // claude-api skill, "Current Models (cached: 2026-11-03)": Claude Opus
+    // 5.5, `claude-opus-5-5`, 1M context, $4 / $20 per 1M; "the current Opus
+    // and the default model".
+    {
+      id: 'claude-opus-5-5',
+      badge: 'Recommended',
+      oneLine: "The current Opus and Anthropic's default model.",
+      contextLength: 1000000,
+      pricing: { prompt: 4, completion: 20 },
+    },
+    // same table: Claude Sonnet 5.5, `claude-sonnet-5-5`, 1M, $2 / $10;
+    // "speed and capability for everyday coding, agent, and enterprise work".
+    {
+      id: 'claude-sonnet-5-5',
+      badge: 'Best for code',
+      oneLine: 'Speed and capability for everyday coding and agent work.',
+      contextLength: 1000000,
+      pricing: { prompt: 2, completion: 10 },
+    },
+    // same table: Claude Haiku 5.5, `claude-haiku-5-5`, 1M, $0.10 / $0.50;
+    // "Prices above are for prompts up to 100K tokens ($0.50 / $2.50 beyond)".
+    {
+      id: 'claude-haiku-5-5',
+      badge: 'Fast & cheap',
+      oneLine: 'The current Haiku, the lowest price among the Claude picks.',
+      contextLength: 1000000,
+      pricing: { prompt: 0.1, completion: 0.5, note: 'prompts up to 100K' },
+    },
+  ],
+  deepseek: [
+    // api-docs deepseek/source/pricing.md (2026-11-06): "Use `deepseek-flash`
+    // as the model name" (DeepSeek-V4.1-Flash-1017); context 1M; Vision yes;
+    // peak cache-miss input $0.3, output $1.2 per 1M ("Off-peak rates are
+    // half of the peak rates").
+    {
+      id: 'deepseek-flash',
+      badge: 'Recommended',
+      oneLine: "DeepSeek's current Flash model; reads text and images.",
+      contextLength: 1000000,
+      pricing: { prompt: 0.3, completion: 1.2, note: 'peak; off-peak half' },
+    },
+    // pricing.md: `deepseek-v4-pro` (DeepSeek-V4-Pro-0813), context 1M,
+    // Vision "Not supported"; peak cache-miss input $1.32, output $3.96 per
+    // 1M. updates.md (2026-08-13): "greatly enhances agent capabilities"
+    // (Terminal Bench 2.1, DeepSWE, NL2Repo scores listed).
+    {
+      id: 'deepseek-v4-pro',
+      badge: 'Best for code',
+      oneLine: 'Pro model with enhanced agent capabilities; text only.',
+      contextLength: 1000000,
+      pricing: { prompt: 1.32, completion: 3.96, note: 'peak; off-peak half' },
+    },
+  ],
+  openrouter: [
+    // OpenRouter ids from its public model list (openrouter.ai/api/v1/models,
+    // fetched once 2026-12-16); the claims are the upstream provider's (the
+    // sources of the Anthropic and OpenAI picks above). Context and price
+    // come from the live list, which OpenRouter reports per model.
+    { id: 'anthropic/claude-opus-5.5', badge: 'Recommended', oneLine: "Claude Opus 5.5, Anthropic's default model." },
+    { id: 'anthropic/claude-sonnet-5.5', badge: 'Best for code', oneLine: 'Claude Sonnet 5.5, for everyday coding and agent work.' },
+    { id: 'openai/gpt-6-luna', badge: 'Fast & cheap', oneLine: "GPT-6 Luna, OpenAI's most efficient model." },
+  ],
+}
+
+/** The picks of a preset that the live model list contains, in table order.
+    `liveIds` must be the ids the provider itself listed for this key (never
+    the pre-listed table: a pre-listed id is no proof of access). */
+export function livePicks(preset: ProviderPreset | undefined, liveIds: Iterable<string>): ModelPick[] {
+  if (!isProviderPreset(preset)) return []
+  const live = new Set(liveIds)
+  return PRESET_MODEL_PICKS[preset].filter((p) => live.has(p.id))
+}
+
+/** Row 75 part 3: the model a NEW cloud connection selects by itself: the
+    'Recommended' pick when the live list has it, else null (the existing
+    first-model rule stands). */
+export function recommendedPickId(preset: ProviderPreset | undefined, liveIds: Iterable<string>): string | null {
+  return livePicks(preset, liveIds).find((p) => p.badge === 'Recommended')?.id ?? null
+}
+
+/** Row 75 parts 2-3: the model a connection selects after the wizard saved
+    it: the one the user picked there when the connection's list carries it;
+    else, for a NEW connection (`auto`), the 'Recommended' pick its live list
+    carries; else null (the selection stays as it is). Pre-listed entries are
+    no proof of access, so they never count as live. */
+export function chooseConnectionModel(opts: {
+  preset: ProviderPreset | undefined
+  models: readonly { name: string; preListed?: boolean }[]
+  explicit: string | null
+  auto: boolean
+}): string | null {
+  if (opts.explicit !== null && opts.models.some((m) => m.name === opts.explicit)) return opts.explicit
+  if (!opts.auto) return null
+  return recommendedPickId(opts.preset, opts.models.filter((m) => m.preListed !== true).map((m) => m.name))
+}
+
+/** Row 75 part 2: 'All models' gets a search box above this many entries. */
+export const MODEL_SEARCH_MIN = 12
+
+/** The 'All models' search: case-insensitive substring of the id or the
+    display name; an empty query keeps every entry. */
+export function searchModels<T extends { name: string; displayName?: string }>(models: readonly T[], query: string): T[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return [...models]
+  return models.filter((m) => m.name.toLowerCase().includes(q) || (m.displayName ?? '').toLowerCase().includes(q))
+}
+
+function compactTokens(tokens: number): string {
+  if (tokens >= 1000000) {
+    // two decimals at most, trailing zeros dropped: 1050000 -> '1.05M'
+    return `${String(Math.round((tokens / 1000000) * 100) / 100)}M`
+  }
+  return `${Math.round(tokens / 1000)}k`
+}
+
+function usd(n: number): string {
+  return `$${String(Math.round(n * 1000) / 1000)}`
+}
+
+/** The detail line of a pick card: the context window and the price where
+    known ('1M context · $2 / $10 per 1M tokens'); the live list's values
+    fill what the pick leaves out. Empty when neither is known. */
+export function pickDetail(
+  pick: ModelPick,
+  live?: { contextLength?: number; pricing?: { prompt: number; completion: number } },
+): string {
+  const parts: string[] = []
+  const ctx = pick.contextLength ?? live?.contextLength
+  if (ctx !== undefined && ctx > 0) parts.push(`${compactTokens(ctx)} context`)
+  const price = pick.pricing ?? live?.pricing
+  if (price) {
+    const note = pick.pricing?.note ? ` (${pick.pricing.note})` : ''
+    parts.push(`${usd(price.prompt)} / ${usd(price.completion)} per 1M tokens${note}`)
+  }
+  return parts.join(' · ')
+}

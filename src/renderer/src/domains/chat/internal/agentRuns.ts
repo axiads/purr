@@ -64,6 +64,9 @@ function syncRunMsgFromView(m: RunMsg, view: RunView): void {
   m.endedWithError = view.endedWithError === true
   m.rawError = view.rawError
   m.confirmAnswer = view.confirmAnswer
+  // row 80: the phase line and the engine of a run the model left unanswered
+  m.wait = view.wait ?? null
+  m.engine = view.engine ?? null
 }
 
 // M4: the agentView reducer refreshes the DOM in real time through this updater:

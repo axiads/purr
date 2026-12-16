@@ -13,6 +13,15 @@ import type { EngineStatus } from './contracts/setup'
  *  over it nor stops it. */
 export const EXTERNAL_TITLE = 'purr only stops engines it started; this one is not started by purr'
 
+/** Row 69: the plain-words hint of vLLM's disabled Start. */
+export const VLLM_START_HINT = 'Enter a Hugging Face model (owner/name) in the vLLM field below to start vLLM'
+
+/** Row 69: a Hugging Face repository id, owner/name (main checks the same
+ *  pattern, managerPayloads.ts REPO_PATTERN). */
+export function isHfRepoId(v: string): boolean {
+  return /^[\w.-]+\/[\w.-]+$/.test(v) && !v.split('/').some((p) => p === '.' || p === '..')
+}
+
 export interface EngineRowButton {
   act: 'install' | 'update' | 'start' | 'stop' | 'remove-engine'
   label: string
@@ -44,6 +53,11 @@ export function engineRowButtons(e: EngineStatus): EngineRowButton[] {
   if (e.installed !== 'none' && !e.running) {
     if (e.id === 'llamacpp' || e.id === 'basalt') {
       out.push({ act: 'start', label: 'Start', disabled: true, title: 'Choose a model below' })
+    } else if (e.id === 'vllm') {
+      // row 69: vLLM serves a Hugging Face model the user names; a bare Start
+      // always failed ("vLLM needs a model to start"). The manager's vLLM
+      // field (owner/name) starts it.
+      out.push({ act: 'start', label: 'Start', disabled: true, title: VLLM_START_HINT })
     } else {
       out.push({ act: 'start', label: 'Start' })
     }

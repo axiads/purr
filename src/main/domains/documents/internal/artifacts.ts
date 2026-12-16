@@ -17,6 +17,7 @@
  */
 import { ipcMain, protocol, type Session, type WebContents } from 'electron'
 import { ARTIFACT_MAX_BYTES } from '../../../../shared/artifacts'
+import { PDF_SCHEME } from '../../../../shared/pdfView'
 import {
   validateArtifactThemeStyle,
   injectArtifactThemeStyle,
@@ -46,8 +47,14 @@ export const ARTIFACT_CSP =
  * artifact document must stay under its own CSP.
  */
 export function registerArtifactScheme(): void {
+  // row 77: protocol.registerSchemesAsPrivileged "can be called only once"
+  // (Electron 45.7.0 docs/api/protocol.md), so the read-only PDF scheme is
+  // registered in the same call, with the same two privileges and nothing
+  // else (no fetch API, no CSP bypass, no CORS: the renderer cannot read
+  // its bytes, only a frame can display them)
   protocol.registerSchemesAsPrivileged([
     { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true } },
+    { scheme: PDF_SCHEME, privileges: { standard: true, secure: true } },
   ])
 }
 

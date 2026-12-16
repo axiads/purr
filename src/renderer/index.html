@@ -4,8 +4,10 @@
 <meta charset="UTF-8">
 <!-- row 24: frame-src purr-artifact: lets the canvas embed an artifact in a
      sandboxed iframe on the private protocol main serves; the artifact's own
-     document carries its own no-network CSP from the response header -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws:; frame-src purr-artifact:">
+     document carries its own no-network CSP from the response header.
+     Row 77: frame-src purr-pdf: lets the editor's PDF tab show a work-folder
+     PDF in Chromium's viewer over main's read-only purr-pdf: protocol -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws:; frame-src purr-artifact: purr-pdf:">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Purr - local companion</title>
 <style>
@@ -260,6 +262,11 @@
   .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;}
   .track>div{height:100%;background:var(--accent);border-radius:2px;transition:width .35s ease;}
   .track>div.warnfill{background:var(--warn);}
+  /* row 69: a running step without a figure (an engine printing no sizes
+     yet): the full bar breathes with the existing pulse animation, in the
+     accent colour of both themes; the global reduced-motion rule stops the
+     animation and the rule below leaves it dimmed, still unlike a done bar */
+  .track>div.indet{animation:pulse 1.1s ease-in-out infinite;opacity:.6;}
   .vram-segs{display:flex;gap:2px;height:10px;}
   .vseg{flex:1;border-radius:2px;background:var(--surface-3);}
   .vseg.on{background:var(--accent);}
@@ -517,6 +524,8 @@
     box-shadow:var(--shadow);transition:border-color .15s ease;
   }
   .composer:focus-within{border-color:var(--accent);}
+  /* row 80: a calm accent frame while the composer steers a running task */
+  .composer[data-steer]{border-color:color-mix(in srgb,var(--accent) 55%,var(--border-2));}
   #composerInput{
     display:block;width:100%;border:none;background:none;resize:none;outline:none;
     padding:12px 14px 4px;min-height:44px;max-height:160px;font-size:13.5px;
@@ -641,6 +650,7 @@
   }
   @media (prefers-reduced-motion:reduce){
     *{animation:none !important;transition:none !important;}
+    .track>div.indet{opacity:.35;}
   }
   /* row 49 part 8: the sidebar is always visible at normal window widths;
      the menu button only makes sense below the narrow breakpoint, where the
@@ -867,6 +877,9 @@
           <div class="pop-lab"><span>server address</span><span class="v mono" id="serverAddr"></span></div>
           <div id="serverFields"></div>
         </div>
+        <!-- row 76: a quiet hint when something is clearly off on the local
+             engine; it offers to open the Engines & models manager -->
+        <div class="pop-row" id="optimizeHint" style="display:none;"></div>
         <div class="pop-row">
           <div class="pop-lab"><span>active model</span></div>
           <div id="modelMeta" class="mono" style="font-size:10px;color:var(--text-2);"></div>
@@ -899,6 +912,8 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px;"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
+        <!-- row 69: the local server controls (engineControl.ts) -->
+        <div id="engineCtl" style="display:none;"></div>
         <div id="modelList"></div>
       </div>
       <div class="sb-row">
@@ -1012,6 +1027,9 @@
              the muted size, the full path in the title, an x to remove);
              rendered by renderActiveFiles in main.ts -->
         <div id="composerFiles" style="display:none;flex-wrap:wrap;gap:6px;padding:10px 12px 0;"></div>
+        <!-- row 80: while a run is active the composer sends notes to it;
+             the hint says so in plain words (existing .run-detail type) -->
+        <div id="steerHint" class="run-detail" style="display:none;padding:10px 14px 0;color:var(--accent);">Send a note to the running task: it reads it on its next step. Esc stops the task.</div>
         <textarea id="composerInput" rows="2" placeholder="Write a request... (Enter sends, Shift+Enter new line)" aria-label="Message composer"></textarea>
         <div class="composer-bar">
           <button class="icon-btn" id="btnAttach" title="Attach files" aria-label="Attach files">
@@ -1023,7 +1041,9 @@
                is active this button stops it instead of steering. -->
           <span style="flex:1;"></span>
           <button class="link-stop" id="btnStopStream" style="display:none" aria-label="Stop generation">Stop</button>
-          <button class="link-stop" id="btnStopRun" style="display:none" aria-label="Stop the running task" title="Stop the running task">Stop</button>
+          <!-- row 80: the one Stop of a running task, a real button (the
+               .act style, a square stop glyph), Esc is its shortcut -->
+          <button class="act" id="btnStopRun" style="display:none;align-items:center;gap:6px;" aria-label="Stop the running task (Esc)" title="Stop the running task (Esc)"><svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>Stop</button>
           <!-- row 42 part 3 / row 45 part 8: the session permission mode
                dropdown (the row 34 component, createDropdown), mounted here
                by main.ts, on the right next to the context ring -->
@@ -1162,7 +1182,7 @@
       <div class="scm-ab" id="scmAheadBehind"></div>
       <div id="scmChanges"></div>
       <textarea class="scm-msg" id="scmMessage" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea>
-      <div style="display:flex;gap:6px;margin-top:7px;flex-wrap:wrap;">
+      <div id="scmCommitRow" style="display:flex;gap:6px;margin-top:7px;flex-wrap:wrap;">
         <button class="act primary" id="btnScmCommit" style="padding:3px 9px;font-size:10.5px;" title="Commit the staged changes">Commit</button>
         <button class="act" id="btnScmStageAll" style="padding:3px 9px;font-size:10.5px;" title="Stage all changes">Stage all</button>
         <button class="act" id="btnScmUnstageAll" style="padding:3px 9px;font-size:10.5px;" title="Unstage all changes">Unstage all</button>
@@ -1189,6 +1209,8 @@
     <h3 id="previewTitle">Preview</h3>
     <div class="m-body"><div id="previewContent"></div></div>
     <div class="m-foot">
+      <!-- row 77 part 3: shown for an attached DOCX/XLSX only -->
+      <button class="btn-ghost" id="btnPreviewOpenDefault" style="display:none;">Open in the default app</button>
       <button class="btn-ghost" id="btnPreviewClose">Close</button>
     </div>
   </div>
@@ -1529,6 +1551,11 @@
           <div class="pop-row set-row">
             <button class="act" id="btnCheckUpdates" style="flex:none;">Check now</button>
             <span class="set-help" id="aboutUpdateStatus" style="margin:0;"></span>
+          </div>
+          <!-- 0.1.3: a quiet ask for a GitHub star (opens the repo in the browser) -->
+          <div class="pop-row set-row">
+            <button class="act" id="btnStarGithub" style="flex:none;">&#9733; Star on GitHub</button>
+            <span class="set-help" style="margin:0;">If purr helps you, a star helps others find it.</span>
           </div>
         </section>
       </div>

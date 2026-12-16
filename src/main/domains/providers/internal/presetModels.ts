@@ -62,9 +62,19 @@ function preListed(
       providerId,
       sizeBytes: 0,
       ...(p.contextLength !== undefined ? { contextLength: p.contextLength, contextSource } : {}),
+      // row 75: not in this key's /models, so never a pick card
+      preListed: true,
     })
   }
-  return out.concat(rest)
+  // row 75: a listed id the table knows keeps the table's window when the
+  // server reports none (OpenAI's /models never does), so a recommended
+  // pick the account lists is not left without a context window
+  const known = new Map(prelist.map((p) => [p.id, p.contextLength]))
+  const enriched = rest.map((m) => {
+    const ctx = known.get(m.name)
+    return m.contextLength === undefined && ctx !== undefined ? { ...m, contextLength: ctx, contextSource } : m
+  })
+  return out.concat(enriched)
 }
 
 /** The OpenRouter model list, cached per app session (row 51 part 5: "cached

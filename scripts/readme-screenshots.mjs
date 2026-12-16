@@ -26,12 +26,28 @@
 // Output (default docs/assets/screenshots/): coding-agent.png,
 // coding-agent-diff.png, chat.png, chat-light.png, canvas.png, chart.png,
 // connections.png.
+//
+// The README demo GIF (same harness, same demo project):
+//   npm run build
+//   node scripts/readme-screenshots.mjs --gif [--out <file.gif>] [--app <packaged binary>]
+//
+// --gif records one story instead of the screenshots: the prompt is typed in
+// the acme-landing project, the run card goes through its phases (Reading
+// your request..., Writing... with the live tok/s, the plan steps), the agent
+// writes public/launch.html, Files changed appears and the page opens in the
+// canvas with its live preview. The fake model streams at a believable pace;
+// the frames are grabbed with Page.captureScreenshot (about 10 per second,
+// scaled to 960 px wide) into a temporary dir, idle stretches are played
+// faster, and ffmpeg encodes the GIF with a generated palette (palettegen +
+// paletteuse). ffmpeg is a build-machine tool only (like ImageMagick for the
+// icons), never a dependency of the app. Default output: docs/assets/demo.gif.
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { userInfo } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { deflateSync, inflateSync, crc32 } from 'node:zlib';
 import { appEnv, createPrivateHome, createProcessTracker, pickFreePort, removePrivateHome } from './runtime-harness.mjs';
 
@@ -41,10 +57,14 @@ const argValue = (name) => {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
 };
+const GIF = argv.includes('--gif');
 const OUT_DIR = resolve(argValue('--out') ?? join(ROOT, 'docs/assets/screenshots'));
+const GIF_OUT = resolve(argValue('--out') ?? join(ROOT, 'docs/assets/demo.gif'));
 const APP_BIN = argValue('--app') ? resolve(argValue('--app')) : null;
-const WIDTH = 1600;
-const HEIGHT = 1000;
+// the GIF uses a smaller window, scaled to 960 px wide, so the text stays legible
+const WIDTH = GIF ? 1280 : 1600;
+const HEIGHT = GIF ? 800 : 1000;
+const GIF_SCALE = 0.75;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---------------- the scripted demo model ---------------- */
@@ -56,6 +76,7 @@ const PROMPTS = {
   code: 'Add a pricing section with three plans to the home page.',
   artifact: 'Make a one-page landing page for a neighbourhood coffee shop.',
   chart: 'Chart the monthly visitors of example.com for the first half of the year.',
+  gif: 'Make a launch page for the Acme beta in public/launch.html.',
 };
 
 const CHAT_ANSWER = [
@@ -220,6 +241,81 @@ function codeTurn(turn) {
   }
 }
 
+const LAUNCH_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acme beta</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; color: #e6fffb; background: #0b1f24; }
+  header { display: flex; justify-content: space-between; padding: 20px 40px; }
+  header b { font-size: 20px; }
+  .hero { padding: 56px 40px; background: linear-gradient(135deg, #0f766e, #134e4a); }
+  .hero h1 { font-size: 42px; margin: 0 0 12px; max-width: 520px; line-height: 1.1; }
+  .hero p { font-size: 17px; max-width: 460px; opacity: .85; }
+  .btn { display: inline-block; margin-top: 14px; padding: 12px 22px; border-radius: 999px; background: #fbbf24; color: #1f2937; text-decoration: none; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 32px 40px; }
+  .card { background: #12333a; border-radius: 12px; padding: 18px; }
+  .card h3 { margin: 0 0 6px; }
+  .card p { margin: 0; font-size: 14px; opacity: .8; }
+</style>
+</head>
+<body>
+  <header><b>Acme</b><span>Beta, spring 2027</span></header>
+  <section class="hero">
+    <h1>Your landing page, live before lunch.</h1>
+    <p>Write Markdown, get a fast and accessible site. Join the beta and ship this week.</p>
+    <a class="btn" href="#">Join the beta</a>
+  </section>
+  <section class="grid">
+    <div class="card"><h3>Fast</h3><p>Static HTML, no tracking.</p></div>
+    <div class="card"><h3>Accessible</h3><p>Checked components.</p></div>
+    <div class="card"><h3>Anywhere</h3><p>Deploy to any host.</p></div>
+  </section>
+</body>
+</html>
+`;
+
+const GIF_ANSWER = [
+  'Added `public/launch.html`: a hero with the call to action and three feature cards, no external assets.',
+  '',
+  '```artifact html Acme beta launch page',
+  LAUNCH_HTML.trimEnd(),
+  '```',
+].join('\n');
+
+const gifSteps = (states) => JSON.stringify({ tool: 'update_plan', args: { steps: [
+  { id: 'p1', label: 'Look at the project', status: states[0] },
+  { id: 'p2', label: 'Write the page', status: states[1] },
+  { id: 'p3', label: 'Check the result', status: states[2] },
+] } });
+
+/** The GIF story: one scripted reply per assistant turn. */
+function gifTurn(turn) {
+  const call = (tool, args) => JSON.stringify({ tool, args });
+  switch (turn) {
+    case 0: return gifSteps(['running', 'pending', 'pending']);
+    case 1: return call('list_files', { depth: 2 });
+    case 2: return gifSteps(['done', 'running', 'pending']);
+    case 3: return call('write_file', { path: 'public/launch.html', content: LAUNCH_HTML });
+    case 4: return gifSteps(['done', 'done', 'running']);
+    case 5: return call('read_file', { path: 'public/launch.html' });
+    default: return JSON.stringify({ answer: GIF_ANSWER });
+  }
+}
+
+/** How a reply streams: first-token delay, characters per chunk, ms between chunks. */
+function paceFor(body) {
+  const fast = { delay: 350, size: 12, every: 60 };
+  if (!GIF) return fast;
+  const { text, turns } = currentPrompt(Array.isArray(body.messages) ? body.messages : []);
+  if (!text.includes(PROMPTS.gif)) return { delay: 100, size: 400, every: 20 };
+  if (turns === 0) return { delay: 2200, size: 4, every: 30 }; // 'Reading your request...'
+  if (turns === 3) return { delay: 500, size: 5, every: 30 }; // the file, about 40 tok/s
+  if (turns >= 6) return { delay: 400, size: 24, every: 30 }; // the answer
+  return { delay: 300, size: 6, every: 30 };
+}
+
 const textOf = (m) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p) => p?.text ?? '').join('') : '');
 
 /** The current prompt (the last real user message) and the assistant turns after it. */
@@ -244,6 +340,7 @@ function decide(body) {
   const agent = Array.isArray(body.tools) || /final answer/i.test(sys);
   const wrap = (md) => (agent ? JSON.stringify({ answer: md }) : md);
   const { text, turns } = currentPrompt(msgs);
+  if (text.includes(PROMPTS.gif)) return gifTurn(turns);
   if (text.includes(PROMPTS.code)) return codeTurn(turns);
   if (text.includes(PROMPTS.chat)) return wrap(CHAT_ANSWER);
   if (text.includes(PROMPTS.artifact)) return wrap(ARTIFACT_ANSWER);
@@ -266,11 +363,13 @@ function startFakeModel() {
         let parsed = {};
         try { parsed = JSON.parse(body || '{}'); } catch { /* answered as an empty request */ }
         res.setHeader('content-type', 'text/event-stream');
-        const parts = decide(parsed).match(/[\s\S]{1,12}/g) ?? [''];
+        const pace = paceFor(parsed);
+        const parts = decide(parsed).match(new RegExp(`[\\s\\S]{1,${pace.size}}`, 'g')) ?? [''];
         const chunk = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'chatcmpl-demo', object: 'chat.completion.chunk', model: parsed.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
         let i = 0;
         let timer = null;
-        // a short first-token delay, then about 50 tokens per second
+        // a short first-token delay, then about 50 tokens per second (the
+        // GIF story paces each turn: paceFor)
         const start = setTimeout(() => {
           timer = setInterval(() => {
             if (i < parts.length) {
@@ -281,8 +380,8 @@ function startFakeModel() {
             chunk({}, 'stop');
             res.write('data: [DONE]\n\n');
             res.end();
-          }, 60);
-        }, 350);
+          }, pace.every);
+        }, pace.delay);
         res.on('close', () => { clearTimeout(start); if (timer) clearInterval(timer); });
       });
       return;
@@ -508,6 +607,190 @@ async function setRightPanel(shown) {
   }
 }
 
+/* ---------------- the README GIF (--gif) ---------------- */
+
+/**
+ * Records the GIF story. A background loop grabs scaled PNG frames; each
+ * frame keeps its real duration divided by the playback speed in force when
+ * it was taken (idle waits play faster). ffmpeg then encodes the frames
+ * with a palette generated from them.
+ */
+async function recordGif() {
+  if (spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status !== 0) {
+    console.log('FAIL ffmpeg is not installed (a build-machine tool, needed only for --gif)');
+    failures++;
+    return;
+  }
+  const framesDir = mkdtempSync(join(tmpdir(), 'purr-gif-frames-'));
+  try {
+    if (!(await bootReady())) {
+      console.log('FAIL the app did not come online with the demo model');
+      failures++;
+      return;
+    }
+    await setSettings({ permMode: 'auto-accept', rightPanelWidth: 560 });
+    await reload();
+    const projectOk = await evalJs(`(async () => {
+      await window.purr.fs.testQueuePickFolder(${JSON.stringify(projectDir)});
+      document.querySelector('#btnNewProject').click();
+      for (let i = 0; i < 50; i++) {
+        const add = document.querySelector('#sessionList .s-group-head[data-project-id] .s-group-add');
+        if (add) { add.click(); await __demo.sleep(600); return true; }
+        await __demo.sleep(100);
+      }
+      return false;
+    })()`);
+    await setRightPanel(true);
+    // the public folder open in the Explorer, so the new file shows up there
+    const publicRow = `document.querySelector('#explorerTree .etree-row[data-rel="public"]')`;
+    if (await waitFor(publicRow, 10000)) await evalJs(`(async () => { ${publicRow}.click(); await __demo.sleep(500); return true; })()`);
+    const dark = await evalJs(`document.documentElement.dataset.theme !== 'light'`);
+    if (!projectOk || !dark) {
+      console.log(`FAIL the project ${projectOk ? 'opened' : 'did not open'}, theme ${dark ? 'dark' : 'light'}`);
+      failures++;
+      return;
+    }
+    await settle();
+    // toasts ('Task finished') would cover the chat in the GIF
+    await evalJs(`(() => { const st = document.createElement('style'); st.textContent = '#toasts { display: none !important; }'; document.head.appendChild(st); return true; })()`);
+
+    // the recorder. A hidden window paints about twice a second (its
+    // requestAnimationFrame is throttled) and Page.captureScreenshot waits
+    // for that paint; a running screencast makes the compositor paint at
+    // full rate. Every screencast frame replaces the latest one, and a
+    // sampler writes the latest frame every 100 ms (10 fps).
+    const frames = [];
+    let speed = 1;
+    let latest = null;
+    const onFrame = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.method !== 'Page.screencastFrame') return;
+      latest = m.params.data;
+      ws.send(JSON.stringify({ id: ++msgId, method: 'Page.screencastFrameAck', params: { sessionId: m.params.sessionId } }));
+    };
+    ws.addEventListener('message', onFrame);
+    await send('Page.startScreencast', { format: 'png', maxWidth: Math.round(WIDTH * GIF_SCALE), maxHeight: Math.round(HEIGHT * GIF_SCALE), everyNthFrame: 1 });
+    // a first frame even when nothing moves
+    await evalJs(`(() => { document.body.style.outline = '0 solid transparent'; return true; })()`);
+    for (let i = 0; i < 50 && !latest; i++) await sleep(100);
+    let recording = true;
+    // the playback speed follows the run card's phase line while the run
+    // works: reading the prompt in real time, the streamed file a little
+    // faster, tool calls and the gaps between steps faster still
+    let autoSpeed = false;
+    const pacer = (async () => {
+      while (recording) {
+        if (autoSpeed) {
+          const line = await evalJs(`[...document.querySelectorAll('#messages .run-card')].pop()?.querySelector('.run-wait')?.textContent ?? ''`, 5000).catch(() => '');
+          speed = line.startsWith('Reading') ? 1 : line.startsWith('Writing') ? 2.2 : 3;
+        }
+        await sleep(100);
+      }
+    })();
+    const recorder = (async () => {
+      let tick = Date.now();
+      while (recording) {
+        if (latest) {
+          const file = join(framesDir, `f${String(frames.length).padStart(4, '0')}.png`);
+          writeFileSync(file, Buffer.from(latest, 'base64'));
+          frames.push({ file, t: Date.now(), speed });
+        }
+        tick += 100;
+        const wait = tick - Date.now();
+        if (wait > 0) await sleep(wait);
+      }
+      await send('Page.stopScreencast');
+      ws.removeEventListener('message', onFrame);
+    })();
+
+    await sleep(700);
+    // the prompt, typed one character at a time
+    await evalJs(`(async () => {
+      const box = document.querySelector('#composerInput');
+      box.focus();
+      const text = ${JSON.stringify(PROMPTS.gif)};
+      for (let i = 1; i <= text.length; i++) {
+        box.value = text.slice(0, i);
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        await __demo.sleep(28);
+      }
+      await __demo.sleep(350);
+      document.querySelector('#btnSend').click();
+      box.blur();
+      return true;
+    })()`);
+    autoSpeed = true;
+    const lastCard = `[...document.querySelectorAll('#messages .run-card')].pop()`;
+    const writing = await waitFor(`(() => { const w = ${lastCard}?.querySelector('.run-wait'); return w && /tok\\/s/.test(w.textContent); })()`, 30000);
+    if (!writing) console.log('NOTE the live tok/s line was not seen while the file was written');
+    const done = await waitFor(`(() => { const c = ${lastCard}; return c && !c.querySelector('.run-wait') && c.innerText.includes('Files changed') && [...c.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open in canvas'); })()`, 60000);
+    if (!done) {
+      recording = false;
+      await recorder;
+      await pacer;
+      await capture('demo.gif', false, '(the run did not finish with Files changed and Open in canvas)');
+      return;
+    }
+    autoSpeed = false;
+    speed = 1;
+    await sleep(1600);
+    await evalJs(`(async () => { [...${lastCard}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open in canvas').click(); return true; })()`);
+    const canvasOk = await waitFor(`(() => { const b = document.querySelector('#canvasCloseBtn'); return b && b.getBoundingClientRect().width > 0 && document.querySelector('iframe'); })()`, 10000);
+    await evalJs(`(() => { document.activeElement?.blur?.(); return true; })()`);
+    await sleep(3200);
+    recording = false;
+    await recorder;
+    await pacer;
+    if (!canvasOk) {
+      await capture('demo.gif', false, '(the canvas did not open)');
+      return;
+    }
+    // the same personal-data check as the screenshots, on the final view
+    const text = await evalJs(`document.body.innerText + ' ' + [...document.querySelectorAll('[title]')].map((e) => e.title).join(' ')`);
+    if ((realHome && realHome !== '/' && text.includes(realHome)) || (realUser && realUser.length > 2 && new RegExp(`\\b${realUser}\\b`, 'i').test(text))) {
+      console.log('FAIL demo.gif: the page shows the real HOME path or the user name');
+      failures++;
+      return;
+    }
+
+    // the concat list: each frame lasts until the next one, divided by its speed
+    const lines = ['ffconcat version 1.0'];
+    for (let i = 0; i < frames.length; i++) {
+      const next = frames[i + 1]?.t ?? frames[i].t + 100;
+      lines.push(`file '${frames[i].file}'`, `duration ${((next - frames[i].t) / 1000 / frames[i].speed).toFixed(3)}`);
+    }
+    lines.push(`file '${frames[frames.length - 1].file}'`);
+    const list = join(framesDir, 'frames.txt');
+    writeFileSync(list, lines.join('\n') + '\n');
+    mkdirSync(dirname(GIF_OUT), { recursive: true });
+    const ff = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list,
+      '-vf', 'fps=10,split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle',
+      '-loop', '0', GIF_OUT], { encoding: 'utf8' });
+    if (ff.status !== 0) {
+      console.log(`FAIL ffmpeg: ${ff.stderr}`);
+      failures++;
+      return;
+    }
+    const seconds = frames.reduce((s, f, i) => s + ((frames[i + 1]?.t ?? f.t + 100) - f.t) / 1000 / f.speed, 0);
+    results.push({ name: 'demo.gif', bytes: statSync(GIF_OUT).size });
+    console.log(`PASS demo.gif (${frames.length} frames, ${seconds.toFixed(1)} s, ${(statSync(GIF_OUT).size / 1048576).toFixed(2)} MB)`);
+    if (process.env.PURR_GIF_KEEP_FRAMES) console.log(`frames kept in ${framesDir}`);
+  } finally {
+    if (!process.env.PURR_GIF_KEEP_FRAMES) rmSync(framesDir, { recursive: true, force: true });
+  }
+}
+
+if (GIF) {
+  try {
+    await recordGif();
+  } catch (e) {
+    failures++;
+    console.log(`FAIL ${e instanceof Error ? e.message : String(e)}`);
+  }
+  console.log(`RESULT: ${results.length} written to ${GIF_OUT}, ${failures} failed`);
+  await finish(failures === 0 ? 0 : 1);
+}
+
 try {
   if (!(await bootReady())) {
     console.log('FAIL the app did not come online with the demo model');
@@ -533,7 +816,7 @@ try {
   if (projectOk) await evalJs(`__demo.type(${JSON.stringify(PROMPTS.code)}).then(() => true)`);
   const codeDone = projectOk && await waitFor(`(() => {
     const card = [...document.querySelectorAll('#messages .run-card')].pop();
-    return card && !card.querySelector('.link-stop') && card.innerText.includes('Files changed') && card.querySelector('button[aria-label="Open src/components/Pricing.astro"]');
+    return card && !card.querySelector('.run-wait') && card.innerText.includes('Files changed') && card.querySelector('button[aria-label="Open src/components/Pricing.astro"]');
   })()`, 90000);
   if (codeDone) {
     await evalJs(`(async () => {
@@ -560,7 +843,7 @@ try {
   await evalJs(`__demo.newGeneralSession().then(() => true)`);
   await setRightPanel(false);
   await evalJs(`__demo.type(${JSON.stringify(PROMPTS.chart)}).then(() => true)`);
-  const chartOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('svg text') && last.innerText.includes('pricing page went live') && !document.querySelector('#messages .link-stop'); })()`, 60000);
+  const chartOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('svg text') && last.innerText.includes('pricing page went live') && !document.querySelector('#messages .run-wait'); })()`, 60000);
   await capture('chart.png', !!chartOk);
 
   // ---- (c) an artifact in the canvas, with a wide right panel ----
@@ -582,7 +865,7 @@ try {
   await evalJs(`__demo.newGeneralSession().then(() => true)`);
   await setRightPanel(false);
   await evalJs(`__demo.type(${JSON.stringify(PROMPTS.chat)}).then(() => true)`);
-  const chatOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('table') && last.innerText.includes('DatabaseSync') && last.innerText.includes('outgrows it') && !document.querySelector('#messages .link-stop'); })()`, 60000);
+  const chatOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('table') && last.innerText.includes('DatabaseSync') && last.innerText.includes('outgrows it') && !document.querySelector('#messages .run-wait'); })()`, 60000);
   await capture('chat.png', !!chatOk);
   if (chatOk) {
     await evalJs(`document.querySelector('#btnTheme').click(); true`);

@@ -344,6 +344,8 @@ function workflowIssues(text) {
     if (!text.includes(step)) issues.push(`missing step: ${step}`);
   }
   if (/test:runtime|verify-runtime/.test(text)) issues.push('runs the long runtime suite');
+  // row 78: the cross-platform gate runs (and blocks) on Windows and macOS too
+  if (!/- name: Cross-platform gate \(Windows, macOS\)\n\s+if: runner\.os != 'Linux'\n\s+run: node scripts\/test-cross-platform\.mjs/.test(text)) issues.push('the cross-platform gate does not run on Windows and macOS');
   if (!/--draft/.test(text)) issues.push('the release is not a draft');
   // every action is pinned to a major version
   const uses = [...text.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);

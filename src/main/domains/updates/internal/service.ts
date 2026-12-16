@@ -7,8 +7,14 @@
  * (and open the asset or release page in the browser); every URL, path and
  * decision stays here.
  *
- * Failures of the check are silent for the user (the About line says
- * 'Could not check'; no toast) and logged once per distinct reason.
+ * Failures of the check are silent for the user (no toast; the About line
+ * says what happened in plain words) and logged once per distinct reason.
+ *
+ * Row 74: when the API fails (a rate limit above all: 60 unauthenticated
+ * requests per hour per IP), the check falls back to the releases/latest web
+ * redirect (releaseFromLatestRedirect); after a rate limit the API is not
+ * asked again before its Retry-After / x-ratelimit-reset time, and when both
+ * routes fail on a rate limit one more check is scheduled for that time.
  */
 import { join, basename } from 'node:path'
 import { promises as fs } from 'node:fs'
@@ -17,6 +23,7 @@ import {
   RELEASES_PAGE,
   SHA256SUMS_NAME,
   checksumVerdict,
+  combineProblems,
   isAllowedDownloadUrl,
   isNewerRelease,
   manualReason,
@@ -24,11 +31,14 @@ import {
   parseSha256Sums,
   pickDownloadAsset,
   pickInstallAsset,
+  releaseFromLatestRedirect,
+  webLatestUrlFor,
+  type CheckProblem,
   type InstallKind,
   type ReleaseInfo,
   type UpdateStatus,
 } from '../../../../shared/updateCheck'
-import { downloadToFile, fetchAllowedText, fetchReleaseJson, sha256File, type FetchFn } from './net'
+import { UpdateNetError, downloadToFile, fetchAllowedText, fetchLatestRedirect, fetchReleaseJson, problemOf, sha256File, type FetchFn } from './net'
 import { installAppImage, installMac, installNsis, type InstallOps } from './install'
 
 export interface UpdateDeps {
@@ -48,12 +58,18 @@ export interface UpdateDeps {
   runningAppImage: string
   macBundle: string
   fetchFn?: FetchFn
+  /** the clock (tests move it past a rate-limit reset) */
+  now?: () => number
 }
 
 export class UpdateService {
   private status: UpdateStatus
   private firstTimer: ReturnType<typeof setTimeout> | null = null
   private interval: ReturnType<typeof setInterval> | null = null
+  /** row 74: one check scheduled for the end of a rate limit */
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  /** row 74: the API is not asked before this time (epoch ms) */
+  private apiRetryAt = 0
   private checkAbort: AbortController | null = null
   private dlAbort: AbortController | null = null
   private verified: { path: string; sha256: string; version: string } | null = null
@@ -70,6 +86,7 @@ export class UpdateService {
       state: d.enabled() ? 'idle' : 'off',
       latest: null,
       lastChecked: null,
+      problem: null,
       installKind: d.installKind,
       manualReason: manualReason(d.installKind),
       download: { state: 'idle', version: null, received: 0, total: 0, error: '' },
@@ -126,8 +143,23 @@ export class UpdateService {
   private stopTimers(): void {
     if (this.firstTimer) clearTimeout(this.firstTimer)
     if (this.interval) clearInterval(this.interval)
+    if (this.retryTimer) clearTimeout(this.retryTimer)
     this.firstTimer = null
     this.interval = null
+    this.retryTimer = null
+  }
+
+  private now(): number {
+    return this.d.now ? this.d.now() : Date.now()
+  }
+
+  /** Row 74: the fallback route (the releases/latest web redirect). */
+  private async checkViaWeb(endpoint: string, signal: AbortSignal): Promise<ReleaseInfo> {
+    const url = webLatestUrlFor(endpoint, this.d.loopbackTest)
+    const location = await fetchLatestRedirect(url, { fetchFn: this.d.fetchFn, signal, loopbackTest: this.d.loopbackTest })
+    const rel = releaseFromLatestRedirect(location, url, this.d.platform, this.d.arch, this.d.loopbackTest)
+    if (!rel) throw new UpdateNetError('The release page pointed to an unexpected address')
+    return rel
   }
 
   stop(): void {
@@ -149,24 +181,63 @@ export class UpdateService {
     this.checkAbort = ac
     this.status.state = 'checking'
     this.emit()
+    const endpoint = this.d.endpoint
     try {
-      const json = await fetchReleaseJson(this.d.endpoint, { fetchFn: this.d.fetchFn, signal: ac.signal })
+      let rel: ReleaseInfo | null = null
+      let apiProblem: CheckProblem | null = null
+      let webProblem: CheckProblem | null = null
+      if (this.now() >= this.apiRetryAt) {
+        try {
+          const json = await fetchReleaseJson(endpoint, { fetchFn: this.d.fetchFn, signal: ac.signal })
+          rel = parseRelease(json)
+          if (!rel) apiProblem = { kind: 'failed', reason: 'the latest release is not a vX.Y.Z release', retryAt: null }
+        } catch (e) {
+          if (ac.signal.aborted) return this.getStatus()
+          apiProblem = problemOf(e)
+          if (apiProblem.kind === 'rate-limited' && apiProblem.retryAt !== null) this.apiRetryAt = apiProblem.retryAt
+        }
+        if (apiProblem) this.logOnce(`API check failed: ${apiProblem.kind} (${apiProblem.reason}); trying the release page`)
+      } else {
+        apiProblem = { kind: 'rate-limited', reason: 'rate limit (waiting for the reset)', retryAt: this.apiRetryAt }
+      }
       if (ac.signal.aborted) return this.getStatus()
-      const rel = parseRelease(json)
-      if (!rel) throw new Error('the latest release is not a vX.Y.Z release')
-      this.status.latest = rel
-      this.status.state = isNewerRelease(rel.version, this.d.current) ? 'available' : 'up-to-date'
-      this.status.lastChecked = Date.now()
-    } catch (e) {
-      if (!this.status.enabled) return this.getStatus()
-      this.status.state = 'error'
-      this.status.lastChecked = Date.now()
-      this.logOnce(`check failed: ${e instanceof Error ? e.message : String(e)}`)
+      if (!rel) {
+        try {
+          rel = await this.checkViaWeb(endpoint, ac.signal)
+        } catch (e) {
+          if (ac.signal.aborted) return this.getStatus()
+          webProblem = problemOf(e)
+        }
+      }
+      if (ac.signal.aborted || !this.status.enabled) return this.getStatus()
+      this.status.lastChecked = this.now()
+      if (rel) {
+        this.status.latest = rel
+        this.status.state = isNewerRelease(rel.version, this.d.current) ? 'available' : 'up-to-date'
+        this.status.problem = null
+      } else {
+        const problem = combineProblems(apiProblem, webProblem) as CheckProblem
+        this.status.problem = problem
+        // a newer version already known stays offered (the pill stays); else the check failed
+        this.status.state = this.latestNewer() ? 'available' : 'error'
+        this.logOnce(`check failed: ${problem.kind} (${problem.reason})`)
+        if (problem.kind === 'rate-limited' && problem.retryAt !== null) this.scheduleRetry(problem.retryAt)
+      }
     } finally {
       if (this.checkAbort === ac) this.checkAbort = null
     }
     if (this.status.enabled) this.emit()
     return this.getStatus()
+  }
+
+  /** Row 74: one more check when the rate limit ends (the 24 h schedule goes on). */
+  private scheduleRetry(at: number): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    const ms = Math.min(Math.max(at - this.now() + 1000, 1000), CHECK_INTERVAL_MS)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.checkNow()
+    }, ms)
   }
 
   private latestNewer(): ReleaseInfo | null {

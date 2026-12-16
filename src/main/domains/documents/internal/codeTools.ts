@@ -220,7 +220,7 @@ export async function walkTree(root: string, opts: TreeWalkOptions): Promise<Tre
     for (const e of dirents) {
       if (stopped) return
       const full = join(dir, e.name)
-      const rel = full.slice(root.length + 1)
+      const rel = relUnder(root, full)
       if (opts.skipPath && opts.skipPath(full)) continue
       if (e.isSymbolicLink()) {
         // row 40: a symlink is listed (`name@` by the formatter), never
@@ -330,6 +330,17 @@ export function formatNumberedRead(
     shownUpTo = startLine + parts.length - 1
   }
   return { text: body, shownUpTo }
+}
+
+/** Row 78: the '/'-separated path of `full` below `root` (TreeEntry.rel).
+    On Windows the walk joins with '\\', and a root at a drive (D:\\) already
+    ends with the separator; the old `slice(root.length + 1)` kept the
+    backslashes (search_code's 'src/*.ts' glob never matched) and cut the
+    first letter of every name below a drive root. Pure. */
+export function relUnder(root: string, full: string, pathSep: string = sep): string {
+  const prefix = root.endsWith(pathSep) ? root : root + pathSep
+  const rel = full.startsWith(prefix) ? full.slice(prefix.length) : full.slice(root.length + 1)
+  return pathSep === '/' ? rel : rel.split(pathSep).join('/')
 }
 
 /** Glob filter of search_code: `*` matches any run inside one path segment,

@@ -500,7 +500,9 @@ await check('F12 main holds the quit until the queued writes land (bounded)', ()
   const src = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
   assert.match(src, /app\.on\('will-quit'/)
   assert.match(src, /pendingStoreWrites\(\), pendingMemoryWrites\(\)/)
-  assert.match(src, /holdQuit\(\[queuedWrites\(\)\], QUIT_WRITES_CAP_MS\)/)
+  // row 79: the sequence lives in lib/quitSequence.ts
+  const seq = readFileSync(join(root, 'src/main/lib/quitSequence.ts'), 'utf8')
+  assert.match(seq, /holdQuit\(\[deps\.queuedWrites\(\)\], caps\.writesCapMs[,)]/)
 })
 await check('F15 a failed debounced save is reported (toast) and retried', async () => {
   saves.length = 0

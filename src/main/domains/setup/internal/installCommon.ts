@@ -1,6 +1,7 @@
 /* Refactor C2: the release sources, the install options/result shapes and the layout helpers shared by every installer, moved verbatim from installers.ts. */
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { basename, join } from 'node:path'
 import type { EngineId, HardwareReport, SetupProgress } from '../../../../shared/contracts/setup'
 import { binaryNames } from './engines'
@@ -122,7 +123,7 @@ export function normalizeInstallLayout(root: string, engine: EngineId, platform:
     for (const name of readdirSync(join(root, top))) {
       renameSync(join(root, top, name), join(root, name))
     }
-    rmSync(join(root, top), { recursive: true, force: true })
+    rmSync(join(root, top), { recursive: true, force: true, ...RM_RETRY })
     const after = findBinaryRel(root, names)
     if (after) return after
   }

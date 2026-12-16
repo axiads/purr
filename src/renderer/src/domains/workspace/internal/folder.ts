@@ -2,6 +2,7 @@
    reveal) */
 import { cur, projectViewId, projects } from './state'
 import { ensureMeta } from './files'
+import { attachKey } from '../../../../../shared/attachPaths'
 import { renderAll, toast, schedulePersist, api, flushPersist, $ } from '../../../shell'
 import { explorerSessionId } from './projectView'
 /* native dialogs: add files, pick work folder */
@@ -14,8 +15,15 @@ export async function attachPathsToSession(paths: string[]): Promise<void> {
   const s = cur()
   const before = s.files.length
   for (const p of paths) {
-    if (!s.files.includes(p)) s.files.push(p)
-    try { await ensureMeta(p) } catch { /* unreadable file: stays in the list, preview will show the error */ }
+    // row 79 (O10): the same file spelled with other separators or letter
+    // case (Windows) is the entry already in the list, never a second one
+    const key = attachKey(p)
+    let kept = s.files.find((f) => attachKey(f) === key)
+    if (kept === undefined) {
+      s.files.push(p)
+      kept = p
+    }
+    try { await ensureMeta(kept) } catch { /* unreadable file: stays in the list, preview will show the error */ }
   }
   void renderAll()
   const added = s.files.length - before

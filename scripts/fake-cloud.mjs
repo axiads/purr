@@ -243,11 +243,28 @@ function chatStream(preset, res, wantsStreamError, wantsCapacity) {
   res.end();
 }
 
+/** Row 75: the OpenAI-shaped list of 20 chat models (the runtime check
+    'the cards come first'): the three OpenAI picks of PRESET_MODEL_PICKS
+    among 17 made-up ids, the picks deliberately NOT first, so the cards
+    showing first proves the picker puts them there. The shape is the
+    documented GET /models one (id, object, owned_by; no context window). */
+const OPENAI_MANY = {
+  object: 'list',
+  data: [
+    ...Array.from({ length: 9 }, (_, i) => ({ id: `fake-chat-a${String(i + 1).padStart(2, '0')}`, object: 'model', owned_by: 'openai' })),
+    { id: 'gpt-6-luna', object: 'model', owned_by: 'openai' },
+    ...Array.from({ length: 4 }, (_, i) => ({ id: `fake-chat-b${String(i + 1).padStart(2, '0')}`, object: 'model', owned_by: 'openai' })),
+    { id: 'gpt-6.2-astra', object: 'model', owned_by: 'openai' },
+    ...Array.from({ length: 4 }, (_, i) => ({ id: `fake-chat-c${String(i + 1).padStart(2, '0')}`, object: 'model', owned_by: 'openai' })),
+    { id: 'gpt-6.2-sol', object: 'model', owned_by: 'openai' },
+  ],
+};
+
 /**
  * Starts one fake cloud server. Returns { port, baseUrl, requests, close };
  * `requests` is the live recorded list (url, method, headers, body).
  */
-export function startFakeCloud(preset, { onReady } = {}) {
+export function startFakeCloud(preset, { onReady, many = false } = {}) {
   const requests = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -291,7 +308,7 @@ export function startFakeCloud(preset, { onReady } = {}) {
         }
         if (keyBad) return sendJson(res, errorBody(preset, Number(marker.slice('purr-mk-'.length))).code, errorBody(preset, Number(marker.slice('purr-mk-'.length))).body);
         if (auth === undefined) return sendJson(res, 401, errorBody(preset, 401).body);
-        if (preset === 'openai') return sendJson(res, 200, MODELS.openai);
+        if (preset === 'openai') return sendJson(res, 200, many ? OPENAI_MANY : MODELS.openai);
         if (preset === 'deepseek') return sendJson(res, 200, MODELS.deepseek);
       }
       if (req.method === 'GET' && url.startsWith('/v1/models')) {
@@ -357,7 +374,8 @@ if (process.argv[1] && process.argv[1].endsWith('fake-cloud.mjs')) {
     console.error('usage: node scripts/fake-cloud.mjs <openai|anthropic|deepseek|openrouter>');
     process.exit(2);
   }
-  const fake = await startFakeCloud(preset);
+  // row 75: 'many' as the third argument serves the 20-model OpenAI list
+  const fake = await startFakeCloud(preset, { many: process.argv[3] === 'many' });
   process.stdout.write(`PURR_FAKE_READY cloud-${preset} ${fake.port}\n`);
   // the process stays up until killed; nothing to clean up but the socket
   process.on('SIGTERM', () => { void fake.close().then(() => process.exit(0)); });

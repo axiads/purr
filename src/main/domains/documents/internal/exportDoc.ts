@@ -11,6 +11,7 @@
  * caller does that part - it needs Electron).
  */
 import { INLINE_MD_RE, buildDocx, buildXlsx, stripInlineMarkdown, type DocxBlock } from './ooxml'
+import { portableFileName } from '../../../../shared/fileNames'
 
 export const EXPORT_FORMATS = ['pdf', 'docx', 'xlsx', 'csv', 'md', 'txt', 'html', 'json'] as const
 export type ExportFormat = (typeof EXPORT_FORMATS)[number]
@@ -489,7 +490,8 @@ export function sanitizeFileName(name: string, format: ExportFormat): string {
     .trim()
     .replace(/^[.\s]+|[.\s]+$/g, '')
     .slice(0, 80)
-  const base = cleaned || 'export'
+  // row 78: CON, NUL, COM1... are device names on Windows, even with an extension
+  const base = cleaned ? portableFileName(cleaned, 'export') : 'export'
   const ext = EXPORT_EXTENSION[format]
   return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`
 }

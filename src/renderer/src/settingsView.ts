@@ -30,8 +30,11 @@ import {
   ANTHROPIC_SAMPLING_NOTE,
   PROVIDER_PRESETS,
   presetSpec,
+  recommendedPickId,
+  searchModels,
   type ProviderPreset,
 } from '../../shared/providerPresets'
+import { buildAllModelsHead, buildModelSearch, buildPickCards, liveIdsOf, refocusModelSearch } from './modelPickCards'
 import { createDropdown, type DropdownRoot } from './dropdown'
 import { on } from './shell'
 import { providerLogo } from './providerLogos'
@@ -41,6 +44,12 @@ type Toast = (msg: string, icon?: string) => void
 let settings: Settings = structuredCloneSafe(DEFAULT_SETTINGS)
 let notify: (s: Settings) => void = () => {}
 let toastFn: Toast = () => {}
+/** Row 75: selects a model for a connection after the wizard saved it (the
+    providers domain sets it through initSettingsView; no new IPC channel).
+    `explicit` = the card or row the user picked in the wizard; `auto` = a
+    NEW cloud connection, which takes the 'Recommended' pick by itself when
+    nothing was picked. */
+let selectConnectionModel: (providerId: string, explicit: string | null, auto: boolean) => Promise<void> = async () => {}
 
 function structuredCloneSafe(s: Settings): Settings {
   // row 25: disabledSkills is a mutable array like endpoints; the clone
@@ -624,6 +633,11 @@ let wizardDraft = { address: '', name: '', key: '' }
     and Remove, 'replace' shows the input (a new key is sent once, write-only),
     'remove' sends clearKey on save. */
 let wizardKeyMode: 'keep' | 'replace' | 'remove' = 'keep'
+/** Row 75: the model picked on the wizard's last step (null: none yet, a
+    new cloud connection then takes the 'Recommended' pick) and the 'All
+    models' search query there */
+let wizardPicked: string | null = null
+let wizardQuery = ''
 
 function wizardTile(): WizardTile {
   return ALL_WIZARD_TILES.find((t) => t.id === wizardTileId) ?? ALL_WIZARD_TILES[0]
@@ -654,6 +668,8 @@ function openConnWizard(editId: string | null): void {
   wizardTesting = false
   wizardSaveState = 'idle'
   wizardKeyRowOpen = false
+  wizardPicked = null
+  wizardQuery = ''
   if (ep) {
     // Edit: a preset connection opens on its preset's tile; else the tile
     // whose usual address matches, else by kind
@@ -682,6 +698,8 @@ function closeConnWizard(): void {
   wizardTesting = false
   wizardSaveState = 'idle'
   wizardKeyRowOpen = false
+  wizardPicked = null
+  wizardQuery = ''
   wizardStep = 1
   wizardTileId = 'ollama'
 }
@@ -913,6 +931,11 @@ function renderConnWizard(preserveDraft = true): void {
     testLine.textContent = t.text
     testLine.classList.add(t.cls)
   }
+  // row 75: a cloud connection that answered shows its model choice here,
+  // the recommended picks first as cards, then 'All models'
+  if (tile.preset && wizardTested?.online === true && wizardTested.models.length > 0) {
+    body.appendChild(buildWizardModels(tile.preset, wizardTested.models))
+  }
   // the foot: Edit has only Cancel; the Add wizard's step 2 has Back too;
   // then the ONE Save (row 58 part 4)
   const cancel = document.createElement('button')
@@ -941,6 +964,58 @@ function renderConnWizard(preserveDraft = true): void {
   } else {
     foot.append(cancel, spacer, save)
   }
+}
+
+/** Row 75: the wizard's model choice for a cloud connection that answered:
+    the pick cards its key's live list carries, then 'All models' (searchable
+    above MODEL_SEARCH_MIN entries). Nothing picked yet on a new connection:
+    the 'Recommended' pick shows as the selected one (what Save will take). */
+function buildWizardModels(preset: ProviderPreset, models: EndpointTestResult['models']): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.setAttribute('data-role', 'cw-models')
+  wrap.style.cssText = 'max-height:300px;overflow-y:auto;margin-top:6px;'
+  const selected = wizardPicked ?? (connEditId === null ? recommendedPickId(preset, liveIdsOf(models)) : null)
+  const pick = (name: string): void => {
+    wizardPicked = name
+    renderConnWizard()
+  }
+  const cards = buildPickCards({ preset, models, selected, onPick: pick })
+  for (const c of cards) wrap.appendChild(c)
+  if (cards.length > 0) wrap.appendChild(buildAllModelsHead())
+  const search = buildModelSearch({
+    count: models.length,
+    value: wizardQuery,
+    scope: 'wizard',
+    onInput: (v) => {
+      wizardQuery = v
+      renderConnWizard()
+      refocusModelSearch($('#connWizardBody'), 'wizard')
+    },
+  })
+  if (search) wrap.appendChild(search)
+  const shown = search ? searchModels(models, wizardQuery) : models
+  for (const m of shown) {
+    const row = document.createElement('button')
+    row.className = 'm-item' + (m.name === selected ? ' active' : '')
+    row.setAttribute('data-role', 'cw-model-row')
+    row.setAttribute('data-model', m.name)
+    const top = document.createElement('span')
+    top.className = 'm-top'
+    const nm = document.createElement('span')
+    nm.className = 'm-name'
+    nm.textContent = m.name
+    top.appendChild(nm)
+    row.appendChild(top)
+    if (m.contextLength !== undefined) {
+      const meta = document.createElement('span')
+      meta.className = 'm-vram'
+      meta.textContent = `${ctxK(m.contextLength)} context`
+      row.appendChild(meta)
+    }
+    row.addEventListener('click', () => pick(m.name))
+    wrap.appendChild(row)
+  }
+  return wrap
 }
 
 /** Row 58 part 4: the one Save button's look for the attempt's state:
@@ -981,6 +1056,8 @@ async function onWizardSave(): Promise<void> {
     await saveConnWizard(false)
     return
   }
+  // row 75: the model choice already on screen (a Test that answered)
+  const choiceShown = wizardTile().preset !== undefined && wizardTested?.online === true && wizardTested.models.length > 0
   // the inputs must be valid before the test (address rules, duplicates)
   if (!wizardInputsValid()) return
   wizardSaveState = 'testing'
@@ -997,6 +1074,13 @@ async function onWizardSave(): Promise<void> {
   wizardTested = res
   if (res.online) {
     wizardSaveState = 'idle'
+    // row 75: a new cloud connection shows its model choice (the picks as
+    // cards, the Recommended one selected) before it is saved; the next
+    // Save confirms. A choice already on screen saves at once.
+    if (wizardTile().preset && connEditId === null && !choiceShown && res.models.length > 0) {
+      renderConnWizard()
+      return
+    }
     await saveConnWizard(true)
     return
   }
@@ -1119,6 +1203,8 @@ async function runWizardTest(): Promise<void> {
 async function saveConnWizard(tested: boolean): Promise<void> {
   const tile = wizardTile()
   const editing = connEditId === null ? null : settings.endpoints.find((e) => e.id === connEditId) ?? null
+  // row 75: the wizard's model choice, read before closeConnWizard resets it
+  const picked = tile.preset ? wizardPicked : null
   let baseUrl: string
   if (tile.preset) {
     // row 51 part 8: a cloud connection stores the preset's documented root;
@@ -1189,6 +1275,9 @@ async function saveConnWizard(tested: boolean): Promise<void> {
     // row 58 part 4: 'Saved' is the answer; only an offline result after an
     // untested save ('Save anyway', a name-only edit) adds a warning
     if (!tested && found?.online !== true) toastFn(`Saved, but ${label} does not answer right now`, '!')
+    // row 75: the model picked on the last step, or (a new cloud
+    // connection) the 'Recommended' pick its live list carries
+    if (tile.preset && (picked !== null || !editing)) await selectConnectionModel(probeId, picked, !editing)
   } catch {
     /* probe-ul esueaza: endpoint-ul ramane in lista, statusul se reia la urmatoarea deschidere */
   }
@@ -2797,12 +2886,15 @@ export function initSettingsView(opts: {
       project), read lazily at render time: the skills discovery takes the
       project's .purr/skills from it (addendum 2) */
   getProjectRoot?: () => string | null
+  /** row 75: selects a model for a connection the wizard just saved */
+  selectConnectionModel?: (providerId: string, explicit: string | null, auto: boolean) => Promise<void>
 }): { openConnectionsAdd: () => void; onEngineUpdate: () => void } {
   notify = opts.onChange
   toastFn = opts.toast
   if (opts.currentProject) currentProject = opts.currentProject
   if (opts.getEngine) getEngine = opts.getEngine
   if (opts.getProjectRoot) getProjectRoot = opts.getProjectRoot
+  if (opts.selectConnectionModel) selectConnectionModel = opts.selectConnectionModel
   settings = structuredCloneSafe(DEFAULT_SETTINGS)
 
   button().addEventListener('click', (ev) => {

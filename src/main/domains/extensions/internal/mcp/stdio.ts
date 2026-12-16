@@ -9,6 +9,7 @@
    ============================================================ */
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { killTree, planOptions, planSpawn } from '../../../../lib/osCommand'
 import { LineFramer } from './framing'
 import {
   DROPPED_LINE_MAX_CHARS,
@@ -52,12 +53,17 @@ export interface StdioServer {
 export function spawnServer(command: string, args: string[], env: Record<string, string>): StdioServer {
   // §4.2 / §5: commands are spawned WITHOUT a shell; env is the inherited
   // environment with the config's env merged over it
-  const child = spawn(command, args, {
+  // row 78: on Windows `npx -y some-server` (npx is a .cmd shim) runs
+  // through cmd.exe with quoted, cmd-inert arguments (lib/osCommand.ts);
+  // POSIX spawns the command as is
+  const fullEnv = { ...process.env, ...env } as NodeJS.ProcessEnv
+  const plan = planSpawn([command, ...args], { env: fullEnv })
+  const child = spawn(plan.file, plan.args, planOptions(plan, {
     shell: false,
-    env: { ...process.env, ...env } as NodeJS.ProcessEnv,
+    env: fullEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-  })
+  }))
 
   const log: string[] = []
   const pushLog = (line: string): void => {
@@ -159,8 +165,11 @@ export function spawnServer(command: string, args: string[], env: Record<string,
     try { child.stdin?.end() } catch { /* already gone */ }
     if (await waitExit(timings.stdinCloseMs)) return
     if (process.platform === 'win32') {
-      // Windows has no POSIX signals: kill is the escalation (§4.2)
-      try { child.kill() } catch { /* already gone */ }
+      // Windows has no POSIX signals: kill is the escalation (§4.2); row 78:
+      // the whole tree (npx -> cmd -> node), not only the direct child
+      if (!child.pid || !killTree(child.pid)) {
+        try { child.kill() } catch { /* already gone */ }
+      }
       await waitExit(1000)
       return
     }
@@ -174,6 +183,8 @@ export function spawnServer(command: string, args: string[], env: Record<string,
   const killNow = (): void => {
     if (exited) return
     try { child.stdin?.end() } catch { /* already gone */ }
+    // row 78: on Windows end the tree (taskkill /t, waited for: purr quits)
+    if (process.platform === 'win32' && child.pid && killTree(child.pid, 'SIGTERM', { sync: true })) return
     try { child.kill('SIGTERM') } catch { /* already gone */ }
   }
 

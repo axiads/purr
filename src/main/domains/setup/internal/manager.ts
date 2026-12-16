@@ -20,21 +20,31 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync 
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import type { CatalogModel, EngineId, EngineStatus, HardwareReport, LocalModelInfo, ModelSource, SetupProbeResult, SetupProgress } from '../../../../shared/contracts/setup'
+import type { ApplyOptimizeResult, CatalogModel, EngineId, EngineStatus, HardwareReport, EngineTuningPreview, LocalModelInfo, ModelSource, OptimizeReport, SetupProbeResult, SetupProgress } from '../../../../shared/contracts/setup'
 import type { Settings } from '../../../../shared/settings'
+import { MAX_MODEL_CONFIGS, isValidContextWindow, modelKey } from '../../../../shared/modelConfig'
 import { applyProbePortOverride, probePortsFromEnv } from '../../../../shared/testProbePorts'
 import { ENGINE_IDS, defaultProbePort, defaultProbeStrataSignal, detectEngines } from './engines'
 import { probeHardware } from './hardware'
 import { loadCatalog } from './catalog'
 import { isBasaltSupported, isVllmSupported, unsupportedReasonFor } from './recommend'
 import { resolveVllmBinary } from './uv'
-import { downloadHfModel, installBasalt, installLlamacpp, installOllama, installStrata, installVllm, listOllamaModels, pullOllamaModel, resolveHfFileSha } from './installers'
+import { OLLAMA_DARWIN_MESSAGE, downloadHfModel, installBasalt, installLlamacpp, installOllama, installStrata, installVllm, listOllamaModels, pullOllamaModel, resolveHfFileSha } from './installers'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { ENGINE_QUIT_GRACE_MS, EngineRunner, OLLAMA_DEFAULT_PORT, killAfterGrace, basaltServeCommand, buildBasaltConfig, findFreePort, generateApiKey, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataStopCommand, streamLogs, vllmServeCommand, waitUntilReady, type EngineRunEvent } from './runner'
-import { type DownloadPayload, FILE_PATTERN, HF_FILE_ID, REPO_PATTERN, type RemovePayload, type ResolvedDownload, isPlainObject, parseStartPayload, readSidecarRepo, resolveDownloadTarget } from './managerPayloads'
+import { OLLAMA_TAG_PATTERN, type DownloadPayload, FILE_PATTERN, HF_FILE_ID, REPO_PATTERN, type RemovePayload, type ResolvedDownload, isPlainObject, parseStartPayload, readSidecarRepo, resolveDownloadTarget } from './managerPayloads'
 import { ProgressThrottler } from './progressThrottler'
+import { engineLineFields } from './engineProgress'
+import { applyOptimizeFor, buildOptimizeReport, tunedLaunchFor, type TunedLaunchSettings } from './optimize'
+import { isLoopbackUrl } from './engineSettings'
+import type { ManagedEngine } from '../../../../shared/engineBoot'
+import { explainEngineFailure, failureText } from '../../../../shared/engineFailure'
 import { unapprovedModelsDirMessage } from './modelsDir'
-export { parseCancelPayload, parseDownloadPayload, parseEnginePayload, parseRemovePayload, parseStartPayload, parseStopPayload, resolveDownloadTarget } from './managerPayloads'
-export type { DownloadPayload, InstallPayload, RemovePayload, ResolvedDownload, StartPayload } from './managerPayloads'
+import { normalizeTuningOverrides, tuneBasalt, tuneLlamaCpp, tuneOllama, tuneStrata, tuningPreviewFor } from './tuning'
+import { saveTuningOverrides, tuningOverridesFor } from './tuningStore'
+import { type WarmUpOptions, warmUpSpeed } from './warmup'
+export { parseCancelPayload, parseDownloadPayload, parseEnginePayload, parseRemovePayload, parseStartPayload, parseStopPayload, parseTuningPayload, parseTuningSetPayload, resolveDownloadTarget } from './managerPayloads'
+export type { DownloadPayload, InstallPayload, RemovePayload, ResolvedDownload, StartPayload, TuningPayload, TuningSetPayload } from './managerPayloads'
 export { PROGRESS_MIN_INTERVAL_MS, ProgressThrottler } from './progressThrottler'
 
 /**
@@ -49,6 +59,10 @@ const STRATA_DEFAULT_PORT = 8080
  * ul. Anularea ramane calea de escape (rec.controller.signal).
  */
 const STRATA_LAUNCH_TIMEOUT_MS = 30 * 60 * 1000
+/** row 69: where the macOS Ollama step sends the user (docs.ollama.com/macos: download the app) */
+const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download'
+/** row 69: lines kept per engine for the main window's Show log */
+const ENGINE_LOG_LINES = 200
 /**
  * `strata launch --stop` e un copil al lui purr ca oricare altul: stop() il
  * asteapta, iar unul care nu iese in acest timp e omorat, niciodata lasat in
@@ -56,6 +70,21 @@ const STRATA_LAUNCH_TIMEOUT_MS = 30 * 60 * 1000
  * orfan dupa fiecare rulare a testelor).
  */
 const STRATA_STOP_TIMEOUT_MS = 60 * 1000
+
+/**
+ * Row 70 (partea 3): note adaugate mesajului de done: notea de reincercare
+ * (lansarea tensionata a esuat, s-a reincecat o data cu safe defaults) si
+ * viteza masurata de warm-up. Motivul e trunchiat ca linia sa ramana
+ * lizibila in randul de task.
+ */
+function doneNotes(retryNote: string | null, speed: string): string {
+  let note = ''
+  if (retryNote) {
+    const reason = retryNote.length > 120 ? `${retryNote.slice(0, 117)}...` : retryNote
+    note += ` · retried once with safe defaults after the tuned launch failed (${reason})`
+  }
+  return `${note}${speed}`
+}
 
 export interface TaskRecord {
   taskId: string
@@ -82,6 +111,12 @@ export interface SetupManagerDeps {
   sendProgress?: (p: SetupProgress) => void
   /** default: probeHardware */
   hardware?: () => Promise<HardwareReport>
+  /** row 76: what Apply launches with (default: row 70's tuned settings
+   *  via tunedLaunchFor, with the saved overrides); the tests stub it */
+  tuningFor?: (engine: EngineId, hardware: HardwareReport, modelId: string | null) => TunedLaunchSettings | undefined
+  /** row 76: the restart behind 'Apply' (default: stop + start, the existing
+   *  path with visible progress); the tests record it */
+  restartEngine?: (engine: EngineId, modelId: string | null) => Promise<ApplyOptimizeResult>
   /** default: loadCatalog (din catalog.json) */
   catalog?: () => CatalogModel[]
   /** sonde de port; default: defaultProbePort (in teste: porturi de test) */
@@ -136,6 +171,10 @@ export interface SetupManagerDeps {
   vllmBinary?: string
   /** cat asteapta stop() comanda `strata launch --stop` inainte s-o omoare; default 60 s */
   strataStopTimeoutMs?: number
+  /** row 70 (partea 3): warm-up-ul dupa pornire; default warmUpSpeed (teste: stub) */
+  warmUp?: (opts: WarmUpOptions) => Promise<number | null>
+  /** row 69: how often the macOS Ollama step looks for the user's install; default 3 s */
+  ollamaInstallPollMs?: number
 }
 
 export interface SetupTaskResult {
@@ -207,6 +246,41 @@ export class SetupManager {
     if (!rec) return
     rec.logs.push(line)
     if (rec.logs.length > 200) rec.logs.shift()
+  }
+
+  /** Row 69: an engine's output line goes to the Log and, when it carries a
+      figure or a known stage (engineProgress.ts), to the step's bar. */
+  private engineLine(rec: TaskRecord, phase: SetupProgress['phase'], line: string, fallbackStage?: string): void {
+    this.logTo(rec.taskId, line)
+    if (rec.engine) this.pushEngineLog(rec.engine, line)
+    const fields = engineLineFields(line)
+    if (!fields.stage && fallbackStage) fields.stage = fallbackStage
+    this.emit(rec.taskId, rec.kind, phase, { logLine: line, ...fields })
+  }
+
+  /** Row 69 (server controls): the last ENGINE_LOG_LINES output lines of each
+      engine purr started, across its starts (a marker line opens each), for
+      the main window's Show log. */
+  private readonly engineLogs = new Map<EngineId, string[]>()
+
+  private pushEngineLog(engine: EngineId, line: string): void {
+    let list = this.engineLogs.get(engine)
+    if (!list) {
+      list = []
+      this.engineLogs.set(engine, list)
+    }
+    list.push(line)
+    if (list.length > ENGINE_LOG_LINES) list.splice(0, list.length - ENGINE_LOG_LINES)
+  }
+
+  /** setup:engine-log -> the engine's last output lines (newest last). */
+  engineLog(engine: EngineId): string[] {
+    return [...(this.engineLogs.get(engine) ?? [])]
+  }
+
+  /** Row 69 (part 4): the last stage of a start, in plain words. */
+  private connecting(rec: TaskRecord): void {
+    this.emit(rec.taskId, rec.kind, rec.kind === 'download-model' ? 'download' : 'start', { stage: 'Connecting purr', indeterminate: true })
   }
 
   getTaskLogs(taskId: string): string[] {
@@ -391,6 +465,7 @@ export class SetupManager {
   private async registerEndpoint(
     ep: { id: string; kind: 'ollama' | 'openai'; baseUrl: string; label: string; apiKey?: string },
     modelId: string | null,
+    managed?: ManagedEngine,
   ): Promise<void> {
     const settings = this.deps.getSettings()
     const endpoints = settings.endpoints.filter((e) => e.id !== ep.id)
@@ -407,6 +482,9 @@ export class SetupManager {
       ...settings,
       endpoints,
       ...(modelId !== null ? { defaultModel: modelId } : {}),
+      // row 69: an engine purr itself started is remembered, so the next
+      // launch starts it again instead of opening the wizard
+      ...(managed ? { managedEngine: managed } : {}),
     }
     await this.deps.setSettings(next)
   }
@@ -447,6 +525,15 @@ export class SetupManager {
             })
           },
         }
+        // row 69 (macOS Ollama): purr does not automate the dmg (R10), so the
+        // step waits for the user's own install and moves on by itself; a
+        // system Ollama found (also on Retry) completes the step at once
+        if (engineInput === 'ollama' && hardware.platform === 'darwin') {
+          const found = await this.waitForSystemOllama(rec, hardware, signal)
+          this.logTo(rec.taskId, `found ${found}`)
+          this.emit(rec.taskId, kind, 'done', { message: `Ollama found at ${found}` })
+          return
+        }
         const result =
           engineInput === 'ollama'
             ? await installOllama(opts)
@@ -466,12 +553,44 @@ export class SetupManager {
     return { taskId: rec.taskId }
   }
 
+  /** Row 69: polls the engine detection (PATH and the documented
+      /Applications/Ollama.app location) until the user installed Ollama;
+      cancellable, no time limit (the user is the one acting). */
+  private async waitForSystemOllama(rec: TaskRecord, hardware: HardwareReport, signal: AbortSignal): Promise<string> {
+    const pollMs = this.deps.ollamaInstallPollMs ?? 3000
+    let announced = false
+    for (;;) {
+      if (signal.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' })
+      const ollama = (await this.detectWithRunner(hardware)).find((x) => x.id === 'ollama')
+      if (ollama && ollama.installed !== 'none' && ollama.binary) return ollama.binary
+      if (!announced) {
+        announced = true
+        this.emit(rec.taskId, rec.kind, 'install', {
+          message: OLLAMA_DARWIN_MESSAGE,
+          stage: 'Waiting for Ollama: install it from ollama.com; this step goes on by itself when it is installed',
+          indeterminate: true,
+          waitingForUser: true,
+          openUrl: OLLAMA_DOWNLOAD_URL,
+        })
+      }
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, pollMs)
+        signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+      })
+    }
+  }
+
   private failTask(rec: TaskRecord, kind: SetupProgress['kind'], e: unknown): void {
     if ((e as Error)?.name === 'AbortError' || rec.controller.signal.aborted) {
       this.emit(rec.taskId, kind, 'cancelled', { message: 'Cancelled' })
       return
     }
-    this.emit(rec.taskId, kind, 'error', { message: (e as Error)?.message ?? String(e) })
+    const message = (e as Error)?.message ?? String(e)
+    // row 69 (server controls, part 2): a failed start says why in plain
+    // words and what to do, read from the error and the engine's last lines
+    const why = rec.engine ? explainEngineFailure(message, this.engineLog(rec.engine)) : null
+    if (rec.engine) this.pushEngineLog(rec.engine, `[X] ${message}`)
+    this.emit(rec.taskId, kind, 'error', { message, ...(why ? { reason: failureText(why) } : {}) })
   }
 
   /* ---------- download (§5) ---------- */
@@ -480,6 +599,8 @@ export class SetupManager {
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
     const target = resolveDownloadTarget(payload, catalog)
     const rec = this.newTask('download-model')
+    // row 69: a Strata download is its launch; its output is the engine's log
+    if (target.source.kind === 'strata') rec.engine = 'strata'
     const kind = rec.kind
     const signal = rec.controller.signal
     void (async () => {
@@ -487,10 +608,26 @@ export class SetupManager {
       try {
         if (target.source.kind === 'ollama') {
           await this.pullTask(rec, target.source, signal)
+          // review row 70: in planul Ollama modelul vine DUPA start (pull prin
+          // server), deci warm-up-ul de la start nu avea model; viteza se
+          // masoara aici, doar pe un Ollama pornit de purr
+          const running = this.runner.get('ollama')
+          if (running && !signal.aborted) {
+            const speed = await this.warmUpNote('ollama', running.baseUrl, undefined, target.source.tag)
+            if (speed) {
+              this.emit(rec.taskId, kind, 'done', { message: `${target.label} downloaded${speed}` })
+              return
+            }
+          }
         } else if (target.source.kind === 'strata') {
           // row 20: download-ul unui model Strata ruleaza launch-ul si lasa
           // serverul pregatit + inregistrat (aceeasi cale ca start, §5)
-          await this.ensureStrataRunning(rec, target.source.family, target.source.model, target.label)
+          const started = await this.ensureStrataRunning(rec, target.source.family, target.source.model, target.label, target.fromCatalog ? payload.modelId ?? null : null)
+          // review row 70: nota de warm-up / reincercare a lansarii ajunge in
+          // mesajul de done (starea Ready o citeste de acolo)
+          const notes = /( · .*)$/.exec(started.message ?? '')?.[1] ?? ''
+          this.emit(rec.taskId, kind, 'done', { message: `${target.label} downloaded${notes}` })
+          return
         } else {
           const note = await this.hfDownloadTask(rec, target, signal)
           if (note) {
@@ -614,6 +751,7 @@ export class SetupManager {
     const parsed = parseStartPayload({ engine: engineInput, ...(modelId !== undefined ? { modelId } : {}) })
     const rec = this.newTask('start-engine')
     rec.engine = engineInput
+    this.pushEngineLog(engineInput, `--- purr starts ${engineInput} (${new Date().toISOString()}) ---`)
     const kind = rec.kind
     void (async () => {
       this.emit(rec.taskId, kind, 'queued')
@@ -628,14 +766,14 @@ export class SetupManager {
         }
         const result =
           engineInput === 'ollama'
-            ? await this.startOllama(rec, parsed.modelId)
+            ? await this.startOllama(rec, parsed.modelId, hardware)
             : engineInput === 'llamacpp'
-              ? await this.startLlamacpp(rec, parsed.modelId)
+              ? await this.startLlamacpp(rec, parsed.modelId, hardware)
               : engineInput === 'strata'
-                ? await this.startStrata(rec, parsed.modelId)
+                ? await this.startStrata(rec, parsed.modelId, hardware)
                 : engineInput === 'basalt'
-                  ? await this.startBasalt(rec, parsed.modelId)
-                  : await this.startVllm(rec, parsed.modelId)
+                  ? await this.startBasalt(rec, parsed.modelId, hardware)
+                  : await this.startVllm(rec, parsed.modelId, hardware)
         this.emit(rec.taskId, kind, 'done', result)
       } catch (e) {
         this.failTask(rec, kind, e)
@@ -644,7 +782,7 @@ export class SetupManager {
     return { taskId: rec.taskId }
   }
 
-  private async startOllama(rec: TaskRecord, modelId?: string): Promise<Partial<SetupProgress>> {
+  private async startOllama(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     if (this.runner.busy('ollama')) {
       throw new Error('Ollama is already started by purr; stop it first')
     }
@@ -658,6 +796,7 @@ export class SetupManager {
     }
     if (existing) {
       // row: un server Ollama existent e folosit ca atare, niciodata inlocuit
+      this.connecting(rec)
       await this.registerEndpoint(
         { id: 'purr:ollama', kind: 'ollama', baseUrl: existing.baseUrl, label: 'purr Ollama' },
         modelId ? this.ollamaModelName(modelId) : null,
@@ -669,34 +808,61 @@ export class SetupManager {
     if (!status || !status.binary || status.installed === 'none') {
       throw new Error('Ollama is not installed; install it first (setup:install ollama)')
     }
-    const port = this.deps.ollamaPort ?? OLLAMA_DEFAULT_PORT
-    const cmd = this.deps.buildCommand
-      ? this.deps.buildCommand('ollama', { binary: status.binary, port })
-      : ollamaServeCommand(status.binary, port)
-    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting Ollama on 127.0.0.1:${port}` })
-    const engine = await this.runner.start({
-      engine: 'ollama',
-      binary: cmd.binary,
-      args: cmd.args,
-      ...(cmd.env ? { env: cmd.env } : {}),
-      port,
-      readyUrl: `http://127.0.0.1:${port}/api/version`,
-      // un fisier, nu un pipe: cu keepEnginesRunning copilul supravietuieste quit-ului
-      logFile: join(this.deps.enginesDir, 'logs', 'ollama.log'),
-      signal: rec.controller.signal,
-      onLog: (line) => {
-        this.logTo(rec.taskId, line)
-        this.emit(rec.taskId, rec.kind, 'start', { logLine: line })
-      },
-    })
+    const binary = status.binary
+    // row 69 (part 7): the port the readiness check and the endpoint use
+    // (ollamaBase, which honours the hidden test-mode port map); before, the
+    // child was always told 11434 while purr waited on the mapped port
+    const port = this.deps.ollamaPort ?? (Number(new URL(this.ollamaBase()).port) || OLLAMA_DEFAULT_PORT)
+    // Row 70 (partea 1): tuning pentru masina + modelul ales; env vars
+    // documentate in Ollama (faq.md:60-65, :402, :404-424), emise in
+    // ollamaServeCommand (engineCommands.ts). Fara tuning (CPU, fara model)
+    // comanda nu difera de safe defaults, deci nu e nimic de re-incercat.
+    const overrides = tuningOverridesFor(this.deps.enginesDir, 'ollama', modelId ?? null)
+    const tuning = tuneOllama(hardware, this.catalogModelFor(modelId), overrides)
+    const tuned = tuning.contextLength !== undefined || tuning.flashAttention !== undefined || tuning.kvCacheType !== undefined
+    const buildCmd = (useTuned: boolean): { binary: string; args: string[]; env?: Record<string, string> } =>
+      this.deps.buildCommand
+        ? this.deps.buildCommand('ollama', { binary, port })
+        : ollamaServeCommand(binary, port, useTuned
+          ? { contextLength: tuning.contextLength, flashAttention: tuning.flashAttention, kvCacheType: tuning.kvCacheType }
+          : undefined)
+    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting Ollama on 127.0.0.1:${port}`, stage: 'Starting the server', indeterminate: true })
+    const { result: engine, retryNote } = await this.launchWithTuningFallback(rec, tuned, async (useTuned) => {
+      const cmd = buildCmd(useTuned)
+      return this.runner.start({
+        engine: 'ollama',
+        binary: cmd.binary,
+        args: cmd.args,
+        ...(cmd.env ? { env: cmd.env } : {}),
+        port,
+        readyUrl: `http://127.0.0.1:${port}/api/version`,
+        // un fisier, nu un pipe: cu keepEnginesRunning copilul supravietuieste quit-ului
+        logFile: join(this.deps.enginesDir, 'logs', 'ollama.log'),
+        signal: rec.controller.signal,
+        onLog: (line) => {
+          this.engineLine(rec, 'start', line)
+        },
+      })
+    }, 'Ollama')
+    this.connecting(rec)
     await this.registerEndpoint(
       { id: 'purr:ollama', kind: 'ollama', baseUrl: engine.baseUrl, label: 'purr Ollama' },
       modelId ? this.ollamaModelName(modelId) : null,
+      { engine: 'ollama', modelId: modelId ?? null },
     )
-    return { message: `Ollama is running at ${engine.baseUrl}` }
+    // Review row 70: purr trimite num_ctx la fiecare cerere Ollama (row 56),
+    // deci contextul tunat ajunge in chat doar ca override-ul per model
+    const warmModel = this.ollamaWarmUpModel(modelId)
+    if (retryNote === null && warmModel && tuning.contextBound && tuning.contextLength !== undefined) {
+      await this.applyOllamaContext(engine.baseUrl, warmModel, tuning.contextLength, overrides['contextLength'] !== undefined)
+    }
+    // Row 70 (partea 3): o cerere scurta de incalzire; viteza masurata apare
+    // in starea de succes. O incalzire care esueze nu esueaza startul.
+    const speed = await this.warmUpNote('ollama', engine.baseUrl, undefined, warmModel)
+    return { message: `Ollama is running at ${engine.baseUrl}${doneNotes(retryNote, speed)}` }
   }
 
-  private async startLlamacpp(rec: TaskRecord, modelId?: string): Promise<Partial<SetupProgress>> {
+  private async startLlamacpp(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     if (this.runner.busy('llamacpp')) {
       throw new Error('llamacpp is already started by purr; stop it first')
     }
@@ -708,7 +874,7 @@ export class SetupManager {
     // un GGUF custom (sau de catalog) deja descarcat in modelsDir; doar
     // basename-ul conteaza. Orice alta forma e inca refuzata (G19).
     let sourceFile: string
-    let context: number
+    let catalogModel: CatalogModel | null = null
     const customId = HF_FILE_ID.exec(modelId)
     if (customId) {
       const filePath = customId[2]
@@ -716,25 +882,25 @@ export class SetupManager {
         throw new Error(`Unknown model id '${modelId}' for llama.cpp`)
       }
       sourceFile = filePath
-      const byName = catalog.find(
+      // Row 70: intrarea de catalog cu acelasi basename (cand exista)
+      // participationeaza la tuning (context, speculatie)
+      catalogModel = catalog.find(
         (m) => m.engine === 'llamacpp' && m.source.kind === 'hf' && basename(m.source.file) === basename(filePath),
-      )
-      // contextul: intrarea de catalog cu acelasi basename, altfel 0 = il
-      // decide modelul (§0.3)
-      context = byName ? byName.context : 0
+      ) ?? null
     } else {
       const model = catalog.find((m) => m.id === modelId)
       if (!model || model.engine !== 'llamacpp' || model.source.kind !== 'hf') {
         throw new Error(`Unknown model id '${modelId}' for llama.cpp`)
       }
       sourceFile = model.source.file
-      context = model.context
+      catalogModel = model
     }
     const statuses = await this.engineStatuses()
     const status = statuses.find((s) => s.id === 'llamacpp')
     if (!status || !status.binary || status.installed === 'none') {
       throw new Error('llama.cpp is not installed; install it first (setup:install llamacpp)')
     }
+    const binary = status.binary
     const modelPath = join(this.deps.modelsDir(), basename(sourceFile))
     if (!existsSync(modelPath)) {
       throw new Error(`The model ${basename(sourceFile)} is not downloaded yet; download it first (setup:download ${modelId})`)
@@ -743,31 +909,62 @@ export class SetupManager {
     const apiKey = this.deps.apiKey ? this.deps.apiKey() : generateApiKey()
     // numele modelului: id-ul din /v1/models (--alias) si Settings.defaultModel
     const modelName = basename(sourceFile).replace(/\.gguf$/i, '')
-    const cmd = this.deps.buildCommand
-      ? this.deps.buildCommand('llamacpp', { binary: status.binary, port, modelPath, context, apiKey, alias: modelName })
-      : llamacppServerCommand(status.binary, { modelPath, port, context, apiKey, alias: modelName })
-    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting llama-server on 127.0.0.1:${port}` })
-    const engine = await this.runner.start({
-      engine: 'llamacpp',
-      binary: cmd.binary,
-      args: cmd.args,
-      ...(cmd.env ? { env: cmd.env } : {}),
-      port,
-      readyUrl: `http://127.0.0.1:${port}/health`,
-      logFile: join(this.deps.enginesDir, 'logs', 'llamacpp.log'),
-      signal: rec.controller.signal,
-      onLog: (line) => {
-        this.logTo(rec.taskId, line)
-        this.emit(rec.taskId, rec.kind, 'start', { logLine: line })
-      },
-    })
+    // Row 70 (partea 1): tuning pentru masina + model (flag-urile verificate
+    // in tools/server/README.md, citate in engineCommands.ts). Thread-urile
+    // CPU doar la override; safe defaults (re-incercarea) = comanda row 19.
+    const overrides = tuningOverridesFor(this.deps.enginesDir, 'llamacpp', modelId)
+    const tuning = tuneLlamaCpp(hardware, catalogModel, overrides)
+    const tuned = Object.keys(overrides).length > 0 || tuning.ngl !== undefined || tuning.flashAttn !== undefined || tuning.specType !== undefined
+    const safeContext = catalogModel?.context ?? 0
+    const buildCmd = (useTuned: boolean): { binary: string; args: string[]; env?: Record<string, string> } =>
+      this.deps.buildCommand
+        ? this.deps.buildCommand('llamacpp', { binary, port, modelPath, context: useTuned ? tuning.context : safeContext, apiKey, alias: modelName })
+        : llamacppServerCommand(binary, {
+          modelPath,
+          port,
+          context: useTuned ? tuning.context : safeContext,
+          apiKey,
+          alias: modelName,
+          ...(useTuned
+            ? {
+              tuning: {
+                ...(tuning.ngl !== undefined ? { ngl: tuning.ngl } : {}),
+                ...(tuning.flashAttn !== undefined ? { flashAttn: tuning.flashAttn } : {}),
+                ...(tuning.specType !== undefined ? { specType: tuning.specType } : {}),
+                ...(tuning.threads !== undefined ? { threads: tuning.threads } : {}),
+              },
+            }
+            : {}),
+        })
+    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting llama-server on 127.0.0.1:${port}`, stage: 'Starting the server', indeterminate: true })
+    const { result: engine, retryNote } = await this.launchWithTuningFallback(rec, tuned, async (useTuned) => {
+      const cmd = buildCmd(useTuned)
+      return this.runner.start({
+        engine: 'llamacpp',
+        binary: cmd.binary,
+        args: cmd.args,
+        ...(cmd.env ? { env: cmd.env } : {}),
+        port,
+        readyUrl: `http://127.0.0.1:${port}/health`,
+        logFile: join(this.deps.enginesDir, 'logs', 'llamacpp.log'),
+        signal: rec.controller.signal,
+        onLog: (line) => {
+          // row 69: the first output means the server process is up and is
+          // loading the model (the stage until it answers)
+          this.engineLine(rec, 'start', line, 'Loading the model into memory')
+        },
+      })
+    }, 'llama.cpp')
     // §5: endpoint manual in Settings.endpoints, apiKey inclus (§1.7);
     // sonda existenta de provideri il vede la urmatoarea probe (endpoints manuale)
+    this.connecting(rec)
     await this.registerEndpoint(
       { id: 'purr:llamacpp', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr llama.cpp', apiKey },
       modelName,
+      { engine: 'llamacpp', modelId },
     )
-    return { message: `llama-server is running at ${engine.baseUrl}` }
+    const speed = await this.warmUpNote('llamacpp', engine.baseUrl, apiKey, modelName)
+    return { message: `llama-server is running at ${engine.baseUrl}${doneNotes(retryNote, speed)}` }
   }
 
   /* ---------- strata (§0.4, §5, row 20) ---------- */
@@ -783,7 +980,7 @@ export class SetupManager {
       ?? applyProbePortOverride(`http://127.0.0.1:${this.strataPort()}`, probePortsFromEnv(process.env))
   }
 
-  private async startStrata(rec: TaskRecord, modelId?: string): Promise<Partial<SetupProgress>> {
+  private async startStrata(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     let family: string | null = null
     let model: string | null = null
     let fallback: string | null = null
@@ -797,7 +994,7 @@ export class SetupManager {
       model = m.source.model
       fallback = m.label
     }
-    return this.ensureStrataRunning(rec, family, model, fallback)
+    return this.ensureStrataRunning(rec, family, model, fallback, modelId ?? null, hardware)
   }
 
   /**
@@ -811,6 +1008,8 @@ export class SetupManager {
     family: string | null,
     model: string | null,
     fallbackModel: string | null,
+    catalogId: string | null = null,
+    hardware?: HardwareReport,
   ): Promise<Partial<SetupProgress>> {
     const base = this.strataBase()
     const probe = this.deps.probePort ?? defaultProbePort
@@ -830,6 +1029,7 @@ export class SetupManager {
       }
       // R04: un Strata existent e folosit ca atare, niciodata omorat
       const modelName = await this.openaiModelId(base, fallbackModel)
+      this.connecting(rec)
       await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName)
       return { message: `Using the Strata server already running at ${base}` }
     }
@@ -847,15 +1047,44 @@ export class SetupManager {
     this.strataLaunching = true
     try {
       const port = this.strataPort()
-      const cmd = this.deps.buildCommand
-        ? this.deps.buildCommand('strata', { binary: status.binary, port, family, model })
-        : strataLaunchCommand(status.binary, { family, model })
-      this.emit(rec.taskId, rec.kind, logPhase, { message: `Launching Strata ${family}/${model}` })
-      await this.launchStrataProcess(rec, cmd, base, logPhase)
+      // Row 70 (partea 1): tuning pentru masina + model (flag-urile din
+      // TERMINAL_LAUNCH.md, citate in engineCommands.ts). MTP (--set spec=N)
+      // doar cand documentatia familiei o cere (Qwen); Inkling-2-Mini si
+      // Hy4-Flash si pastreaza drafter-ele documentate (MODELS.md:350, :284).
+      const hw = hardware ?? (await this.hardware())
+      const overrides = tuningOverridesFor(this.deps.enginesDir, 'strata', catalogId)
+      const tuning = tuneStrata(hw, family, this.catalogModelFor(catalogId), overrides)
+      const tuned =
+        tuning.spec !== undefined || tuning.context !== undefined || tuning.kv !== undefined ||
+        tuning.drafting !== undefined || tuning.mtp !== undefined || Object.keys(overrides).length > 0
+      const buildCmd = (useTuned: boolean): { binary: string; args: string[]; env?: Record<string, string> } =>
+        this.deps.buildCommand
+          ? this.deps.buildCommand('strata', { binary: status.binary as string, port, family, model })
+          : strataLaunchCommand(status.binary as string, {
+            family,
+            model,
+            ...(useTuned
+              ? {
+                tuning: {
+                  ...(tuning.spec !== undefined ? { spec: tuning.spec } : {}),
+                  ...(tuning.context !== undefined ? { context: tuning.context } : {}),
+                  ...(tuning.kv !== undefined ? { kv: tuning.kv } : {}),
+                  ...(tuning.drafting !== undefined ? { drafting: tuning.drafting } : {}),
+                  ...(tuning.mtp !== undefined ? { mtp: tuning.mtp } : {}),
+                },
+              }
+              : {}),
+          })
+      this.emit(rec.taskId, rec.kind, logPhase, { message: `Launching Strata ${family}/${model}`, stage: 'Starting Strata', indeterminate: true })
+      const { retryNote } = await this.launchWithTuningFallback(rec, tuned, async (useTuned) => {
+        await this.launchStrataProcess(rec, buildCmd(useTuned), base, logPhase)
+      }, 'Strata')
       this.strataLaunchedByPurr = true
       const modelName = await this.openaiModelId(base, fallbackModel)
-      await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName)
-      return { message: `Strata is running at ${base}` }
+      this.connecting(rec)
+      await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName, { engine: 'strata', modelId: catalogId })
+      const speed = await this.warmUpNote('strata', base, undefined, modelName)
+      return { message: `Strata is running at ${base}${doneNotes(retryNote, speed)}` }
     } finally {
       this.strataLaunching = false
     }
@@ -883,12 +1112,16 @@ export class SetupManager {
     streamLogs(child, (line) => {
       if (recentLogs.length >= 5) recentLogs.shift()
       recentLogs.push(line)
-      this.logTo(rec.taskId, line)
-      this.emit(rec.taskId, rec.kind, logPhase, { logLine: line })
+      this.engineLine(rec, logPhase, line)
     })
+    // row 69: the readiness poll stops with the launch (a failed launch left
+    // it polling the port for up to 30 minutes)
+    const readyCtl = new AbortController()
+    const stopReady = () => readyCtl.abort()
+    rec.controller.signal.addEventListener('abort', stopReady, { once: true })
     try {
       await Promise.race([
-        waitUntilReady(`${base}/v1/models`, { signal: rec.controller.signal, timeoutMs: STRATA_LAUNCH_TIMEOUT_MS }),
+        waitUntilReady(`${base}/v1/models`, { signal: readyCtl.signal, timeoutMs: STRATA_LAUNCH_TIMEOUT_MS }),
         new Promise<never>((_, reject) => {
           child.once('error', (e) => reject(new Error(`strata could not be started (${cmd.binary}): ${(e as Error).message}`)))
           child.once('exit', (code, signal) => {
@@ -902,6 +1135,9 @@ export class SetupManager {
     } catch (e) {
       child.kill()
       throw e
+    } finally {
+      readyCtl.abort()
+      rec.controller.signal.removeEventListener('abort', stopReady)
     }
   }
 
@@ -926,7 +1162,7 @@ export class SetupManager {
 
   /* ---------- basalt (§0.5, §5, row 20) ---------- */
 
-  private async startBasalt(rec: TaskRecord, modelId?: string): Promise<Partial<SetupProgress>> {
+  private async startBasalt(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     if (this.runner.busy('basalt')) {
       throw new Error('basalt is already started by purr; stop it first')
     }
@@ -943,6 +1179,7 @@ export class SetupManager {
     if (!status || !status.binary || status.installed === 'none') {
       throw new Error('basalt is not installed; install it first (setup:install basalt)')
     }
+    const binary = status.binary
     const modelPath = join(this.deps.modelsDir(), basename(model.source.file))
     if (!existsSync(modelPath)) {
       throw new Error(`The model ${model.label} is not downloaded yet; download it first (setup:download ${model.id})`)
@@ -955,42 +1192,67 @@ export class SetupManager {
     mkdirSync(runDir, { recursive: true })
     const configPath = join(runDir, 'basalt_config.json')
     const keyFilePath = join(runDir, 'api-key')
-    const config = buildBasaltConfig({ modelPath, configDir: runDir, alias, maxContext: model.context, port })
-    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+    // Row 70 (partea 1): setarile recomandate de docs-ul Basalt (kv per model
+    // din index.md:142, max-context din contextul tensionat); citate in
+    // tuning.ts. Safe defaults (re-incercarea) = default-urile documentate.
+    const overrides = tuningOverridesFor(this.deps.enginesDir, 'basalt', modelId)
+    const tuning = tuneBasalt(hardware, model, overrides)
+    const tuned =
+      Object.keys(overrides).length > 0 || tuning.kv !== 'fp16' || tuning.maxContext !== model.context || tuning.gpu !== 0
+    const writeConfig = (useTuned: boolean): void => {
+      const config = buildBasaltConfig({
+        modelPath,
+        configDir: runDir,
+        alias,
+        port,
+        maxContext: useTuned ? tuning.maxContext : model.context,
+        kv: useTuned ? tuning.kv : 'fp16',
+        gpu: useTuned ? tuning.gpu : 0,
+      })
+      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+    }
     writeFileSync(keyFilePath, `${apiKey}\n`, { mode: 0o600 })
     chmodSync(keyFilePath, 0o600)
-    const cmd = this.deps.buildCommand
-      ? this.deps.buildCommand('basalt', { binary: status.binary, port, configPath, keyFilePath })
-      : basaltServeCommand(status.binary, { configPath, keyFilePath })
-    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting basalt on 127.0.0.1:${port}` })
-    const engine = await this.runner.start({
-      engine: 'basalt',
-      binary: cmd.binary,
-      args: cmd.args,
-      ...(cmd.env ? { env: cmd.env } : {}),
-      port,
-      readyUrl: `http://127.0.0.1:${port}/health`,
-      cwd: runDir,
-      // /health poate fi guardat de cheie; trimitem Bearer ca readiness sa
-      // raspunda 200 {loaded:true} si daca serverul cere cheia
-      readyHeaders: { Authorization: `Bearer ${apiKey}` },
-      // §5: ready cand /health raporteaza `loaded`, nu doar un 200 (un 200
-      // {loaded:false} in timpul incarcarii nu e ready)
-      readyBody: (body) => isPlainObject(body) && body['loaded'] === true,
-      logFile: join(this.deps.enginesDir, 'logs', 'basalt.log'),
-      signal: rec.controller.signal,
-      onLog: (line) => {
-        this.logTo(rec.taskId, line)
-        this.emit(rec.taskId, rec.kind, 'start', { logLine: line })
-      },
-    })
-    await this.registerEndpoint({ id: 'purr:basalt', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr Basalt', apiKey }, alias)
-    return { message: `basalt is running at ${engine.baseUrl}` }
+    const buildCmd = (useTuned: boolean): { binary: string; args: string[]; env?: Record<string, string> } =>
+      this.deps.buildCommand
+        ? this.deps.buildCommand('basalt', { binary, port, configPath, keyFilePath })
+        : basaltServeCommand(binary, { configPath, keyFilePath })
+    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting basalt on 127.0.0.1:${port}`, stage: 'Starting the server', indeterminate: true })
+    const { result: engine, retryNote } = await this.launchWithTuningFallback(rec, tuned, async (useTuned) => {
+      writeConfig(useTuned)
+      const cmd = buildCmd(useTuned)
+      return this.runner.start({
+        engine: 'basalt',
+        binary: cmd.binary,
+        args: cmd.args,
+        ...(cmd.env ? { env: cmd.env } : {}),
+        port,
+        readyUrl: `http://127.0.0.1:${port}/health`,
+        cwd: runDir,
+        // /health poate fi guardat de cheie; trimitem Bearer ca readiness sa
+        // raspunda 200 {loaded:true} si daca serverul cere cheia
+        readyHeaders: { Authorization: `Bearer ${apiKey}` },
+        // §5: ready cand /health raporteaza `loaded`, nu doar un 200 (un 200
+        // {loaded:false} in timpul incarcarii nu e ready)
+        readyBody: (body) => isPlainObject(body) && body['loaded'] === true,
+        logFile: join(this.deps.enginesDir, 'logs', 'basalt.log'),
+        signal: rec.controller.signal,
+        onLog: (line) => {
+          // row 69: the first output means the server process is up and is
+          // loading the model (the stage until it answers)
+          this.engineLine(rec, 'start', line, 'Loading the model into memory')
+        },
+      })
+    }, 'basalt')
+    this.connecting(rec)
+    await this.registerEndpoint({ id: 'purr:basalt', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr Basalt', apiKey }, alias, { engine: 'basalt', modelId })
+    const speed = await this.warmUpNote('basalt', engine.baseUrl, apiKey, alias)
+    return { message: `basalt is running at ${engine.baseUrl}${doneNotes(retryNote, speed)}` }
   }
 
   /* ---------- vllm (§0.6, §5, row 20) ---------- */
 
-  private async startVllm(rec: TaskRecord, modelId?: string): Promise<Partial<SetupProgress>> {
+  private async startVllm(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     if (this.runner.busy('vllm')) {
       throw new Error('vllm is already started by purr; stop it first')
     }
@@ -1000,7 +1262,7 @@ export class SetupManager {
     if (!REPO_PATTERN.test(modelId)) {
       throw new Error(`Invalid Hugging Face repository id '${modelId}'; expected owner/name`)
     }
-    const platform = (await this.hardware()).platform
+    const platform = hardware.platform
     const vllmBinary = this.deps.vllmBinary ?? resolveVllmBinary(this.deps.enginesDir, platform)
     if (!existsSync(vllmBinary)) {
       throw new Error('vLLM is not installed; install it first (setup:install vllm)')
@@ -1010,7 +1272,7 @@ export class SetupManager {
     const cmd = this.deps.buildCommand
       ? this.deps.buildCommand('vllm', { binary: vllmBinary, port, apiKey, model: modelId })
       : vllmServeCommand(vllmBinary, { model: modelId, port, apiKey })
-    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting vLLM on 127.0.0.1:${port}` })
+    this.emit(rec.taskId, rec.kind, 'start', { message: `Starting vLLM on 127.0.0.1:${port}`, stage: 'Starting the server', indeterminate: true })
     const engine = await this.runner.start({
       engine: 'vllm',
       binary: cmd.binary,
@@ -1024,13 +1286,149 @@ export class SetupManager {
       logFile: join(this.deps.enginesDir, 'logs', 'vllm.log'),
       signal: rec.controller.signal,
       onLog: (line) => {
-        this.logTo(rec.taskId, line)
-        this.emit(rec.taskId, rec.kind, 'start', { logLine: line })
+        // row 69: the first output means the server process is up and is
+        // loading the model (the stage until it answers)
+        this.engineLine(rec, 'start', line, 'Loading the model into memory')
       },
     })
     const modelName = await this.openaiModelId(engine.baseUrl, modelId)
-    await this.registerEndpoint({ id: 'purr:vllm', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr vLLM', apiKey }, modelName)
-    return { message: `vLLM is running at ${engine.baseUrl}` }
+    this.connecting(rec)
+    await this.registerEndpoint({ id: 'purr:vllm', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr vLLM', apiKey }, modelName, { engine: 'vllm', modelId })
+    // Row 70 (partea 3): vLLM nu se tuneaza (repository-ul e al utilizatorului,
+    // §0.6), dar warm-up-ul cu viteza masurata se aplica si aici
+    const speed = await this.warmUpNote('vllm', engine.baseUrl, apiKey, modelName)
+    return { message: `vLLM is running at ${engine.baseUrl}${speed}` }
+  }
+
+  /* ---------- row 70: tuning preview + overrides (partea 2) ---------- */
+
+  /**
+   * Row 70 (partea 2): setup:tuning -> linia simple + campurile panoului
+   * 'Advanced' pentru un motor (+ model), cu overrides-urile tinute in
+   * <enginesDir>/tuning.json aplicate.
+   */
+  async tuningPreview(engineInput: EngineId, modelId?: string): Promise<EngineTuningPreview> {
+    if (!ENGINE_IDS.includes(engineInput)) {
+      throw new Error(`Invalid setup tuning payload: unknown engine '${String(engineInput)}'`)
+    }
+    const hardware = await this.hardware()
+    const model = modelId ? this.catalogModelFor(modelId) : null
+    const overrides = tuningOverridesFor(this.deps.enginesDir, engineInput, modelId ?? null)
+    return tuningPreviewFor(engineInput, hardware, model, overrides)
+  }
+
+  /**
+   * Row 70 (partea 2): setup:tuning:set -> tine minte overrides-urile per
+   * motor + model (<enginesDir>/tuning.json); null = uita. Cheile/valorile
+   * invalide sunt eliminate (normalizeTuningOverrides), niciodata pastrate.
+   */
+  async setTuningOverrides(
+    engineInput: EngineId,
+    modelId: string,
+    overrides: Record<string, unknown> | null,
+  ): Promise<EngineTuningPreview> {
+    if (!ENGINE_IDS.includes(engineInput)) {
+      throw new Error(`Invalid setup tuning payload: unknown engine '${String(engineInput)}'`)
+    }
+    if (typeof modelId !== 'string' || !modelId.trim() || modelId.length > 200) {
+      throw new Error('Invalid setup tuning payload: modelId must be a non-empty string')
+    }
+    const id = modelId.trim()
+    const model = this.catalogModelFor(id)
+    const normalized = overrides === null ? null : normalizeTuningOverrides(engineInput, overrides, model)
+    saveTuningOverrides(this.deps.enginesDir, engineInput, id, normalized)
+    return this.tuningPreview(engineInput, id)
+  }
+
+  /**
+   * Review row 70 (Ollama num_ctx): contextul tunat devine contextWindow-ul
+   * per model (shared/modelConfig.ts, row 56 part 8), pe care providerul
+   * Ollama il trimite ca num_ctx, plafonat la cerere de maximul din
+   * /api/show. Cheile: conexiunea purr ('purr:ollama') si candidatul auto
+   * ('auto-ollama', acelasi server cand portul e cel implicit). O valoare pusa
+   * de utilizator in Connections nu e niciodata suprascrisa de tuning-ul
+   * automat; doar o alegere explicita din Advanced (explicit=true) o inlocuieste.
+   */
+  private async applyOllamaContext(baseUrl: string, modelName: string, contextWindow: number, explicit: boolean): Promise<void> {
+    if (!isValidContextWindow(contextWindow)) return
+    const defaultPort = Number(new URL(baseUrl).port) === OLLAMA_DEFAULT_PORT
+    const settings = this.deps.getSettings()
+    const configs = [...settings.modelConfigs]
+    let changed = false
+    for (const providerId of defaultPort ? ['purr:ollama', 'auto-ollama'] : ['purr:ollama']) {
+      const key = modelKey(providerId, modelName)
+      const i = configs.findIndex((c) => c.key === key)
+      if (i >= 0) {
+        if (configs[i].contextWindow !== undefined && !explicit) continue
+        if (configs[i].contextWindow === contextWindow) continue
+        configs[i] = { ...configs[i], contextWindow }
+      } else {
+        if (configs.length >= MAX_MODEL_CONFIGS) continue
+        configs.push({ key, contextWindow })
+      }
+      changed = true
+    }
+    if (changed) await this.deps.setSettings({ ...settings, modelConfigs: configs })
+  }
+
+  private catalogModelFor(modelId: string | null | undefined): CatalogModel | null {
+    if (!modelId) return null
+    const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
+    return catalog.find((m) => m.id === modelId) ?? null
+  }
+
+  /**
+   * Row 70 (partea 3): modelul Ollama de incalzit: tag-ul din catalog, sau
+   * id-ul insusi cand e un tag (download-uri custom); null = fara warm-up.
+   */
+  private ollamaWarmUpModel(modelId: string | undefined): string | null {
+    if (!modelId) return null
+    const named = this.ollamaModelName(modelId)
+    if (named) return named
+    return OLLAMA_TAG_PATTERN.test(modelId) ? modelId : null
+  }
+
+  /**
+   * Row 70 (partea 3): ' · warm-up N tok/s' pentru mesajul de done; '' cand
+   * viteza nu poate fi masurata (fara model, eroare, timeout). Nu arunca.
+   */
+  private async warmUpNote(engine: EngineId, baseUrl: string, apiKey: string | undefined, model: string | null): Promise<string> {
+    if (!model) return ''
+    const speed = await (this.deps.warmUp ?? warmUpSpeed)({
+      baseUrl,
+      kind: engine === 'ollama' ? 'ollama' : 'openai',
+      model,
+      ...(apiKey ? { apiKey } : {}),
+    })
+    return speed !== null ? ` · warm-up ${speed} tok/s` : ''
+  }
+
+  /**
+   * Row 70 (partea 3): daca lansarea tensionata esueza (ex. out of memory),
+   * reincearca O DATA cu safe defaults si spune asta. Se reincearca doar
+   * esecuri din faza de lansare: validarea dinainte de lansare (model
+   * nedescarcat, hardware nesuportat) se arunca inainte ca tuningul sa se
+   * aplice, o anulare nu se reincearca niciodata, iar un port tinut de alt
+   * proces e raportat, nu reincecat (reincercarea ar intalni tot portul).
+   */
+  private async launchWithTuningFallback<T>(
+    rec: TaskRecord,
+    tuned: boolean,
+    startWith: (useTuned: boolean) => Promise<T>,
+    label: string,
+  ): Promise<{ result: T; retryNote: string | null }> {
+    try {
+      return { result: await startWith(true), retryNote: null }
+    } catch (e) {
+      const reason = (e as Error)?.message ?? String(e)
+      if (!tuned || (e as Error)?.name === 'AbortError' || rec.controller.signal.aborted || /already used by another/i.test(reason)) {
+        throw e
+      }
+      this.logTo(rec.taskId, `${label}: tuned launch failed (${reason}); retrying once with safe defaults`)
+      this.emit(rec.taskId, rec.kind, rec.kind === 'download-model' ? 'download' : 'start', { message: `The tuned launch failed; retrying once with safe defaults (${reason})` })
+      const result = await startWith(false)
+      return { result, retryNote: reason }
+    }
   }
 
   private ollamaModelName(modelId: string): string | null {
@@ -1041,6 +1439,57 @@ export class SetupManager {
   }
 
   /* ---------- stop / remove (§2.2) ---------- */
+
+  /** Row 76 part 1: the optimize report - the setup detection's engines plus
+   *  the external local servers on the documented default ports and the
+   *  manual loopback endpoints, each read from its own documented endpoints
+   *  (engineSettings.ts cites every one). No new process scanning: the same
+   *  port probes the detection already does. */
+  async optimizeReport(): Promise<OptimizeReport> {
+    const probe = await this.probe()
+    const extraBaseUrls = this.deps.getSettings().endpoints
+      .map((ep) => ep.baseUrl)
+      .filter((u) => isLoopbackUrl(u))
+    return buildOptimizeReport({ engines: probe.engines, hardware: probe.hardware, extraBaseUrls })
+  }
+
+  /** Row 76 part 3: 'Apply' on an engine purr manages. Row 70's tuning
+   *  (tunedLaunchFor: hardware + model + saved overrides) says what the
+   *  restart launches with; the restart is the existing stop + start path,
+   *  which applies it and measures the warm-up, and the progress dialog
+   *  shows it. An engine purr does not manage never gets
+   *  an Apply here: its step is shown with a copy button instead. */
+  async applyOptimize(engineInput: EngineId, modelId?: string): Promise<ApplyOptimizeResult> {
+    if (!ENGINE_IDS.includes(engineInput)) {
+      throw new Error(`Invalid setup payload: unknown engine '${String(engineInput)}'`)
+    }
+    const hardware = await this.hardware()
+    const statuses = await this.engineStatuses()
+    const status = statuses.find((s) => s.id === engineInput)
+    const running = status?.running === true
+    // the Apply boundary of row 76 (3): only an engine purr manages (it
+    // installed or started) gets an Apply; the others get the step
+    const managed = !!status && (status.installed === 'purr' || status.startedByPurr === true)
+    // row 70: the normal start launches with the tuned settings
+    // (tuneOllama / tuneLlamaCpp / tuneStrata / tuneBasalt + the saved
+    // overrides) and measures the warm-up speed, so stop + start applies
+    // them. Only a server purr started can be restarted: a server someone
+    // else started (stop answers false) is left running and untouched.
+    const restart: (engine: EngineId, modelId: string | null) => Promise<ApplyOptimizeResult> =
+      this.deps.restartEngine ??
+      (async (engine, mid) => {
+        const stopped = await this.stop(engine)
+        if (!stopped) {
+          return { applied: false, reason: 'purr did not start this server, so it cannot restart it with the tuned settings: stop it, then start it from purr' }
+        }
+        const task = this.start(engine, mid ?? undefined)
+        return { applied: true, taskId: task.taskId }
+      })
+    const tuningFor = this.deps.tuningFor ??
+      ((engine: EngineId, hw: HardwareReport, mid: string | null) =>
+        tunedLaunchFor(engine, hw, this.catalogModelFor(mid), tuningOverridesFor(this.deps.enginesDir, engine, mid)))
+    return applyOptimizeFor(engineInput, { hardware, running, managed, tuningFor, restart }, modelId)
+  }
 
   /** §5: stop = omoara copilul pornit de purr (numai acela); altfel false. */
   async stop(engine: EngineId): Promise<boolean> {
@@ -1113,7 +1562,8 @@ export class SetupManager {
       const status = statuses.find((s) => s.id === engine)
       if (status?.installed !== 'purr') return false
       const dir = join(this.deps.enginesDir, engine)
-      await rm(dir, { recursive: true, force: true })
+      // row 79 (O4): an antivirus scanning the engine's files holds them a moment
+      await rm(dir, { recursive: true, force: true, ...RM_RETRY })
       return true
     }
     const modelId = payload.modelId

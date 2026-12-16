@@ -11,7 +11,7 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
-const OLLAMA_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/
+export const OLLAMA_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/
 export const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/
 export const FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._\-/]*$/
 const STRATA_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -147,6 +147,50 @@ export function parseCancelPayload(req: unknown): { taskId: string } {
   if (typeof taskId !== 'string' || !taskId.trim()) throw new Error('Invalid setup cancel payload')
   return { taskId: taskId.trim() }
 }
+
+/* ================= row 70: payload-urile de tuning (pure, G19) ================= */
+
+export interface TuningPayload {
+  engine: EngineId
+  modelId?: string
+}
+
+/** setup:tuning: engine valid + modelId optionjonal (non-empty, trimat). */
+export function parseTuningPayload(req: unknown): TuningPayload {
+  const base = parseEnginePayload(req, 'setup:tuning')
+  if (!isPlainObject(req)) throw new Error('Invalid setup tuning payload')
+  const modelId = req['modelId']
+  if (modelId === undefined) return base
+  if (typeof modelId !== 'string' || !modelId.trim()) {
+    throw new Error('Invalid setup tuning payload: modelId must be a non-empty string')
+  }
+  return { ...base, modelId: modelId.trim() }
+}
+
+export interface TuningSetPayload {
+  engine: EngineId
+  modelId: string
+  /** null = uita overrides-urile pentru acest engine + model */
+  overrides: Record<string, unknown> | null
+}
+
+/** setup:tuning:set: engine + modelId obligatorii; overrides obiect sau null.
+ *  Validarea valorilor (chei documentate per motor) e in tuning.ts
+ *  (normalizeTuningOverrides), aplicata de manager la salvare. */
+export function parseTuningSetPayload(req: unknown): TuningSetPayload {
+  if (!isPlainObject(req)) throw new Error('Invalid setup tuning:set payload')
+  const base = parseEnginePayload(req, 'setup:tuning:set')
+  const modelId = req['modelId']
+  if (typeof modelId !== 'string' || !modelId.trim() || modelId.length > 200) {
+    throw new Error('Invalid setup tuning:set payload: modelId must be a non-empty string')
+  }
+  const overrides = req['overrides']
+  if (overrides === null) return { ...base, modelId: modelId.trim(), overrides: null }
+  if (!isPlainObject(overrides)) {
+    throw new Error('Invalid setup tuning:set payload: overrides must be an object or null')
+  }
+  return { ...base, modelId: modelId.trim(), overrides }
+}
 /* ================= rezolvarea unui download ================= */
 
 export interface ResolvedDownload {
@@ -155,6 +199,9 @@ export interface ResolvedDownload {
   source: ModelSource
   /** true cand vine din catalog (sha256-ul din catalog se foloseste) */
   fromCatalog: boolean
+  /** row 70: id-ul de catalog (cand download-ul vine din catalog); overrides-
+   *  urile de tuning se tin sub el (start si download folosesc aceeasi cheie) */
+  modelId?: string
 }
 
 export function resolveDownloadTarget(payload: DownloadPayload, catalog: CatalogModel[]): ResolvedDownload {
@@ -175,5 +222,5 @@ export function resolveDownloadTarget(payload: DownloadPayload, catalog: Catalog
     // G19: un model id necunoscut e refuzat, niciodata ghicit
     throw new Error(`Unknown model id '${modelId}'`)
   }
-  return { engine: model.engine, label: model.label, source: model.source, fromCatalog: true }
+  return { engine: model.engine, label: model.label, source: model.source, fromCatalog: true, modelId: model.id }
 }

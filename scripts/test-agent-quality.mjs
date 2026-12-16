@@ -184,14 +184,17 @@ await check('tracker: a lone build/test command never asks for verification; a r
   assert.equal(w.beforeAnswer(), 'nudge')
 })
 
-await check('reply parse: native {"name","arguments"} is the call; <invoke> XML is an attempt, not an answer', () => {
+await check('reply parse: native {"name","arguments"} is the call; an <invoke> XML call is a call, not an answer', () => {
   const tools = ['list_files', 'read_file']
   const native = parseAgentReplyWithProse('<tool_call>\n{"name": "list_files", "arguments": {"depth": 2}}\n</tool_call>', tools)
   assert.deepEqual(native, { kind: 'reply', reply: { kind: 'tool', name: 'list_files', args: { depth: 2 } } })
   const asString = parseAgentReplyWithProse('{"name": "read_file", "arguments": "{\\"path\\": \\"a.ts\\"}"}', tools)
   assert.deepEqual(asString, { kind: 'reply', reply: { kind: 'tool', name: 'read_file', args: { path: 'a.ts' } } })
   const xml = "I'll start by looking at the project structure.\n\n<invoke name=\"list_files\">\n<parameter name=\"dir\">.</parameter>\n</invoke>\n<function_results>src/\nsrc/App.tsx</function_results>"
-  assert.equal(parseAgentReplyWithProse(xml, tools).kind, 'broken')
+  // since the DSML/XML invoke fix on main (C013-dsml in test-agent-core) an
+  // <invoke> of an allowed tool is read as that call; the invented
+  // <function_results> after it is never shown as the answer
+  assert.deepEqual(parseAgentReplyWithProse(xml, tools), { kind: 'reply', reply: { kind: 'tool', name: 'list_files', args: { dir: '.' } } })
   // positive controls: a package.json quoted in prose stays prose, an unknown
   // tool name in the native shape is no call
   assert.equal(parseAgentReplyWithProse('package.json: {"name": "acme-site", "private": true}', tools).kind, 'prose')

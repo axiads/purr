@@ -5,13 +5,13 @@ import { assertSafePath, extOf, writeFileContent } from '../../../documents/inde
 import { resolveContainedPath, type ContainmentContext } from '../../../safety/index'
 import { isInternalPath, type RunCheckpoint } from '../../../safety/index'
 import { isBinaryExt } from '../../../documents/index'
-import { MAX_REPORT_BYTES, type ToolResult, WRITE_FILE_MAX_BYTES, argString, assertNoSymlinkBelowInCode } from './common'
+import { MAX_REPORT_BYTES, type ToolResult, WRITE_FILE_MAX_BYTES, argString, assertNoSymlinkBelowInCode, assertPortableNewName } from './common'
 
 /** Row 10 review: a move or rename source must lie strictly inside the work
     folder - the work folder itself is never moved or renamed (rename_file "."
     would carry the whole folder out of it, with no undo record). */
 function assertMovableSource(workRoot: string, abs: string, raw: unknown): void {
-  if (abs === workRoot || !abs.startsWith(workRoot + sep)) {
+  if (abs === workRoot || !abs.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) {
     throw new Error(`Path rejected (outside the work folder): ${String(raw).slice(0, 120)}`)
   }
 }
@@ -46,13 +46,15 @@ export async function moveFile(ctx: ContainmentContext, args: Record<string, unk
   // lie inside it, so every recordMove path is one undoRun accepts
   assertMovableSource(workRoot, from, args['from'])
   if (isInternalPath(ctx.workFolder, from)) throw new Error(`Path rejected (purr internal folder): ${String(args['from']).slice(0, 120)}`)
-  if (to !== workRoot && !to.startsWith(workRoot + sep)) throw new Error(`Path rejected (destination outside the work folder): ${String(args['to']).slice(0, 120)}`)
+  if (to !== workRoot && !to.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) throw new Error(`Path rejected (destination outside the work folder): ${String(args['to']).slice(0, 120)}`)
   if (isInternalPath(ctx.workFolder, to)) throw new Error(`Path rejected (purr internal folder): ${String(args['to']).slice(0, 120)}`)
   // row 55 (audit zone 1, F1): containment is lexical; a source or a
   // destination through a symlinked folder would move a file across the
   // work-folder boundary (the row-40 rule of edit_file/write_file)
   assertNoSymlinkBelowInCode(ctx, from, args['from'], 'move_file')
   assertNoSymlinkBelowInCode(ctx, to, args['to'], 'move_file')
+  // row 79 (O3): the destination name is one the model chose
+  assertPortableNewName(workRoot, to)
   await fs.access(from)
   await assertDestinationFree(from, to, args['to'])
   await fs.rename(from, to)
@@ -83,6 +85,8 @@ export async function renameFile(ctx: ContainmentContext, args: Record<string, u
   // row 55 (audit zone 1, F1): the row-40 symlink rule (the new name shares
   // the folder, so checking the source covers both)
   assertNoSymlinkBelowInCode(ctx, p, args['path'], 'rename_file')
+  // row 79 (O3): the new name is one the model chose
+  assertPortableNewName(workRoot, to)
   await fs.access(p)
   await assertDestinationFree(p, to, newName)
   await fs.rename(p, to)
@@ -106,13 +110,15 @@ export async function writeReport(ctx: ContainmentContext, args: Record<string, 
   const p = resolve(ctx.workFolder, rel)
   assertSafePath(p)
   const workRoot = resolve(ctx.workFolder)
-  if (p !== workRoot && !p.startsWith(workRoot + sep)) throw new Error(`Path rejected (outside the work folder): ${rel.slice(0, 120)}`)
+  if (p !== workRoot && !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) throw new Error(`Path rejected (outside the work folder): ${rel.slice(0, 120)}`)
   // row 10 (§4.5 item 1): write_report does not go through
   // resolveContainedPath, so it applies the .purr/ refusal itself
   if (isInternalPath(ctx.workFolder, p)) throw new Error(`Path rejected (purr internal folder): ${rel.slice(0, 120)}`)
   // row 55 (audit zone 1, F1): write_report never asks, so a report through
   // a symlinked folder would land outside the work folder silently
   assertNoSymlinkBelowInCode(ctx, p, args['path'], 'write_report')
+  // row 79 (O3): the report's name (and any folder in it) the model chose
+  assertPortableNewName(workRoot, p)
   // row 10 (§4.5 item 2): the snapshot is taken after every refusal check
   // above, immediately before the write; a refused call records nothing
   if (checkpoint) {
@@ -158,11 +164,13 @@ export async function writeFileTool(ctx: ContainmentContext, args: Record<string
   const p = resolveContainedPath(argString(args, 'path'), ctx)
   assertSafePath(p)
   const workRoot = resolve(ctx.workFolder)
-  if (p !== workRoot && !p.startsWith(workRoot + sep)) {
+  if (p !== workRoot && !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) {
     throw new Error(`Path rejected (outside the work folder): ${String(args['path']).slice(0, 120)}`)
   }
   // row 40 (containment): a path crossing a symlink is refused
   assertNoSymlinkBelowInCode(ctx, p, args['path'], 'write_file')
+  // row 79 (O3): the file's name (and any folder in it) the model chose
+  assertPortableNewName(workRoot, p)
   const ext = extOf(p)
   if (isBinaryExt(p)) throw new Error(`write_file refuses binary files: .${ext || '?'}`)
   const content = typeof args['content'] === 'string' ? (args['content'] as string) : null

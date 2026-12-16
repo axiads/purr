@@ -18,6 +18,11 @@ export const MAX_STEPS = 12
 export const MAX_TURN_TOKENS = 2048 // owner: 512 truncates local-model tables/reports
 export const IDENTICAL_CALL_LIMIT = 3
 export const CALL_TIMEOUT_MS = 30_000
+/** Row 80: no longer used by the loop. It was a wall-clock cap on every
+    model turn and killed slow local engines that were still writing (owner,
+    macOS, 2026-12-16); the model deadlines are now the first token and the
+    silence between chunks (shared/runWait.ts, enforced in streamFor). Kept
+    exported for the old guard test that pins its value. */
 export const STEP_TIMEOUT_MS = 120_000
 
 /** All tool names, in schema order; type-checked against the ToolName union.
@@ -80,9 +85,13 @@ export const ALL_TOOL_NAMES: ToolName[] = [
  * concatenate into one token, and "" on its own is an empty token.
  * Throws on an empty command or an unterminated quote: the caller turns that
  * into the error observation and nothing is spawned.
+ * Row 78: on Windows the backslash is the path separator (`type src\a.txt`,
+ * `C:\Users\x`), so there it is literal everywhere; only `\"` inside double
+ * quotes yields a quote. The POSIX rules above are unchanged.
  * Pure: no I/O, no electron (test-guards.mjs imports it directly).
  */
-export function tokenizeCommand(command: string): string[] {
+export function tokenizeCommand(command: string, platform: NodeJS.Platform = process.platform): string[] {
+  const win = platform === 'win32'
   if (typeof command !== 'string' || command.trim().length === 0) {
     throw new Error('run_shell: the command is empty')
   }
@@ -134,7 +143,7 @@ export function tokenizeCommand(command: string): string[] {
         }
         if (d === '\\' && i + 1 < n) {
           const e = command[i + 1]
-          if (e === '"' || e === '\\' || e === '$' || e === '`' || e === '\n') {
+          if (e === '"' || (!win && (e === '\\' || e === '$' || e === '`' || e === '\n'))) {
             current += e
             i += 2
             continue
@@ -149,9 +158,9 @@ export function tokenizeCommand(command: string): string[] {
       if (!closed) throw new Error('run_shell: unterminated double quote in the command')
       continue
     }
-    if (c === '\\') {
+    if (c === '\\' && !win) {
       // outside quotes a backslash escapes the next character; a lone
-      // trailing backslash stays literal
+      // trailing backslash stays literal (row 78: POSIX only)
       started = true
       if (i + 1 < n) {
         current += command[i + 1]

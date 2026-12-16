@@ -103,7 +103,7 @@ async function fetchShow(baseUrl: string, model: string, apiKey?: string): Promi
     const res = await fetch(`${baseUrl}/api/show`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-      body: JSON.stringify({ name: model }),
+      body: JSON.stringify({ model, name: model }), // Ollama docs: "model" is the field; "name" kept for older servers
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     })
     if (!res.ok) return undefined
@@ -174,7 +174,7 @@ export async function listModels(baseUrl: string, providerId: string, apiKey?: s
         const res = await fetch(`${baseUrl}/api/show`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...auth },
-          body: JSON.stringify({ name: meta.name }),
+          body: JSON.stringify({ model: meta.name, name: meta.name }), // "model" per the Ollama API docs; "name" for older servers
           signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
         })
         if (!res.ok) return

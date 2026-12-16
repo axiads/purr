@@ -35,8 +35,10 @@
    - nothing is executed on install: files are written, never run.
    ============================================================ */
 import { promises as fs } from 'node:fs'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { join, resolve, sep } from 'node:path'
 import { readZipEntries } from '../../documents/pure'
+import { newNameError } from '../../../../shared/fileNames'
 import { isValidSkillName, parseSkillFrontmatter, validateSkill, writeSkillSourceMarker, SKILL_BODY_MAX_CHARS } from './skills'
 
 export const SKILL_URL_TIMEOUT_MS = 15000
@@ -399,6 +401,11 @@ export async function fetchSkillPreview(rawUrl: unknown, env: NodeJS.ProcessEnv 
   const validated = validateSkill(parsedFront.fields, effectiveFolder)
   if (!validated.ok) throw new Error(`The skill was refused: ${validated.error}`)
   const name = validated.meta.name
+  // row 79 (O3): the folder name and every file path the skill brings must
+  // be valid names on this OS (on Windows: no CON/NUL/AUX folder, no ':' or
+  // trailing period in a file name), refused before anything is written
+  const portable = portableSkillError(name, files.map((f) => f.path))
+  if (portable !== null) throw new Error(`The skill was refused: ${portable}`)
   return {
     name,
     description: validated.meta.description,
@@ -407,6 +414,19 @@ export async function fetchSkillPreview(rawUrl: unknown, env: NodeJS.ProcessEnv 
     source: 'url',
     files: files.map((f) => ({ path: f.path, size: f.data.length, contentBase64: f.data.toString('base64') })),
   }
+}
+
+/** Row 79 (O3): the first name of a skill (its folder name, then each of
+    its file paths) that cannot exist on this OS, as a plain message; null
+    when all can. Only Windows refuses anything (src/shared/fileNames.ts). */
+export function portableSkillError(name: string, filePaths: readonly string[], platform: string = process.platform): string | null {
+  const own = newNameError(name, platform, 'Skill name')
+  if (own !== null) return own
+  for (const p of filePaths) {
+    const err = newNameError(p, platform)
+    if (err !== null) return err
+  }
+  return null
 }
 
 /* ---------------- install + create + remove (the disk side) ---------------- */
@@ -422,6 +442,10 @@ export async function installSkillPreview(preview: SkillPreview, globalSkillsDir
   if (existing !== null && existing.includes(preview.name)) {
     throw new Error(`A global skill named "${preview.name}" already exists; nothing was written`)
   }
+  // row 79 (O3): checked again at install (the preview came back from the
+  // renderer); nothing is written for a name this OS cannot hold
+  const portable = portableSkillError(preview.name, preview.files.map((f) => f.path))
+  if (portable !== null) throw new Error(portable)
   const destRoot = join(globalSkillsDir, preview.name)
   await fs.mkdir(destRoot, { recursive: true })
   let copied = 0
@@ -472,6 +496,9 @@ export async function createSkillLocal(
   if (description.length === 0 || description.length > 1024) {
     throw new Error(`The description must be 1-1024 chars (got ${description.length})`)
   }
+  // row 79 (O3): a valid skill name may still be a Windows device name (con, nul, aux)
+  const portable = portableSkillError(name, [])
+  if (portable !== null) throw new Error(portable)
   const body = typeof input.body === 'string' ? input.body : ''
   if (body.length > SKILL_BODY_MAX_CHARS) {
     throw new Error(`The body is over ${SKILL_BODY_MAX_CHARS} chars; the limit is ${SKILL_BODY_MAX_CHARS}`)
@@ -511,6 +538,6 @@ export async function removeSkillDir(name: string, globalSkillsDir: string): Pro
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw e
   }
-  await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(dir, { recursive: true, force: true, ...RM_RETRY })
   return true
 }

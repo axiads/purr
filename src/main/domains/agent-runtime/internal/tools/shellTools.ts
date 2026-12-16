@@ -6,6 +6,7 @@ import { TRUNCATION_MARKER } from '../../../../../shared/truncate'
 import { argvProtectedHit, assertShellArgv, tokenizeCommand, type ContainmentContext } from '../../../safety/index'
 import { type RunCheckpoint } from '../../../safety/index'
 import { LOG_MAX_LINES, processRegistry } from '../processes'
+import { killTree, planOptions, planSpawn } from '../../../../lib/osCommand'
 import { RUN_SHELL_MAX_OUTPUT_BYTES, RUN_SHELL_TIMEOUT_MS, type ToolResult } from './common'
 
 /** Row 62 review: the skill folders the run may name in a command (global
@@ -46,7 +47,11 @@ export async function runShell(ctx: ContainmentContext, args: Record<string, unk
   // permission mode; the run's enabled skill folders stay usable
   const hit = argvProtectedHit(argv, ctx.workFolder, ctx.protectedPaths ?? [], homedir(), enabledSkillDirs(ctx))
   if (hit !== null) throw new Error(`run_shell refused: an argument names a protected folder: ${hit.slice(0, 120)}`)
-  const child = spawn(argv[0], argv.slice(1), {
+  // row 78: on Windows a .cmd shim (npm, npx) or a cmd built-in (dir, type)
+  // runs through cmd.exe /d /s /c with quoted, cmd-inert arguments only;
+  // an argument cmd would interpret is refused here, before any spawn
+  const plan = planSpawn(argv, { cwd: ctx.workFolder })
+  const child = spawn(plan.file, plan.args, planOptions(plan, {
     cwd: ctx.workFolder,
     shell: false,
     timeout: RUN_SHELL_TIMEOUT_MS,
@@ -56,7 +61,17 @@ export async function runShell(ctx: ContainmentContext, args: Record<string, unk
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
-  })
+  }))
+  // row 78: on Windows the timeout's kill ends only cmd.exe (or the .exe);
+  // the program it started would keep the pipes open, so the whole tree is
+  // ended with taskkill /t /f just before Node's own timeout fires
+  let treeKilled = false
+  const treeTimer = process.platform === 'win32' && child.pid
+    ? setTimeout(() => {
+        treeKilled = true
+        killTree(child.pid as number)
+      }, Math.max(0, RUN_SHELL_TIMEOUT_MS - 250))
+    : null
   // row 10 (§4.5 item 5): markShell is called when the command was spawned,
   // whatever its exit code (a failed command still touched the disk or ran)
   if (checkpoint) checkpoint.markShell()
@@ -84,12 +99,14 @@ export async function runShell(ctx: ContainmentContext, args: Record<string, unk
   return await new Promise<ToolResult>((resolveOuter, rejectOuter) => {
     let settled = false
     child.on('error', (err: Error) => {
+      if (treeTimer) clearTimeout(treeTimer)
       if (settled) return
       settled = true
       // the spawn error itself is the observation (command not found etc.)
       rejectOuter(new Error(`run_shell could not start the command: ${err.message}`))
     })
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (treeTimer) clearTimeout(treeTimer)
       if (settled) return
       settled = true
       const out = Buffer.concat(chunks).subarray(0, RUN_SHELL_MAX_OUTPUT_BYTES).toString('utf8')
@@ -97,7 +114,9 @@ export async function runShell(ctx: ContainmentContext, args: Record<string, unk
       const body = text.trim().length > 0 ? text : '(no output)'
       // the 30 s timeout kills the process (SIGKILL); a killed run reports the
       // signal, and names the timeout only when the timeout sent it (review 1)
-      const head = signal
+      const head = treeKilled
+        ? `run_shell was stopped by the ${RUN_SHELL_TIMEOUT_MS / 1000}s timeout (the process tree was ended).`
+        : signal
         ? signal === 'SIGKILL' && child.killed
           ? `run_shell was killed by signal ${signal} (the ${RUN_SHELL_TIMEOUT_MS / 1000}s timeout).`
           : `run_shell was killed by signal ${signal}.`

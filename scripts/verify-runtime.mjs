@@ -535,7 +535,7 @@ async function readSpeedAfterDone() {
       await new Promise((r) => setTimeout(r, 50));
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (!last || !last.querySelector('.link-stop')) break;
+      if (!last || !last.querySelector('.run-wait')) break;
     }
     return document.querySelector('#speedText')?.textContent ?? '';
   })()`);
@@ -571,18 +571,22 @@ const m1StopRes = await evalJs(`(async () => {
   let btn = null;
   while (performance.now() - t0 < 4000) {
     const cards = [...document.querySelectorAll('#messages .run-card')];
-    btn = cards[cards.length - 1]?.querySelector('.link-stop') ?? null;
+    // row 80: the one Stop is the composer button; it shows once the run is
+    // registered (the card's .run-wait marks it running)
+    const stop = document.querySelector('#btnStopRun');
+    btn = cards[cards.length - 1]?.querySelector('.run-wait') && stop && stop.style.display !== 'none' ? stop : null;
     if (btn) break;
     await new Promise((r) => setTimeout(r, 25));
   }
   const seen = btn !== null;
   if (!btn) return { seen, latency: -2 };
+  const tClick = performance.now();
   btn.click();
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 25));
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
-    if (!last || !last.querySelector('.link-stop')) return { seen, latency: Math.round(performance.now() - t0) };
+    if (!last || !last.querySelector('.run-wait')) return { seen, latency: Math.round(performance.now() - tClick) };
   }
   return { seen, latency: -1 };
 })()`);
@@ -593,7 +597,7 @@ const afterStop = await evalJs(`(async () => {
   const cards = [...document.querySelectorAll('#messages .run-card')];
   const last = cards[cards.length - 1];
   return {
-    stopVisible: !!last?.querySelector('.link-stop'),
+    stopVisible: !!last?.querySelector('.run-wait'),
     // toasts se suprapun în 3.2s: verificăm pe toate, nu doar pe primul element
     toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '),
   };
@@ -802,7 +806,7 @@ async function settlePersistOnce(timeoutMs, ev) {
       const busy = () => {
         const stop = document.querySelector('#btnStopStream');
         const streaming = !!stop && getComputedStyle(stop).display !== 'none';
-        const running = !!document.querySelector('#messages .run-card .link-stop');
+        const running = !!document.querySelector('#messages .run-card .run-wait');
         return streaming || running;
       };
       const snap = async () => JSON.stringify(await window.purr.store.get());
@@ -941,7 +945,7 @@ async function waitAgentRunFinal(timeoutMs = 15000) {
     while (performance.now() - t0 < ${timeoutMs}) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.link-stop')) {
+      if (last && !last.querySelector('.run-wait')) {
         return {
           answer: last.querySelector('.agent-answer')?.textContent ?? '',
           note: last.querySelector('.run-note')?.textContent ?? '',
@@ -1010,13 +1014,15 @@ await sleep(1500);
 const stopRes = await evalJs(`(async () => {
   const cards = [...document.querySelectorAll('#messages .run-card')];
   const last = cards[cards.length - 1];
-  if (!last || !last.querySelector('.link-stop')) return { noStop: true };
+  if (!last || !last.querySelector('.run-wait')) return { noStop: true };
   const t0 = performance.now();
-  last.querySelector('.link-stop').click();
+  // row 80: the one Stop is the composer button, shown once the run is registered
+  for (let i = 0; i < 120 && document.querySelector('#btnStopRun').style.display === 'none'; i++) await new Promise((r) => setTimeout(r, 25));
+  document.querySelector('#btnStopRun').click();
   for (let i = 0; i < 80; i++) {
     await new Promise((r) => setTimeout(r, 25));
     const card = [...document.querySelectorAll('#messages .run-card')].pop();
-    if (card && !card.querySelector('.link-stop')) {
+    if (card && !card.querySelector('.run-wait')) {
       return {
         latency: Math.round(performance.now() - t0),
         note: card.querySelector('.run-note')?.textContent ?? '',
@@ -1695,7 +1701,7 @@ async function sendRichFixture(marker) {
     while (performance.now() - t0 < 20000) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.link-stop')) {
+      if (last && !last.querySelector('.run-wait')) {
         const text = (last.querySelector('.agent-answer')?.textContent ?? '').trim();
         if (text !== '') return true;
       }
@@ -2215,7 +2221,7 @@ async function waitChatDone(timeoutMs = 15000) {
     while (performance.now() - t0 < ${timeoutMs}) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (!last || !last.querySelector('.link-stop')) {
+      if (!last || !last.querySelector('.run-wait')) {
         await new Promise((r) => setTimeout(r, 150));
         return true;
       }
@@ -2411,7 +2417,7 @@ try {
     const last = cards[cards.length - 1];
     const all = document.querySelector('#messages')?.textContent ?? '';
     return {
-      streaming: !!last?.querySelector('.link-stop'),
+      streaming: !!last?.querySelector('.run-wait'),
       reasonLeaked: all.includes('REASON-V26-TOKEN'),
     };
   })()`);
@@ -2481,7 +2487,7 @@ try {
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
     const all = document.querySelector('#messages')?.textContent ?? '';
-    return { streaming: !!last?.querySelector('.link-stop'), reasonLeaked: all.includes('REASON-V26-TOKEN') };
+    return { streaming: !!last?.querySelector('.run-wait'), reasonLeaked: all.includes('REASON-V26-TOKEN') };
   })()`);
   check('V26 switch: back on the streaming session, the run card is still active and no reasoning text renders',
     backOk && !!vSwitchMid && vSwitchMid.streaming === true && vSwitchMid.reasonLeaked === false,
@@ -2500,11 +2506,11 @@ try {
   await sleep(700);
   const stopMidActive = await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
-    return !!cards[cards.length - 1]?.querySelector('.link-stop');
+    return !!cards[cards.length - 1]?.querySelector('.run-wait');
   })()`);
   await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
-    cards[cards.length - 1]?.querySelector('.link-stop')?.click();
+    (cards[cards.length - 1]?.querySelector('.run-wait') ? document.querySelector('#btnStopRun') : null)?.click(); // row 80
   })()`);
   await waitChatDone(10000);
   const stopEnd = await readLastBubble();
@@ -3471,7 +3477,7 @@ if (existsSync(APP_BIN)) {
           rows: last.querySelectorAll('.s-row').length,
           labels: [...last.querySelectorAll('.s-label')].map((x) => x.textContent.trim()),
           marks,
-          running: !!last.querySelector('.link-stop'),
+          running: !!last.querySelector('.run-wait'),
         };
       }
       await new Promise((r) => setTimeout(r, 100));
@@ -3582,7 +3588,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.link-stop') && clicked >= ${maxClicks}) break;
+      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -3983,13 +3989,33 @@ try {
     const r = await window.purr.setup.recommend();
     return {
       count: r.length,
-      keys: r[0] ? Object.keys(r[0]).sort().join(',') : '',
+      // row 71: 'why' is optional (only when an owner rule applies);
+      // row 73: 'speed' is optional (only when the benchmark table has a basis)
+      keys: r[0] ? Object.keys(r[0]).filter((k) => k !== 'why' && k !== 'speed').sort().join(',') : '',
       noVllm: !r.some((x) => x.engine === 'vllm'),
+      // row 73: a speed, when present, is a sourced range with its basis
+      speedOk: r.every((x) => x.speed === undefined || (x.speed.low > 0 && x.speed.high >= x.speed.low
+        && (x.speed.basis === 'measured' || x.speed.basis === 'estimated') && x.speed.source.startsWith('https://'))),
     };
   })()`);
   check('row17: setup:recommend returns at most 3 recommendations in the §2.1 shape',
-    setupRecommend.count <= 3 && setupRecommend.keys === 'engine,fit,model,reason,spareMiB' && setupRecommend.noVllm,
+    setupRecommend.count <= 3 &&
+    setupRecommend.keys === 'engine,fit,model,reason,spareMiB' &&
+    setupRecommend.noVllm && setupRecommend.speedOk,
     JSON.stringify(setupRecommend).slice(0, 200));
+
+  // row 71 part 2: the 'Too large' entries of the wizard's Other options list
+  const setupTooLarge = await evalJs(`(async () => {
+    const t = await window.purr.setup.tooLarge();
+    return {
+      isArray: Array.isArray(t),
+      shape: t.every((x) => typeof x.engine === 'string' && typeof x.reason === 'string' && x.model && typeof x.model.id === 'string'),
+      noVllm: !t.some((x) => x.engine === 'vllm'),
+    };
+  })()`);
+  check('row71: setup:too-large returns the too-large entries in shape',
+    setupTooLarge.isArray && setupTooLarge.shape && setupTooLarge.noVllm,
+    JSON.stringify(setupTooLarge).slice(0, 200));
 } catch (e) {
   check('row17: row-17 verification errored', false, String(e).slice(0, 200));
 }
@@ -4100,18 +4126,23 @@ try {
       engineState: document.querySelector('#engineState')?.textContent ?? '',
       modalOpen: document.querySelector('#setupModal')?.classList.contains('open') ?? false,
       title: document.querySelector('#setupTitle')?.textContent ?? '',
-      hwRows: document.querySelectorAll('#setupBody .ep-row').length,
+      // row 71: the first screen is the hardware summary card + the big
+      // recommendation + the Other options list (the escapes live there)
+      hwSummary: document.querySelector('#setupHwSummary')?.textContent ?? '',
       recs: document.querySelectorAll('#setupBody [data-rec]').length,
+      bodyText: document.querySelector('#setupBody')?.textContent ?? '',
       footBtns: [...document.querySelectorAll('#setupFoot .act')].map((b) => b.textContent.trim()).join('|'),
     }))()`);
     check('V31: PURR_TEST_NO_AUTO_PROBE drops the default candidates (item (b))',
       /offline/i.test(st.engineState), st.engineState);
     check('V31: the wizard opened after the boot probe found no provider (R02)',
       st.modalOpen && /Get started/.test(st.title), st.title);
-    check('V31: hardware rows + at least one recommendation (R03)',
-      st.hwRows >= 5 && st.recs >= 1, JSON.stringify({ hwRows: st.hwRows, recs: st.recs }));
-    check('V31: step 1 carries the three buttons (R03)',
-      /I already have a server/.test(st.footBtns) && /Skip/.test(st.footBtns) && /Install/.test(st.footBtns),
+    check('V31: hardware summary + at least one recommendation + the escapes in Other options (R03, row 71)',
+      st.hwSummary.length > 0 && st.recs >= 1 &&
+      /I already have a server/.test(st.bodyText) && /Use a cloud API/.test(st.bodyText),
+      JSON.stringify({ hw: st.hwSummary.slice(0, 120), recs: st.recs }));
+    check('V31: step 1 carries Skip and Install; the server escape moved into the list (R03, row 71)',
+      !/I already have a server/.test(st.footBtns) && /Skip/.test(st.footBtns) && /Install/.test(st.footBtns),
       st.footBtns);
     // Skip: setupDismissed persisted, the modal closes (R07)
     await v31.evalJs(`document.querySelector('#setupSkip').click()`);
@@ -4583,6 +4614,101 @@ try {
   check('row 34 (C2): verification errored', false, String(e).slice(0, 200));
 }
 
+/* ---- row 76 (part 4): the Optimize panel with a partly offloaded model.
+    The fake Ollama (FAKE_OLLAMA_PS_PARTIAL=1) reports qwen3-partial:8b with
+    3.2 of 5.3 GB in VRAM (60% on GPU) and a running context of 8192
+    (docs/openapi.yaml schema Ps: size_vram, context_length); its /api/show
+    maximum is 40960, so the context is a setting to raise. The panel must show the
+    partial-offload finding with the measured share, the small-context
+    finding with the engine's step + copy button (purr does not manage this
+    engine here) and the row 71 'Switch model' offer with its Install button;
+    the status popover carries the quiet hint. Loopback fake on an ephemeral
+    port, reached only through PURR_TEST_PROBE_PORTS (row 39). ---- */
+try {
+  const partialPort = await spawnFake('fake-ollama.mjs', { FAKE_OLLAMA_PS_PARTIAL: '1' });
+  let fakeUp = false;
+  for (let i = 0; i < 40; i++) {
+    try {
+      const ps = await fetch(`http://127.0.0.1:${partialPort}/api/ps`, { signal: AbortSignal.timeout(400) }).then((r) => r.json());
+      if (Array.isArray(ps?.models) && ps.models.length > 0) { fakeUp = true; break; }
+    } catch { /* inca porneste */ }
+    await sleep(250);
+  }
+  check('row 76: the partial-offload fake Ollama started', fakeUp, `port ${partialPort}`);
+  if (fakeUp) {
+    // 11434 -> the partial fake; 1234/8080 keep the suite's fakes so the
+    // boot probe stays online (same mapping rule as row 34 C2)
+    const dir = `${privateHome}/purr-row76-user-data`;
+    rmSync(dir, { recursive: true, force: true });
+    const inst = await launchSetupApp({
+      tag: 'row76',
+      userDataDir: dir,
+      extraEnv: { PURR_TEST_PROBE_PORTS: `11434=${partialPort},1234=${fakePorts.openai},8080=${fakePorts.agent}` },
+    });
+    check('row 76: the app instance started', !!inst);
+    if (inst) {
+      try {
+        await sleep(6000); // boot + the provider probe
+        await openSetupManager(inst.evalJs);
+        // the report arrives async: wait for the Ollama row's Optimize button
+        let hasBtn = false;
+        for (let i = 0; i < 60; i++) {
+          hasBtn = await inst.evalJs(`(() => {
+            const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
+            const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Ollama');
+            return !!row?.querySelector('[data-act="optimize"]');
+          })()`);
+          if (hasBtn) break;
+          await sleep(250);
+        }
+        check('row 76: the Ollama row carries the Optimize button', hasBtn);
+        await inst.evalJs(`(() => {
+          const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
+          const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Ollama');
+          row?.querySelector('[data-act="optimize"]')?.click();
+        })()`);
+        await sleep(400);
+        const panel = await inst.evalJs(`(() => {
+          const el = document.querySelector('#setupOptimizePanel-ollama');
+          return el ? {
+            text: el.textContent ?? '',
+            hasCopy: !!el.querySelector('[data-act="copy-step"]'),
+            hasApply: !!el.querySelector('[data-act="apply-optimize"]'),
+            installBtn: el.querySelector('[data-act="install-suggestion"]')?.textContent.trim() ?? '',
+            suggNames: [...el.querySelectorAll('.ep-name')].map((n) => n.textContent.trim()).join('|'),
+          } : null;
+        })()`);
+        check('row 76 (part 4): the partly offloaded model appears as a finding with the measured GPU share',
+          !!panel && /split between GPU and RAM/.test(panel.text) && /60% on GPU/.test(panel.text),
+          panel ? panel.text.slice(0, 240) : 'no panel');
+        check('row 76 (part 4): the small context is a finding, and purr (not managing this engine) shows the step with a copy button',
+          !!panel && /Context is 8192 tokens/.test(panel.text) && panel.hasCopy && !panel.hasApply,
+          panel ? JSON.stringify({ copy: panel.hasCopy, apply: panel.hasApply }) : 'no panel');
+        check('row 76 (part 4): the Switch model offer names a model and carries Install (the normal setup flow)',
+          !!panel && panel.installBtn === 'Install' && /Switch model: .+/.test(panel.suggNames),
+          panel ? panel.suggNames : 'no panel');
+        // the quiet hint in the status popover (row 76 (2))
+        await inst.evalJs(`document.querySelector('#btnTelemetry').click()`);
+        await sleep(2500); // renderEngine tick + the optimize fetch behind it
+        const hint = await inst.evalJs(`(() => {
+          const el = document.querySelector('#optimizeHint');
+          return el ? { shown: el.style.display !== 'none', text: el.textContent ?? '' } : null;
+        })()`);
+        check('row 76 (part 2): the status popover carries the quiet hint when something is off',
+          !!hint && hint.shown && /could be tuned/.test(hint.text),
+          hint ? JSON.stringify(hint) : 'no hint element');
+      } catch (e) {
+        check('row 76: verification errored', false, String(e).slice(0, 200));
+      } finally {
+        inst.close();
+        await tracker.stopTracked('row76');
+      }
+    }
+  }
+} catch (e) {
+  check('row 76: verification errored', false, String(e).slice(0, 200));
+}
+
 /* ---- V37: the context meter (row 23 §2.1) - the estimate, the draft
    follow, the server correction and the per-answer stats line. The fake
    engine reports prompt_eval_count 50 on every done line and qwen3:8b probes
@@ -4818,7 +4944,7 @@ try {
     const obs = new MutationObserver(() => {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const live = cards[cards.length - 1];
-      if (!live || !live.querySelector('.link-stop')) return;
+      if (!live || !live.querySelector('.run-wait')) return;
       const box = live.querySelector('.agent-answer');
       if (box?.querySelector('.codebox')) {
         window.__v38Seen = true;
@@ -6755,7 +6881,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.link-stop') && clicked >= ${maxClicks}) break;
+      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -7761,6 +7887,14 @@ if (existsSync(APP_BIN)) {
   writeFileSync(`${r43Folder}/blob.bin`, Buffer.from([0x00, 0x01, 0x02, 0x03]));
   writeFileSync(`${r43Outside}/secret.txt`, 'R43-OUTSIDE-SECRET\n');
   symlinkSync(r43Outside, `${r43Folder}/link`, 'dir');
+  // row 77: the viewer's fixtures - a PDF outside the folder reached only
+  // through a symlink (escape.pdf), an HTML body named .pdf (fake.pdf) and
+  // a DOCX for 'Open in the default app' (committed with the rest, so the
+  // git colouring checks of row 43 see them as unchanged)
+  cpSync(`${fixturesDir}/simple.pdf`, `${r43Outside}/outside.pdf`);
+  symlinkSync(`${r43Outside}/outside.pdf`, `${r43Folder}/escape.pdf`);
+  writeFileSync(`${r43Folder}/fake.pdf`, '<html><body>R77-NOT-A-PDF</body></html>\n');
+  cpSync(`${fixturesDir}/sample.docx`, `${r43Folder}/sample.docx`);
   // the git fixture: commit everything, THEN modify src/index.ts, delete
   // doomed.txt and leave fresh.txt untracked (the row's two colours)
   const r43git = (args) => execFileSync('git', ['-c', 'user.email=r43@t.local', '-c', 'user.name=r43', ...args], { cwd: r43Folder, encoding: 'utf8' });
@@ -7781,7 +7915,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.link-stop') && clicked >= ${maxClicks}) break;
+      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -8240,21 +8374,183 @@ if (existsSync(APP_BIN)) {
     check('row43-32: a binary file shows a short notice, not its bytes',
       /Binary file/.test(binNotice), String(binNotice).slice(0, 120));
 
-    // part 2: a PDF opens read-only with its extracted text - the existing
-    // preview's parser, never its bytes
+    // part 2 (row 77): a PDF opens in Chromium's viewer, served by main's
+    // read-only purr-pdf: protocol from the session's work folder; the
+    // extracted text stays one click away ('Text' toggle), never its bytes
     await evalJs(`document.querySelector('#btnEditorClose').click()`);
     await evalJs(`document.querySelector('#explorerTree .etree-row[data-rel="simple.pdf"]').click()`);
-    const pdfView = await evalJs(`(async () => {
-      for (let i = 0; i < 60; i++) {
-        const box = document.querySelector('#editorBody .codebox');
-        if (box) return { text: box.textContent.slice(0, 120), ta: !!document.querySelector('#editorBody #editorTa'), hint: document.querySelector('#editorBody .empty-hint')?.textContent ?? '' };
+    const r77Frame = await evalJs(`(async () => {
+      for (let i = 0; i < 80; i++) {
+        const f = document.querySelector('#editorBody #editorPdfFrame');
+        if (f) return { src: f.getAttribute('src'), sandbox: f.hasAttribute('sandbox'), w: Math.round(f.getBoundingClientRect().width), h: Math.round(f.getBoundingClientRect().height),
+          previewOn: document.querySelector('#btnPdfPreview')?.getAttribute('aria-pressed'), ta: !!document.querySelector('#editorBody #editorTa') };
         await new Promise((r) => setTimeout(r, 100));
       }
       return { timeout: true };
     })()`);
-    check('row43-32b: a PDF opens read-only with its text (not bytes, not a notice)',
-      !pdfView.timeout && /Hello PDF Worlds/.test(pdfView.text ?? '') && pdfView.ta === false && /read-only/.test(pdfView.hint ?? ''),
+    check('row77-1: a PDF opens in the viewer frame on purr-pdf://work/<session>/<rel> (no sandbox attribute, not the text editor)',
+      !r77Frame.timeout && r77Frame.src === 'purr-pdf://work/verify-row43/simple.pdf' && r77Frame.sandbox === false && r77Frame.previewOn === 'true' && r77Frame.ta === false && r77Frame.w > 100 && r77Frame.h > 100,
+      JSON.stringify(r77Frame).slice(0, 200));
+    // the frame loaded Chromium's viewer: its extension frame sits under the
+    // purr-pdf: frame, and the purr-pdf: frame runs in its own process
+    const r77Frames = await evalJs(`(async () => {
+      let last = [];
+      for (let i = 0; i < 100; i++) {
+        last = await window.purr.explorer.testFrames();
+        const pdfF = last.find((f) => f.url === 'purr-pdf://work/verify-row43/simple.pdf' && !(f.parentUrl ?? '').startsWith('chrome-extension:'));
+        const viewer = last.find((f) => f.url.startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/') && f.parentUrl === 'purr-pdf://work/verify-row43/simple.pdf');
+        if (pdfF && viewer) return { ok: true, mainPid: last[0].pid, pdfPid: pdfF.pid, viewerPid: viewer.pid, n: last.length };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { ok: false, frames: last.map((f) => f.url + ' <- ' + f.parentUrl) };
+    })()`);
+    check('row77-2: Chromium\'s PDF viewer loads under the purr-pdf: frame, in a process apart from the app page',
+      r77Frames.ok === true && r77Frames.pdfPid !== r77Frames.mainPid, JSON.stringify(r77Frames).slice(0, 300));
+    const r77Fetch = await evalJs(`window.purr.explorer.testPdfFetch('purr-pdf://work/verify-row43/simple.pdf')`);
+    check('row77-3: the protocol serves the PDF as application/pdf (the real bytes, %PDF-)',
+      r77Fetch?.status === 200 && r77Fetch.contentType === 'application/pdf' && r77Fetch.head === '%PDF-', JSON.stringify(r77Fetch));
+    // path escapes through the real protocol: ../ (plain and encoded), an
+    // absolute path, a symlink out of the folder, a non-PDF body, an
+    // unknown session; every one refused (the positive control is row77-3)
+    const r77Escapes = await evalJs(`(async () => {
+      const urls = [
+        'purr-pdf://work/verify-row43/../row43-outside/outside.pdf',
+        'purr-pdf://work/verify-row43/..%2Frow43-outside%2Foutside.pdf',
+        'purr-pdf://work/verify-row43/%2e%2e/row43-outside/outside.pdf',
+        'purr-pdf://work/verify-row43/' + encodeURIComponent(${JSON.stringify(`${r43Outside}/outside.pdf`)}),
+        'purr-pdf://work/verify-row43/' + ${JSON.stringify(`${r43Outside}/outside.pdf`)},
+        'purr-pdf://work/verify-row43/escape.pdf',
+        'purr-pdf://work/verify-row43/link/outside.pdf',
+        'purr-pdf://work/verify-row43/fake.pdf',
+        'purr-pdf://work/no-such-session/simple.pdf',
+      ];
+      const out = [];
+      for (const u of urls) {
+        try { const r = await window.purr.explorer.testPdfFetch(u); out.push({ u, status: r.status, head: r.head }); }
+        catch (e) { out.push({ u, status: -1, err: String(e).slice(0, 80) }); }
+      }
+      return out;
+    })()`);
+    check('row77-4: ../, encoded ../, absolute paths, symlinks out of the folder, a non-PDF body and an unknown session are refused by the protocol',
+      Array.isArray(r77Escapes) && r77Escapes.length === 9 && r77Escapes.every((x) => x.status >= 400 && x.head !== '%PDF-'),
+      JSON.stringify(r77Escapes).slice(0, 600));
+    // the 'Text' toggle: the extracted text, read-only (row43-32b's check)
+    await evalJs(`document.querySelector('#btnPdfText').click()`);
+    const pdfView = await evalJs(`(async () => {
+      for (let i = 0; i < 60; i++) {
+        const box = document.querySelector('#editorBody .codebox');
+        if (box) return { text: box.textContent.slice(0, 120), ta: !!document.querySelector('#editorBody #editorTa'), hint: document.querySelector('#editorBody .empty-hint')?.textContent ?? '', frame: !!document.querySelector('#editorPdfFrame') };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { timeout: true };
+    })()`);
+    check('row43-32b: a PDF\'s Text toggle shows its extracted text read-only (not bytes, not a notice)',
+      !pdfView.timeout && /Hello PDF Worlds/.test(pdfView.text ?? '') && pdfView.ta === false && /read-only/.test(pdfView.hint ?? '') && pdfView.frame === false,
       JSON.stringify(pdfView).slice(0, 160));
+    await evalJs(`document.querySelector('#btnPdfPreview').click()`);
+    const r77Back = await evalJs(`(async () => {
+      for (let i = 0; i < 40; i++) { if (document.querySelector('#editorPdfFrame')) return true; await new Promise((r) => setTimeout(r, 50)); }
+      return false;
+    })()`);
+    check('row77-5: Preview brings the viewer back', r77Back === true);
+
+    // row 77 part 3: a DOCX keeps its extracted text plus 'Open in the
+    // default app' (hidden mode answers the path, opens nothing)
+    await evalJs(`document.querySelector('#btnEditorClose').click()`);
+    await evalJs(`document.querySelector('#explorerTree .etree-row[data-rel="sample.docx"]').click()`);
+    const r77Docx = await evalJs(`(async () => {
+      for (let i = 0; i < 60; i++) {
+        const box = document.querySelector('#editorBody #editorExtractedText');
+        const btn = document.querySelector('#editorBody #btnEditorOpenDefault');
+        if (box && btn) {
+          const open = await window.purr.explorer.openDefault({ sessionId: 'verify-row43', rel: 'sample.docx' });
+          const refusedTs = await window.purr.explorer.openDefault({ sessionId: 'verify-row43', rel: 'src/index.ts' });
+          const refusedUp = await window.purr.explorer.openDefault({ sessionId: 'verify-row43', rel: '../row43-outside/outside.pdf' });
+          return { text: box.textContent.slice(0, 80), label: btn.textContent, open, refusedTs, refusedUp };
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { timeout: true };
+    })()`);
+    check('row77-6: a DOCX shows its extracted text with Open in the default app (DOCX/XLSX of the folder only)',
+      !r77Docx.timeout && /Hello DOCX/.test(r77Docx.text) && r77Docx.label === 'Open in the default app' &&
+      r77Docx.open?.ok === true && String(r77Docx.open.path).endsWith('/sample.docx') &&
+      r77Docx.refusedTs?.ok === false && r77Docx.refusedUp?.ok === false,
+      JSON.stringify(r77Docx).slice(0, 300));
+
+    // row 77 part 2: the same viewer for a PDF a run produced (the chat's
+    // 'Files changed' block, export_document's result): a seeded run card
+    // naming simple.pdf; its row opens the file, not a diff
+    await settlePersist();
+    await evalJs(`(async () => {
+      const s = await window.purr.store.get();
+      const sessions = (s.sessions ?? []).map((x) => x.id !== 'verify-row43' ? x : {
+        ...x,
+        messages: [...(x.messages ?? []), { id: 'r77-run', role: 'agent', kind: 'run', title: 'Row 77 export run', status: 'done',
+          steps: [], notes: [], tokens: 0, speed: 0, agentRunId: 'run-r77-export', answer: 'Exported simple.pdf', error: null, confirm: null,
+          filesChanged: [{ path: 'simple.pdf', added: 0, removed: 0, tag: 'new' }] }],
+      });
+      await __purrSeedSave({ ...s, sessions, currentId: 'verify-row43' });
+      setTimeout(() => location.reload(), 50);
+    })()`).catch(() => undefined);
+    check('row77: app back online after the export run seed', await waitBootedSeed('verify-row43'));
+    const r77Chat = await evalJs(`(async () => {
+      let row = null;
+      for (let i = 0; i < 80 && !row; i++) {
+        row = [...document.querySelectorAll('#messages .run-card .etab')].find((r) => (r.title ?? '').startsWith('simple.pdf'));
+        if (!row) await new Promise((r) => setTimeout(r, 100));
+      }
+      if (!row) return { noRow: true };
+      row.click();
+      for (let i = 0; i < 80; i++) {
+        const f = document.querySelector('#editorBody #editorPdfFrame');
+        if (f) return { src: f.getAttribute('src'), diffTab: !!document.querySelector('#editorDiffBox') };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { timeout: true };
+    })()`);
+    check('row77-7: a PDF from a run\'s Files changed (export_document) opens in the same viewer',
+      r77Chat?.src === 'purr-pdf://work/verify-row43/simple.pdf' && r77Chat.diffTab === false, JSON.stringify(r77Chat).slice(0, 200));
+
+    // row 79 (O2): a CRLF file opens clean in the editor (the textarea gives
+    // LF back) and an edit saves it with CRLF still; the file is removed
+    // again afterwards so the row 43 checks below see the tree they expect
+    await evalJs(`document.querySelector('#btnEditorClose').click()`);
+    writeFileSync(`${r43Folder}/crlf79.txt`, 'R79-ONE\r\nR79-TWO\r\n');
+    await evalJs(`document.querySelector('#btnExplorerRefresh').click()`);
+    await waitRow('crlf79.txt');
+    await evalJs(`document.querySelector('#explorerTree .etree-row[data-rel="crlf79.txt"]').click()`);
+    await waitTab('crlf79.txt');
+    const r79Open = await evalJs(`(async () => {
+      for (let i = 0; i < 60; i++) {
+        const ta = document.querySelector('#editorTa');
+        const tab = document.querySelector('#editorTabs .etab[data-rel="crlf79.txt"]');
+        if (ta && tab && ta.value.startsWith('R79-ONE')) return { dirty: tab.classList.contains('dirty'), value: ta.value };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { timeout: true };
+    })()`);
+    check('row79-1 (O2): a CRLF file opens in the editor without being marked dirty',
+      r79Open.timeout !== true && r79Open.dirty === false && r79Open.value === 'R79-ONE\nR79-TWO\n', JSON.stringify(r79Open));
+    const r79Saved = await evalJs(`(async () => {
+      const ta = document.querySelector('#editorTa');
+      ta.value = ta.value + 'R79-THREE\\n';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      const dirtyAfterEdit = document.querySelector('#editorTabs .etab[data-rel="crlf79.txt"]').classList.contains('dirty');
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+      for (let i = 0; i < 60; i++) {
+        const tab = document.querySelector('#editorTabs .etab[data-rel="crlf79.txt"]');
+        if (tab && !tab.classList.contains('dirty')) return { dirtyAfterEdit, clean: true };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { dirtyAfterEdit, clean: false };
+    })()`);
+    const r79Disk = readFileSync(`${r43Folder}/crlf79.txt`, 'utf8');
+    check('row79-2 (O2): an edit marks the tab dirty and Ctrl+S writes the file back with CRLF line endings',
+      r79Saved.dirtyAfterEdit === true && r79Saved.clean === true && r79Disk === 'R79-ONE\r\nR79-TWO\r\nR79-THREE\r\n',
+      JSON.stringify({ r79Saved, r79Disk }));
+    await evalJs(`document.querySelector('#btnEditorClose').click()`);
+    rmSync(`${r43Folder}/crlf79.txt`, { force: true });
 
     // part 1: the refresh button re-lists the tree
     await evalJs(`document.querySelector('#btnEditorClose').click()`);
@@ -10967,7 +11263,7 @@ if (existsSync(APP_BIN)) {
       while (performance.now() - t0 < 30000) {
         const cards = [...document.querySelectorAll('#messages .run-card')];
         const last = cards[cards.length - 1];
-        if (last && !last.querySelector('.link-stop')) return { done: true };
+        if (last && !last.querySelector('.run-wait')) return { done: true };
         const btn = [...(last ? last.querySelectorAll('button') : [])].find((b) => b.textContent === 'Approve');
         if (btn) btn.click();
         await new Promise((r) => setTimeout(r, 200));
@@ -11261,10 +11557,16 @@ if (existsSync(APP_BIN)) {
       await new Promise((r) => setTimeout(r, 500));
       const userLines = [...document.querySelectorAll('#messages .msg.user')].map((m) => m.textContent);
       const toast = [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');
-      return { userLines: userLines.slice(-2), toast };
+      const cards = [...document.querySelectorAll('#messages .run-card')];
+      const notes = [...(cards[cards.length - 1]?.querySelectorAll('.run-steer-note') ?? [])].map((n) => n.textContent);
+      const hint = document.querySelector('#steerHint');
+      return { userLines: userLines.slice(-2), toast, notes, hint: hint && hint.style.display !== 'none' ? hint.textContent : '' };
     })()`);
-    check('V48f (part 10): Enter delivers the text as a steered user line',
-      steerTyped.userLines?.some((t) => /steered: STEER-NOTE-48/.test(t)), JSON.stringify(steerTyped).slice(0, 200));
+    // row 80: the note shows in the run's activity as 'You: <note>', never
+    // as a 'steered:' chat bubble; the hint explains the steer input
+    check('V48f (part 10, row 80): Enter delivers the note into the run card as You: <note>, no steered bubble',
+      steerTyped.notes?.some((t) => /^You: STEER-NOTE-48/.test(t)) && !steerTyped.userLines?.some((t) => /steered:|STEER-NOTE-48/.test(t))
+        && /Send a note to the running task/.test(steerTyped.hint ?? ''), JSON.stringify(steerTyped).slice(0, 300));
     const steerRun = await waitAgentRunFinal(30000);
     check('V48f (part 10): the fake model received the note on its next turn',
       /STEER-RECEIVED-48/.test(steerRun.answer ?? ''), JSON.stringify(steerRun).slice(0, 200));
@@ -11299,7 +11601,7 @@ if (existsSync(APP_BIN)) {
         sendDisabled: sendBtn ? sendBtn.disabled : null,
         cardCount: cards.length,
         lastTitle: last ? last.querySelector('.run-title')?.textContent ?? '' : '',
-        lastHasStop: last ? !!last.querySelector('.link-stop') : false,
+        lastHasStop: last ? !!last.querySelector('.run-wait') : false,
       };
     })()`);
     check('V48f (part 10): the composer shows the Stop button while a run is active', stopBtnState.visible === true, JSON.stringify(stopBtnState));
@@ -13491,7 +13793,7 @@ if (existsSync(APP_BIN)) {
       }
       return { line: document.querySelector('#aboutUpdateStatus').textContent, toasts: [...document.querySelectorAll('.toast')].slice(t0).map((t) => t.textContent), pill: document.querySelector('#btnUpdatePill').style.display };
     })()`);
-    check('row67: a 404 (private repository) fails silently: "Could not check", no toast, no pill', nf.line === 'Could not check' && nf.toasts.length === 0 && nf.pill === 'none', JSON.stringify(nf));
+    check('row67: a 404 (private repository) fails silently: "Could not check: GitHub answered 404" (row 74: the web route 404s too), no toast, no pill', nf.line === 'Could not check: GitHub answered 404' && nf.toasts.length === 0 && nf.pill === 'none', JSON.stringify(nf));
 
     // the setting off: no request at all (Check now, the schedule, a restart)
     await relSet('v99.0.0', 'ok');
@@ -13525,6 +13827,106 @@ if (existsSync(APP_BIN)) {
   delete extraAppEnv.APPIMAGE;
   await relSet('v0.0.1', 'ok').catch(() => undefined);
   rmSync(fakeAppDir, { recursive: true, force: true });
+}
+
+/* ---- Row 79 (O12, O13): the shipped menu; Windows session end ----
+ * O12: the packaged build (release/linux-unpacked, app.isPackaged) carries
+ * purr's own menu: no Reload / Force Reload / devtools / Close item or
+ * accelerator, the Edit roles kept. O13: Windows' 'session-end' cannot be
+ * produced on Linux, so a separate hidden instance (own user-data dir, own
+ * CDP port, tracked tag 'r79end') gets the event emitted on its window
+ * (win:test-session-end, test mode only) right after a store write is
+ * queued: the instance must save that write and exit by itself. */
+try {
+  const menu = await evalJs('window.purr.win.testMenu()');
+  const roles = (menu?.items ?? []).map((i) => i.role).filter(Boolean);
+  const accels = (menu?.items ?? []).map((i) => i.accelerator).filter(Boolean);
+  const forbiddenRoles = roles.filter((r) => ['reload', 'forcereload', 'toggledevtools', 'close', 'windowmenu', 'filemenu', 'viewmenu'].includes(String(r).toLowerCase()));
+  const forbiddenAccels = accels.filter((a) => /^(CmdOrCtrl|CommandOrControl|Ctrl|Control|Cmd|Command)\+(R|W)$|Shift\+I$|^F5$|^F12$/i.test(a));
+  check('row79-3 (O12): the packaged app sets its own menu without Reload, devtools or Close (role or accelerator)',
+    menu?.packaged === true && menu.items.length > 0 && forbiddenRoles.length === 0 && forbiddenAccels.length === 0,
+    JSON.stringify({ packaged: menu?.packaged, forbiddenRoles, forbiddenAccels, roles }).slice(0, 300));
+  check('row79-4 (O12): the Edit roles stay (undo, redo, cut, copy, paste, select all)',
+    ['undo', 'redo', 'cut', 'copy', 'paste', 'selectall'].every((r) => roles.map((x) => String(x).toLowerCase()).includes(r)), JSON.stringify(roles));
+} catch (e) {
+  check('row79: the menu check errored', false, String(e).slice(0, 200));
+}
+{
+  const r79Dir = `${privateHome}/purr-r79-session-end`;
+  rmSync(r79Dir, { recursive: true, force: true });
+  let inst = null;
+  try {
+    inst = await launchSetupApp({ tag: 'r79end', userDataDir: r79Dir });
+    check('row79: the session-end instance started', inst !== null);
+    if (inst) {
+      const t0 = Date.now();
+      const fired = await inst.evalJs(`(async () => {
+        // let the boot's own debounced save (300 ms) land first, so the
+        // renderer's beforeunload flush has nothing older to write over ours
+        await new Promise((r) => setTimeout(r, 1500));
+        const s = (await window.purr.store.get()) ?? {};
+        // queued, not awaited: the quit path must wait for it
+        void window.purr.store.save({ ...s, version: s.version ?? 3, r79Marker: 'R79-SESSION-END' });
+        return window.purr.win.testSessionEnd();
+      })()`).catch((e) => String(e));
+      inst.close();
+      // the app's own (leader) process must exit; helpers of its process
+      // group such as Chromium's crash handler may linger a moment, and
+      // stopTracked below ends them
+      const [leader] = tracker.pids('r79end');
+      const leaderAlive = () => { try { process.kill(leader, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+      let gone = false;
+      for (let i = 0; i < 100; i++) {
+        if (!leader || !leaderAlive()) { gone = true; break; }
+        await sleep(100);
+      }
+      const ms = Date.now() - t0;
+      let saved = null;
+      try { saved = JSON.parse(readFileSync(`${r79Dir}/purr-data.json`, 'utf8'))?.r79Marker ?? null; } catch { saved = null; }
+      check('row79-5 (O13): on the window\'s session-end the app saves the queued write and exits by itself (within the 8 s cap)',
+        fired === true && gone && ms < 8000 && saved === 'R79-SESSION-END', JSON.stringify({ fired, gone, ms, saved }));
+    }
+  } catch (e) {
+    check('row79: the session-end check errored', false, String(e).slice(0, 200));
+  } finally {
+    await tracker.stopTracked('r79end');
+    rmSync(r79Dir, { recursive: true, force: true });
+  }
+}
+
+/* ---- Row 75: the recommended pick cards come first ----
+ * scripts/verify-cloud-picks.mjs runs as its own hidden instance (own private
+ * HOME, own CDP port, its own fake 'openai many' on an ephemeral port, its
+ * own children stopped at its end); this suite only reads its verdict. */
+{
+  let r75Out = '';
+  let r75Ok = false;
+  try {
+    r75Out = execFileSync(process.execPath, [`${scriptDir}verify-cloud-picks.mjs`], { encoding: 'utf8', timeout: 180000 });
+    r75Ok = /R75_RUNTIME_PASSED/.test(r75Out);
+  } catch (e) {
+    r75Out = String(e?.stdout ?? e).slice(-1500);
+  }
+  check('row75: a fake OpenAI server listing 20 models shows the pick cards first (wizard + picker, auto-select)',
+    r75Ok, r75Ok ? '' : r75Out.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ').slice(0, 600));
+}
+
+/* ---- Row 80: no silent hangs ----
+ * scripts/verify-no-silent-hangs.mjs runs as its own hidden instance (own
+ * private HOME, own CDP port, its own fake slow engine on an ephemeral port,
+ * scaled-down model deadlines through PURR_TEST_STREAM_TIMEOUTS, its own
+ * children stopped at its end); this suite only reads its verdict. */
+{
+  let r80Out = '';
+  let r80Ok = false;
+  try {
+    r80Out = execFileSync(process.execPath, [`${scriptDir}verify-no-silent-hangs.mjs`], { encoding: 'utf8', timeout: 240000 });
+    r80Ok = /R80_RUNTIME_PASSED/.test(r80Out);
+  } catch (e) {
+    r80Out = String(e?.stdout ?? e).slice(-2500);
+  }
+  check('row80: the run card shows its phase (reading with percent, writing with tok/s), a slow engine is never cut, Stop/Esc close the request, a dead engine ends with one message and Retry',
+    r80Ok, r80Ok ? '' : r80Out.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ').slice(0, 900));
 }
 
 check('console: no page errors', consoleErrors.length === 0, JSON.stringify(consoleErrors.slice(0, 5)));

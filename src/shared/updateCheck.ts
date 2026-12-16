@@ -8,12 +8,24 @@
  * most recent non-prerelease, non-draft release). The fields used are the
  * documented ones: tag_name, html_url, body, published_at, draft,
  * prerelease and assets[] (name, browser_download_url, size).
+ *
+ * Row 74: when that endpoint fails (an unauthenticated client gets 60
+ * requests per hour per IP; over the limit it answers 403 or 429), the check
+ * falls back to the web route: GET https://github.com/axiads/purr/releases/latest
+ * answers 302 with Location https://github.com/axiads/purr/releases/tag/vX.Y.Z
+ * (checked with curl on 2026-12-16). The asset URLs are then built as
+ * .../releases/download/vX.Y.Z/<name> with the names electron-builder gives
+ * (the artifactName patterns of package.json), SHA256SUMS.txt included, so the
+ * checksum verification of the download is the same on both routes.
  */
 
 /** The one endpoint the update check contacts (when the setting is on). */
 export const UPDATE_ENDPOINT = 'https://api.github.com/repos/axiads/purr/releases/latest'
-/** The release page used when no asset matches. */
+/** The release page used when no asset matches; also the fallback route of
+    the check (row 74): GitHub answers it with a redirect to the latest tag. */
 export const RELEASES_PAGE = 'https://github.com/axiads/purr/releases/latest'
+/** The repository path on github.com (the fallback route and its asset URLs). */
+export const REPO_PATH = '/axiads/purr'
 /** The checksum asset the release workflow uploads (`sha256sum * > SHA256SUMS.txt`). */
 export const SHA256SUMS_NAME = 'SHA256SUMS.txt'
 /** Release notes are capped at 8 KB. */
@@ -172,6 +184,148 @@ export function nextRedirect(from: string, location: string | null, hops: number
   return { url: next }
 }
 
+/* ---------------- the fallback route (row 74) ---------------- */
+
+/** The web URL of the latest release: RELEASES_PAGE, or in loopback test
+    mode the same path on the fake's origin. */
+export function webLatestUrlFor(endpoint: string, loopbackTest: boolean): string {
+  if (!loopbackTest) return RELEASES_PAGE
+  return new URL(`${REPO_PATH}/releases/latest`, endpoint).toString()
+}
+
+/** The ${arch} electron-builder puts in an artifact name (builder-util's
+    getArtifactArchName): x64 is x86_64 in an AppImage and amd64 in a .deb;
+    ia32 is i386 in both; anything else keeps the process.arch name. */
+export function artifactArch(arch: string, ext: string): string {
+  const appImage = ext.toLowerCase() === 'appimage'
+  if (arch === 'x64') return appImage ? 'x86_64' : ext === 'deb' ? 'amd64' : 'x64'
+  if (arch === 'ia32') return appImage || ext === 'deb' ? 'i386' : 'ia32'
+  return arch
+}
+
+/** The asset names a release built by .github/workflows/release.yml carries
+    for one platform and arch (the artifactName patterns of package.json),
+    plus SHA256SUMS.txt. The same pick rules then choose among them. */
+export function fallbackAssetNames(version: string, platform: string, arch: string): string[] {
+  const v = version
+  const out: string[] = []
+  if (platform === 'linux') {
+    out.push(`purr-${v}-linux-${artifactArch(arch, 'AppImage')}.AppImage`)
+    out.push(`purr_${v}_${artifactArch(arch, 'deb')}.deb`)
+    out.push(`purr-${v}-linux-${artifactArch(arch, 'tar.gz')}.tar.gz`)
+  } else if (platform === 'win32') {
+    out.push(`purr-${v}-win-${artifactArch(arch, 'exe')}-setup.exe`)
+    out.push(`purr-${v}-win-${artifactArch(arch, 'zip')}.zip`)
+  } else if (platform === 'darwin') {
+    out.push(`purr-${v}-mac-${artifactArch(arch, 'dmg')}.dmg`)
+    out.push(`purr-${v}-mac-${artifactArch(arch, 'zip')}.zip`)
+  }
+  out.push(SHA256SUMS_NAME)
+  return out
+}
+
+/** The release the web route points to: `location` (the Location header of
+    the releases/latest answer, relative to `from`) must be an allowed URL
+    whose path is exactly REPO_PATH/releases/tag/vX.Y.Z (a release, not a
+    prerelease). Null otherwise. Sizes are unknown (0); the notes are a link
+    to the release page. */
+export function releaseFromLatestRedirect(location: string | null, from: string, platform: string, arch: string, loopbackTest = false): ReleaseInfo | null {
+  if (!location) return null
+  let u: URL
+  try {
+    u = new URL(location, from)
+  } catch {
+    return null
+  }
+  if (!isAllowedDownloadUrl(u.toString(), loopbackTest) || u.search || u.hash) return null
+  const m = new RegExp(`^${REPO_PATH}/releases/tag/([^/]+)$`).exec(u.pathname)
+  if (!m) return null
+  let tag: string
+  try {
+    tag = decodeURIComponent(m[1])
+  } catch {
+    return null
+  }
+  const sv = parseSemver(tag)
+  if (!sv || sv.pre !== '' || !/^v?\d+\.\d+\.\d+$/.test(tag)) return null
+  const version = plainVersion(tag) as string
+  const htmlUrl = u.toString()
+  const base = `${u.origin}${REPO_PATH}/releases/download/${encodeURIComponent(tag)}/`
+  const assets = fallbackAssetNames(version, platform, arch).map((name) => ({ name, url: base + encodeURIComponent(name), size: 0 }))
+  return { version, tag, htmlUrl, notes: `[Read the release notes on GitHub](${htmlUrl})`, publishedAt: '', assets }
+}
+
+/* ---------------- rate limits and check problems (row 74) ---------------- */
+
+/** A header reader (a fetch Headers object fits). */
+export interface HeaderGet {
+  get(name: string): string | null
+}
+
+/** The earliest time (epoch ms) to ask again when `status` + `headers` are
+    a GitHub rate limit; null when they are not. A rate limit is a 429, or a
+    403 with x-ratelimit-remaining: 0 or a retry-after header. The time comes
+    from retry-after (seconds or an HTTP date), else x-ratelimit-reset (epoch
+    seconds), else one minute; it is kept between 1 min and 24 h from now. */
+export function rateLimitRetryAt(status: number, headers: HeaderGet, now: number): number | null {
+  if (status !== 403 && status !== 429) return null
+  const retryAfter = headers.get('retry-after')
+  const remaining = headers.get('x-ratelimit-remaining')
+  const reset = headers.get('x-ratelimit-reset')
+  if (status === 403 && retryAfter === null && remaining?.trim() !== '0') return null
+  let at: number | null = null
+  if (retryAfter !== null) {
+    const t = retryAfter.trim()
+    if (/^\d+$/.test(t)) at = now + Number(t) * 1000
+    else {
+      const d = Date.parse(t)
+      if (Number.isFinite(d)) at = d
+    }
+  }
+  if (at === null && reset !== null && /^\d+$/.test(reset.trim())) at = Number(reset.trim()) * 1000
+  if (at === null) at = now + 60_000
+  return Math.min(Math.max(at, now + 60_000), now + CHECK_INTERVAL_MS)
+}
+
+/** Why the last check failed (both routes):
+    - rate-limited: GitHub refused for now; retryAt says when the API is asked again;
+    - offline: no connection at all (DNS, refused, unreachable);
+    - timeout: GitHub did not answer within CHECK_TIMEOUT_MS;
+    - failed: anything else, with a short reason ('GitHub answered 404'). */
+export interface CheckProblem {
+  kind: 'rate-limited' | 'offline' | 'timeout' | 'failed'
+  reason: string
+  retryAt: number | null
+}
+
+/** The plain words for a problem: 'GitHub is busy, will try again in 12 min',
+    'No internet connection', 'Could not check: GitHub answered 404'. */
+export function checkProblemText(p: CheckProblem, now: number = Date.now()): string {
+  if (p.kind === 'rate-limited') {
+    if (p.retryAt === null) return 'GitHub is busy, will try again later'
+    const min = Math.max(1, Math.ceil((p.retryAt - now) / 60_000))
+    return `GitHub is busy, will try again in ${min} min`
+  }
+  if (p.kind === 'offline') return 'No internet connection'
+  if (p.kind === 'timeout') return 'Could not check: GitHub did not answer in time'
+  return p.reason ? `Could not check: ${p.reason}` : 'Could not check'
+}
+
+/** The problem both routes add up to: no connection on the last route wins
+    (nothing can be reached now), then a rate limit on either (the latest
+    retry time), then a timeout, then the API's own failure, else the web's. */
+export function combineProblems(api: CheckProblem | null, web: CheckProblem | null): CheckProblem | null {
+  if (!api && !web) return null
+  if (web?.kind === 'offline' || (!web && api?.kind === 'offline')) return { kind: 'offline', reason: 'no connection', retryAt: null }
+  const limited = [api, web].filter((p): p is CheckProblem => p?.kind === 'rate-limited')
+  if (limited.length) {
+    const times = limited.map((p) => p.retryAt).filter((t): t is number => t !== null)
+    return { kind: 'rate-limited', reason: 'rate limit', retryAt: times.length ? Math.max(...times) : null }
+  }
+  if (web?.kind === 'timeout' || api?.kind === 'timeout') return { kind: 'timeout', reason: 'timeout', retryAt: null }
+  return (api ?? web) as CheckProblem
+}
+
 /* ---------------- assets per platform ---------------- */
 
 /** How this copy of purr was installed, which decides whether it can
@@ -311,6 +465,8 @@ export interface UpdateStatus {
   state: CheckState
   latest: ReleaseInfo | null
   lastChecked: number | null
+  /** row 74: why the last check failed (null after a good check) */
+  problem: CheckProblem | null
   installKind: InstallKind
   /** why this copy cannot update itself; null when it can */
   manualReason: string | null
@@ -344,14 +500,22 @@ export function pillLabel(status: UpdateStatus, version: string): string {
   return `Update v${version}`
 }
 
-/** The About line: 'Up to date (v0.1.1)', 'Update available (v0.2.0)', 'Could not check', ... */
-export function aboutStatusText(status: UpdateStatus | null): string {
+/** The pill's tooltip: what the last check ran into while a newer
+    version was already known (row 74), else the plain offer. */
+export function pillTitle(status: UpdateStatus, version: string, now: number = Date.now()): string {
+  return status.problem ? `Update available: v${version}. Last check: ${checkProblemText(status.problem, now)}` : `Update available: v${version}`
+}
+
+/** The About line: 'Up to date (v0.1.1)', 'Update available (v0.2.0)',
+    'GitHub is busy, will try again in 12 min', 'No internet connection', ... */
+export function aboutStatusText(status: UpdateStatus | null, now: number = Date.now()): string {
   if (!status) return ''
   if (!status.enabled || status.state === 'off') return 'Update checks are off'
   if (status.state === 'checking') return 'Checking for updates...'
-  if (status.state === 'available' && status.latest) return `Update available (v${status.latest.version})`
+  const problem = status.problem ? checkProblemText(status.problem, now) : ''
+  if (status.state === 'available' && status.latest) return `Update available (v${status.latest.version})` + (problem ? `. Last check: ${problem}` : '')
   if (status.state === 'up-to-date') return `Up to date (v${status.current})`
-  if (status.state === 'error') return 'Could not check'
+  if (status.state === 'error') return problem || 'Could not check'
   return ''
 }
 

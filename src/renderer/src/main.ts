@@ -27,7 +27,7 @@ import type { Session } from './domains/workspace'
 // row 43 (explorer-editor) + row 45 part 4: the explorer tree, the internal
 // editor and the source-control panel (standalone modules of the workspace)
 import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSection } from './domains/workspace'
-import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel } from './domains/providers'
+import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel, bootEngines } from './domains/providers'
 import { syncPermUI, syncThinkUI, renderMessages, renderActiveFiles, updateSendState, renderProcesses, scheduleComposerMeter, renderReasonMenu, setStopUi, startProcessesPoll } from './domains/chat'
 import { leaveExpandedCanvas, renderArtifactsList, setRightView, canvasViewOpen, canvasExpanded, applyCanvasViewport } from './domains/canvas'
 import { initOnboarding } from './domains/onboarding'
@@ -227,7 +227,10 @@ async function boot(): Promise<void> {
   // dupa ce sonda de provideri a boot-ului si-a dat raspunsul (refreshEngineStatus
   // de mai sus); se deschide doar cand niciun provider nu e online si
   // setupDismissed e false (R02/R07)
-  setupView.maybeOpenFirstRunWizard(engine.online)
+  // row 69: the launch decision (shared/engineBoot.ts): a managed engine
+  // that is down starts again, an offline saved connection is retried, and
+  // the wizard opens only with nothing set up
+  void bootEngines(() => setupView.maybeOpenFirstRunWizard(false))
 }
 
 void boot()

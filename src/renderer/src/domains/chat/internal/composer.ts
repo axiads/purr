@@ -17,9 +17,27 @@ export function updateSendState(): void {
   btn.disabled = !input.value.trim() || (engine.running && !steer)
   btn.title = steer ? 'Steer' : 'Send message'
   btn.setAttribute('aria-label', steer ? 'Steer the running task' : 'Send message')
-  input.placeholder = steer ? 'Add an instruction for the running task...' : 'Write a request... (Enter sends, Shift+Enter new line)'
+  input.placeholder = steer ? 'Add a note for the running task...' : 'Write a request... (Enter sends, Shift+Enter new line)'
   const stopBtn = $('#btnStopRun')
-  if (stopBtn) stopBtn.style.display = steer ? '' : 'none'
+  if (stopBtn) stopBtn.style.display = steer ? 'inline-flex' : 'none'
+  // row 80: the steer hint and the calm accent frame while a run is active
+  const hint = $('#steerHint')
+  if (hint) hint.style.display = steer ? '' : 'none'
+  const frame = input.closest('.composer') as HTMLElement | null
+  if (frame) {
+    if (steer) frame.dataset.steer = '1'
+    else delete frame.dataset.steer
+  }
+}
+
+/** Row 80: stops the current session's active run (the composer's Stop
+    button and Esc); main aborts the model stream and the running tool. */
+export function stopActiveRun(): boolean {
+  const steerTo = activeAgentRun()
+  if (!steerTo) return false
+  if (steerTo.msg.agentRunId) void api.agent.stop(steerTo.msg.agentRunId)
+  toast('Stopping the run...')
+  return true
 }
 // row 45 part 8: the Compact button is gone from the composer; /compact
 // (part 9) runs the same compactConversation()
@@ -43,13 +61,18 @@ composerInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pickSlash(slashIdx); return }
     if (ev.key === 'Escape') { ev.preventDefault(); closeSlashMenu(); return }
   }
-  if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void send() }
+  // row 78: the Enter that confirms an input-method composition (Japanese,
+  // Chinese on macOS) is not a send
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); void send() }
 })
 $('#btnSend').addEventListener('click', () => { void send() })
 // row 48 part 10: the second button stops the active run instead of steering
-$('#btnStopRun')?.addEventListener('click', () => {
-  const steerTo = activeAgentRun()
-  if (!steerTo) return
-  if (steerTo.msg.agentRunId) void api.agent.stop(steerTo.msg.agentRunId)
-  toast('Stopping the run...')
-})
+$('#btnStopRun')?.addEventListener('click', () => { stopActiveRun() })
+// row 80: Esc stops the active run - unless something else owns Esc (the
+// slash menu, an open popover, menu or modal, an IME composition). Capture
+// phase: it runs before the handlers that close those, so it sees them open.
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || slashMenuOpen) return
+  if (document.querySelector('[role="dialog"].open, [role="menu"].open, .modal.open, .modal-back.open, .pop.open, .open[aria-modal="true"], dialog[open]')) return
+  if (stopActiveRun()) ev.preventDefault()
+}, true)

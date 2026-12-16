@@ -21,6 +21,7 @@ import { closeSync, mkdirSync, openSync, readSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { EngineId } from '../../../../shared/contracts/setup'
 import { tryBind, waitUntilReady } from './portReady'
+import { endChildTree } from '../../../lib/osCommand'
 export { LLAMACPP_PORT_START, OLLAMA_DEFAULT_PORT, findFreePort, generateApiKey, waitUntilReady } from './portReady'
 export type { FreePortOptions, ReadyOptions } from './portReady'
 export { basaltServeCommand, buildBasaltConfig, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataStopCommand, vllmServeCommand } from './engineCommands'
@@ -166,7 +167,7 @@ export function killAfterGrace(child: ChildProcess, graceMs: number): Promise<vo
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise<void>((resolve) => {
     const t = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      if (child.exitCode === null && child.signalCode === null) endChildTree(child, 'SIGKILL')
       resolve()
     }, Math.max(0, graceMs))
     t.unref?.()
@@ -228,7 +229,7 @@ export class EngineRunner {
       if (this.specs.get(spec.engine) !== spec) {
         // stop() a venit in timpul pornirii: copilul nu mai e al nimanui
         rec.stopping = true
-        rec.child.kill()
+        endChildTree(rec.child)
         await this.reapChild(rec.child)
         throw Object.assign(new Error(`${spec.engine} was stopped while starting`), { name: 'AbortError' })
       }
@@ -357,7 +358,7 @@ export class EngineRunner {
     } catch (e) {
       // timeout sau anulare: copilul se omoara, nu ramane orphan
       rec.stopping = true
-      child.kill()
+      endChildTree(child)
       await this.reapChild(child)
       throw e
     } finally {
@@ -414,7 +415,7 @@ export class EngineRunner {
         if (this.specs.get(rec.engine) !== spec) {
           // oprit (stop / quit) in timpul repornirii: nu ramane in viata
           next.stopping = true
-          next.child.kill()
+          endChildTree(next.child)
           return
         }
         this.running.set(rec.engine, next)
@@ -441,7 +442,7 @@ export class EngineRunner {
     if (child.exitCode !== null || child.signalCode !== null) return
     await new Promise<void>((resolve) => {
       const t = setTimeout(() => {
-        child.kill('SIGKILL')
+        endChildTree(child, 'SIGKILL')
         resolve()
       }, 5000)
       child.once('exit', () => {
@@ -465,7 +466,7 @@ export class EngineRunner {
     if (!had) return false
     for (const r of recs) {
       r.stopping = true
-      r.child.kill()
+      endChildTree(r.child)
     }
     await Promise.all(recs.map((r) => this.reapChild(r.child)))
     return true
@@ -481,7 +482,7 @@ export class EngineRunner {
     const waits: Promise<void>[] = []
     for (const rec of this.live.values()) {
       rec.stopping = true
-      rec.child.kill()
+      endChildTree(rec.child)
       waits.push(killAfterGrace(rec.child, graceMs))
     }
     this.live.clear()

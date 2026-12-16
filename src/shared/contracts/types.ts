@@ -10,7 +10,7 @@ import type { Settings } from '../settings'
 import type { MemoryFact } from '../memory'
 import type { SessionCompactResult } from '../summary'
 import type { UpdateStatus } from '../updateCheck'
-import type { CatalogModel, EngineId, LocalModelInfo, ModelSource, Recommendation, SetupProbeResult, SetupProgress, SetupTaskResult } from './setup'
+import type { ApplyOptimizeResult, CatalogModel, EngineId, LocalModelInfo, ModelSource, OptimizeReport, Recommendation, SetupProbeResult, SetupProgress, SetupTaskResult, TooLargeOption, EngineTuningPreview } from './setup'
 // row 25: the skills contracts, type-only (the re-export below keeps them
 // part of the shared surface; no runtime import crosses into shared)
 import type { InvalidSkill, SkillMeta } from './skills'
@@ -36,7 +36,7 @@ export type { UndoResult } from './agent'
 // row 26: the widened allowed-list type (ToolName | McpToolName)
 export type { AllowedToolName } from './agent'
 // row 17 (M5E): the setup contracts, re-exported here like the rest
-export type { EngineId, GpuInfo, HardwareReport, EngineStatus, ModelSource, CatalogModel, Recommendation, SetupProgress, SetupProbeResult, SetupTaskResult, LocalModelInfo } from './setup'
+export type { EngineId, GpuInfo, HardwareReport, EngineStatus, ModelSource, CatalogModel, Recommendation, TooLargeOption, SetupProgress, SetupProbeResult, SetupTaskResult, LocalModelInfo, EngineTuningPreview, TuningField, EngineTuningOverrideSet, SpeedEstimate, OptimizeFinding, OptimizeSuggestion, OptimizeEngineEntry, OptimizeReport, ApplyOptimizeResult } from './setup'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -128,7 +128,11 @@ export type ExplorerReadNoticeReason = 'binary' | 'too-large' | 'rejected'
 export type ExplorerReadResult =
   | { kind: 'text'; text: string; lang: string }
   | { kind: 'image'; dataUrl: string }
-  | { kind: 'pdf'; text: string }
+  /** row 77: viewUrl is the purr-pdf: URL of Chromium's viewer (main
+      builds it); text is the 'Text' toggle, textNote says why it is empty */
+  | { kind: 'pdf'; text: string; textNote?: string; viewUrl?: string | null }
+  /** row 77 part 3: DOCX/XLSX extracted text, plus 'Open in the default app' */
+  | { kind: 'document'; text: string; format: 'docx' | 'xlsx' }
   | { kind: 'notice'; reason: ExplorerReadNoticeReason; message: string }
   | { kind: 'error'; message: string }
 
@@ -167,6 +171,8 @@ export interface ScmChange {
 
 export interface ScmStatus {
   available: boolean
+  /** row 79 (O7): git itself is missing (macOS: no Command Line Tools) */
+  gitMissing?: boolean
   branch: string
   detached: boolean
   ahead: number | null
@@ -197,6 +203,10 @@ export interface PurrApi {
     openExternal(url: string): Promise<boolean>
     /** row 47 part 2: exposed ONLY under PURR_TEST_HIDDEN=1; the URLs recorded instead of opened */
     testExternalOpens?(): Promise<string[]>
+    /** row 79 (O12): the application menu as set (hidden test mode only) */
+    testMenu?(): Promise<{ packaged: boolean; items: Array<{ label: string; role: string | null; accelerator: string | null }> }>
+    /** row 79 (O13): emits the window's 'session-end' (hidden test mode only) */
+    testSessionEnd?(): Promise<boolean>
   }
   engine: {
     probe(): Promise<EngineProbeResult>
@@ -273,6 +283,8 @@ export interface PurrApi {
     listFolder(path: string): Promise<FileInfo[]>
     stat(path: string): Promise<FileInfo>
     readFile(path: string): Promise<FileReadResult>
+    /** row 77 part 3: an attached DOCX/XLSX in the system's default app */
+    openDefault(path: string): Promise<{ ok: boolean; path: string | null; error: string | null }>
     writeFile(path: string, content: string): Promise<void>
     saveDialog(defaultName: string, baseDir: string | null): Promise<string | null>
   }
@@ -295,6 +307,14 @@ export interface PurrApi {
     runChanges(req: { sessionId: string; runIds: string[]; marks?: boolean }): Promise<{ changes: GitChange[] }>
     /** row 47 part 6: open the work folder in the system file manager */
     reveal(req: { sessionId: string }): Promise<{ ok: boolean; path: string | null; error: string | null }>
+    /** row 77 part 3: open a DOCX/XLSX of the work folder in the system's
+        default app (hidden test mode answers the path, opens nothing) */
+    openDefault(req: { sessionId: string; rel: string }): Promise<{ ok: boolean; path: string | null; error: string | null }>
+    /** row 77, ONLY under PURR_TEST_HIDDEN=1: a purr-pdf: URL fetched
+        through the real protocol (status, Content-Type, first 5 bytes) */
+    testPdfFetch?(url: string): Promise<{ status: number; contentType: string | null; head: string }>
+    /** row 77, ONLY under PURR_TEST_HIDDEN=1: the window's frame tree */
+    testFrames?(): Promise<Array<{ url: string; parentUrl: string | null; pid: number }>>
     /** row 50: the work folder's file count (the agent's listing); count null = no folder */
     count(req: { sessionId: string }): Promise<{ count: number | null; more: boolean }>
   }
@@ -433,6 +453,14 @@ export interface PurrApi {
     probe(): Promise<SetupProbeResult>
     recommend(): Promise<Recommendation[]>
     catalog(): Promise<CatalogModel[]>
+    /** row 71 part 2: intrarile 'Too large' ale listei Other options (pure in main) */
+    tooLarge(): Promise<TooLargeOption[]>
+    /** row 76: the Optimize report - each engine's current settings read
+     *  from its own documented endpoints (main cites every one) */
+    optimize(): Promise<OptimizeReport>
+    /** row 76: 'Apply' on an engine purr manages (row 70's tuning seam); the
+     *  restart runs through the existing stop + start path with progress */
+    applyOptimize(req: { engine: EngineId; modelId?: string }): Promise<ApplyOptimizeResult>
     /** row 19 (§2.2): un task de instalare; progresul vine pe onProgress */
     install(req: { engine: EngineId }): Promise<SetupTaskResult>
     /** row 19 (§2.2): model din catalog sau sursa custom (Ollama tag / HF) */
@@ -445,10 +473,18 @@ export interface PurrApi {
     remove(req: { engine: EngineId } | { modelId: string }): Promise<boolean>
     /** row 19 (§2.2): anuleaza un task; false = inexistent/sfarsit */
     cancel(req: { taskId: string }): Promise<boolean>
+    /** row 69: the last output lines of an engine purr started (newest last) */
+    engineLog(req: { engine: EngineId }): Promise<string[]>
     /** row 19 (§2.2): push-ul setup:progress; intoarce unsubscribe */
     onProgress(cb: (p: SetupProgress) => void): () => void
     /** row 21 (§7): modelele cunoscute de purr - catalog + fisiere GGUF custom
        din modelsDir; managerul le listeza si le porneste/sterge */
     models(): Promise<LocalModelInfo[]>
+    /** row 70 (partea 2): linia simpla + campurile panoului 'Advanced' pentru
+       tuning-ul de lansare al unui motor (+ model), cu overrides-urile tinute */
+    tuning(req: { engine: EngineId; modelId?: string }): Promise<EngineTuningPreview>
+    /** row 70 (partea 2): salveaza (obiect) sau uita (null) overrides-urile
+       pentru un engine + model; intoarce preview-ul actualizat */
+    tuningSet(req: { engine: EngineId; modelId: string; overrides: Record<string, string> | null }): Promise<EngineTuningPreview>
   },
 }

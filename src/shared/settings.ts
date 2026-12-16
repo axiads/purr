@@ -12,6 +12,7 @@ import { isProviderPreset, presetSpec } from './providerPresets'
 import { normalizeModelConfigs, type ModelConfig } from './modelConfig'
 import { normalizeSplitRatio } from './layoutUx'
 import type { PermMode } from './contracts/agent'
+import type { ManagedEngine } from './engineBoot'
 
 export interface Settings {
   /** endpoint-uri adaugate manual de utilizator; detectia ii sondeaza la fiecare probe */
@@ -65,6 +66,15 @@ export interface Settings {
    *  utilizator (Skip); default false, deci wizard-ul apare la prima rulare
    *  cand niciun provider nu e online. */
   setupDismissed: boolean
+  /** Row 69: the setup reached its Ready step once. With a saved connection
+   *  or a managed engine the wizard never opens by itself again. A file
+   *  without the field counts a purr-registered endpoint (id purr:*) as a
+   *  finished setup (silent migration). */
+  setupCompleted: boolean
+  /** Row 69: the local engine purr itself started for the active
+   *  connection (engine + catalog model); purr starts it again at launch
+   *  when it is not answering. null = none. */
+  managedEngine: ManagedEngine | null
   /** M5E row 17 (plan §2.3): folderul de modele; null = <userData>/models.
    *  Se seteaza doar din picker-ul de folder, si doar ca cale absoluta. */
   modelsDir: string | null
@@ -250,6 +260,8 @@ export const DEFAULT_SETTINGS: Settings = {
   modelConfigs: [],
   searchEndpoint: '',
   setupDismissed: false,
+  setupCompleted: false,
+  managedEngine: null,
   modelsDir: null,
   keepEnginesRunning: false,
   hfToken: '',
@@ -592,6 +604,12 @@ export function normalizeSettings(raw: unknown): Settings {
     // row 17 (M5E): cele patru campuri ale wizard-ului de instalare; un fisier
     // v2 fara ele cade pe default-urile din plan §2.3
     setupDismissed: typeof src.setupDismissed === 'boolean' ? src.setupDismissed : false,
+    // row 69: silent migration - a file from before the field that already
+    // holds an endpoint purr registered (purr:<engine>) had a finished setup
+    setupCompleted: typeof src.setupCompleted === 'boolean'
+      ? src.setupCompleted
+      : Array.isArray(src.endpoints) && src.endpoints.some((e: unknown) => !!e && typeof e === 'object' && String((e as { id?: unknown }).id ?? '').startsWith('purr:')),
+    managedEngine: normalizeManagedEngine(src.managedEngine),
     modelsDir: normalizeModelsDir(src.modelsDir),
     keepEnginesRunning: typeof src.keepEnginesRunning === 'boolean' ? src.keepEnginesRunning : false,
     // tokenul e pastrat ca un apiKey de endpoint: trim, limitat, gol = lipsa
@@ -793,4 +811,14 @@ export function normalizeMcpServers(raw: unknown): McpServerConfig[] {
 /** O copie proaspata a default-urilor (niciodata referinta comună mutabila). */
 export function defaultsCopy(): Settings {
   return normalizeSettings(null)
+}
+const MANAGED_ENGINE_IDS = ['ollama', 'llamacpp', 'strata', 'basalt', 'vllm']
+
+/** Row 69: { engine, modelId } with a known engine id, else null. */
+export function normalizeManagedEngine(v: unknown): ManagedEngine | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as { engine?: unknown; modelId?: unknown }
+  if (typeof o.engine !== 'string' || !MANAGED_ENGINE_IDS.includes(o.engine)) return null
+  const modelId = typeof o.modelId === 'string' && o.modelId.trim() ? o.modelId.trim().slice(0, 300) : null
+  return { engine: o.engine as ManagedEngine['engine'], modelId }
 }

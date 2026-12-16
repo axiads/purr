@@ -22,7 +22,8 @@ export async function diffRunFile(workFolder: string, runId: string, rel: string
   const e = [...entries].reverse().find((x) => x && x.op !== 'move' && x.path === rel)
   if (!e || e.op === 'move') return null
   // containment: rel is work-folder-relative and never escapes it
-  if (isAbsolute(rel) || rel.split('/').includes('..')) return null
+  // row 78: both separators (a Windows manifest or IPC value may carry \\)
+  if (isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return null
   let current = ''
   try {
     current = await fs.readFile(join(resolve(workFolder), rel), 'utf8')
@@ -32,7 +33,7 @@ export async function diffRunFile(workFolder: string, runId: string, rel: string
   if (e.op === 'create') return null // every line is new; the editor tab shows the file itself
   let backup = ''
   const backupRel = e.op === 'edit' ? e.backup : ''
-  if (backupRel && !isAbsolute(backupRel) && !backupRel.split(sep).includes('..')) {
+  if (backupRel && !isAbsolute(backupRel) && !backupRel.split(/[\\/]/).includes('..')) {
     try {
       backup = await fs.readFile(join(dir, backupRel), 'utf8')
     } catch {

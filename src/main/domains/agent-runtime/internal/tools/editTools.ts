@@ -22,6 +22,19 @@ export const EDIT_FILE_MAX_EDITS = 20
 
 /** Row 42 part 21: overlapping occurrence count (row 05 decision (d):
     indexOf from the previous hit + 1), shared by both edit forms. */
+/** Row 78: a file with CRLF line endings (the Windows default of many
+    editors, git autocrlf) never contains the LF-only oldText a model writes,
+    so edit_file always failed there. When oldText is not found as given,
+    the file uses CRLF and oldText carries bare LF line breaks, both texts
+    are retried with CRLF breaks (newText too, so the file keeps one line
+    ending). Otherwise the texts come back unchanged. Pure. */
+export function adaptLineEndings(content: string, oldText: string, newText: string): { oldText: string; newText: string } {
+  if (content.includes(oldText)) return { oldText, newText }
+  if (!content.includes('\r\n') || !/(^|[^\r])\n/.test(oldText)) return { oldText, newText }
+  const crlf = (t: string): string => t.replace(/\r?\n/g, '\r\n')
+  return { oldText: crlf(oldText), newText: crlf(newText) }
+}
+
 function countOccurrences(content: string, needle: string): number {
   let count = 0
   let from = 0
@@ -62,7 +75,7 @@ export async function editFile(ctx: ContainmentContext, args: Record<string, unk
   // decision (d): the resolved path must lie inside the work folder; an
   // attached file outside it is refused, exactly like write_report checks.
   const workRoot = resolve(ctx.workFolder)
-  if (p !== workRoot && !p.startsWith(workRoot + sep)) {
+  if (p !== workRoot && !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) {
     throw new Error(`Path rejected (outside the work folder): ${String(args['path']).slice(0, 120)}`)
   }
   // row 40 (containment): in code mode a path crossing a symlink is refused
@@ -79,8 +92,8 @@ export async function editFile(ctx: ContainmentContext, args: Record<string, unk
   if (!st.isFile()) throw new Error(`Not a file: ${basename(p)}`)
   if (st.size > EDIT_FILE_MAX_BYTES) throw new Error(`File too large for edit_file (max ${EDIT_FILE_MAX_BYTES / (1024 * 1024)} MB)`)
   // decision (d): raw strings, NOT argString (which trims)
-  const oldText = typeof args['oldText'] === 'string' ? args['oldText'] : null
-  const newText = typeof args['newText'] === 'string' ? args['newText'] : null
+  let oldText = typeof args['oldText'] === 'string' ? args['oldText'] : null
+  let newText = typeof args['newText'] === 'string' ? args['newText'] : null
   if (oldText === null) throw new Error('Missing or invalid argument "oldText"')
   if (newText === null) throw new Error('Missing or invalid argument "newText"')
   if (oldText.length === 0) throw new Error('edit_file refuses an empty "oldText"; the file is left untouched')
@@ -91,6 +104,8 @@ export async function editFile(ctx: ContainmentContext, args: Record<string, unk
   // the decode + NUL checks into the shared decodeEditContent helper; the
   // messages are the same, byte for byte.
   const content = decodeEditContent(await fs.readFile(p), basename(p))
+  // row 78: CRLF files take the model's LF text with CRLF breaks
+  ;({ oldText, newText } = adaptLineEndings(content, oldText, newText))
   // decision (d): overlapping occurrence count
   const count = countOccurrences(content, oldText)
   if (count === 0) throw new Error(`oldText not found in ${basename(p)}; the file is left untouched`)
@@ -159,8 +174,8 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
       throw new Error(`${label}: missing or invalid "path"; nothing was written`)
     }
     const rawPath = rec['path'] as string
-    const oldText = typeof rec['oldText'] === 'string' ? rec['oldText'] : null
-    const newText = typeof rec['newText'] === 'string' ? rec['newText'] : null
+    let oldText = typeof rec['oldText'] === 'string' ? rec['oldText'] : null
+    let newText = typeof rec['newText'] === 'string' ? rec['newText'] : null
     if (oldText === null || newText === null) {
       throw new Error(`${label} (${rawPath.slice(0, 120)}): missing or invalid "oldText"/"newText"; nothing was written`)
     }
@@ -172,7 +187,7 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
     try {
       p = resolveContainedPath(argString({ path: rawPath }, 'path'), ctx)
       assertSafePath(p)
-      if (p !== workRoot && !p.startsWith(workRoot + sep)) {
+      if (p !== workRoot && !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) {
         throw new Error(`Path rejected (outside the work folder): ${rawPath.slice(0, 120)}`)
       }
       // row 40 (containment): in code mode a path crossing a symlink is refused
@@ -198,6 +213,8 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
       }
       order.push(p)
     }
+    // row 78: CRLF files take the model's LF text with CRLF breaks
+    ;({ oldText, newText } = adaptLineEndings(next, oldText, newText))
     // decision (d): exactly once in the file AS IT STANDS when this edit
     // applies (the earlier edits to the same file are already in `next`)
     const count = countOccurrences(next, oldText)

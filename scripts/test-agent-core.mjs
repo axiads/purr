@@ -138,6 +138,37 @@ await check('C48-5b: an empty text and a broken tool attempt stay broken (the re
   assert.match('{"tool": "x"', /\{\s*"(tool|answer)"\s*:/)
 })
 
+await check('C013-dsml: DeepSeek DSML and XML invoke tool calls are read as calls, never shown as the answer', async () => {
+  const B = '\uFF5C'
+  // the exact reply seen live on Windows (DeepSeek, 2026-12-16)
+  const dsml = `<${B}DSML${B}function_calls>\n<${B}DSML${B}invoke name="list_files">\n<${B}DSML${B}parameter name="args" string="false">{"dir": ".", "depth": 2}</${B}DSML${B}parameter>\n</${B}DSML${B}invoke>\n</${B}DSML${B}function_calls>`
+  const r = parseAgentReplyWithProse(dsml, TOOLS)
+  assert.equal(r.kind, 'reply')
+  assert.equal(r.reply.kind, 'tool')
+  assert.equal(r.reply.name, 'list_files')
+  assert.deepEqual(r.reply.args, { dir: '.', depth: 2 })
+  // ASCII bars and per-parameter values, string="true" kept verbatim
+  const ascii = '<|DSML|invoke name="read_file"><|DSML|parameter name="path" string="true">src/a.ts</|DSML|parameter><|DSML|parameter name="maxLines" string="false">40</|DSML|parameter></|DSML|invoke>'
+  const a = parseAgentReplyWithProse(ascii, TOOLS)
+  assert.equal(a.kind, 'reply')
+  assert.deepEqual(a.reply.args, { path: 'src/a.ts', maxLines: 40 })
+  // plain XML invoke (Anthropic style)
+  const x = parseAgentReplyWithProse('<function_calls><invoke name="list_files"><parameter name="dir">.</parameter></invoke></function_calls>', TOOLS)
+  assert.equal(x.kind, 'reply')
+  assert.deepEqual(x.reply.args, { dir: '.' })
+  // a tool outside the allowed list stays broken (repair retry), never prose
+  assert.equal(parseAgentReplyWithProse(`<${B}DSML${B}invoke name="no_such_tool"></${B}DSML${B}invoke>`, TOOLS).kind, 'broken')
+  // the second live reply: doubled bars, the parameter never closed, a JSON
+  // value with escaped newlines
+  const open = `<${B}${B}DSML${B}${B}invoke name="write_file">\n<${B}${B}DSML${B}${B}parameter name="args" string="false">{"path": "names.md", "content": "# 10 names\\n\\n1. Ion Popescu\\n"}</${B}${B}DSML${B}${B}invoke>\n</${B}${B}DSML${B}${B}function_calls>`
+  const o = parseAgentReplyWithProse(open, TOOLS)
+  assert.equal(o.kind, 'reply')
+  assert.equal(o.reply.name, 'write_file')
+  assert.deepEqual(o.reply.args, { path: 'names.md', content: '# 10 names\n\n1. Ion Popescu\n' })
+  // positive control: ordinary prose is still prose
+  assert.equal(parseAgentReplyWithProse('Here is your PowerShell script.', TOOLS).kind, 'prose')
+})
+
 await check('C48-5c: text before/after the object and two objects: the first complete tool object wins', async () => {
   const around = parseAgentReplyWithProse('Here you go: {"tool": "list_files", "args": {"path": "."}} hope that helps', TOOLS)
   assert.equal(around.kind, 'reply')

@@ -407,9 +407,9 @@ await check('F8 streamFor: a server that goes silent ends with a timeout error, 
   assert.equal(text(chunks), 'first')
 })
 
-await check('F8 streamFor: the default idle deadline exists and is generous (>= 120 s)', () => {
+await check('F8 streamFor: the default idle deadline exists (row 80: 60 s between chunks; the first token has its own, longer deadline)', () => {
   assert.equal(typeof streamForMod.STREAM_IDLE_TIMEOUT_MS, 'number')
-  assert.ok(streamForMod.STREAM_IDLE_TIMEOUT_MS >= 120_000)
+  assert.equal(streamForMod.STREAM_IDLE_TIMEOUT_MS, 60_000)
 })
 
 /* ------------------------------------------------------------------ F9 */

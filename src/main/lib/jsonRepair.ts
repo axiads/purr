@@ -190,6 +190,48 @@ export type ProseParse =
     Row 52: the XML call shape ('<invoke name="list_files">', '<function_calls>')
     a model may fall back to is an attempt too (seen live with qwen4: the
     reply carried an invented tool result after it and ended the run). */
+/** DeepSeek writes its native tool calls as text with DSML-prefixed tags
+    ('<\uFF5CDSML\uFF5Cinvoke name="list_files">', seen live on Windows,
+    2026-12-16); some builds print ASCII bars instead. Both prefixes are
+    dropped so the tags read as plain '<invoke>' / '<parameter>'. */
+export function normalizeDsml(text: string): string {
+  return text.replace(/<(\/?)\s*(?:[\uFF5C|]\s*)+DSML\s*(?:[\uFF5C|]\s*)+/g, '<$1')
+}
+
+/** The first '<invoke name="tool">' block with its '<parameter name="k">'
+    children, as a tool call. A parameter marked string="true" is taken
+    verbatim; any other value is parsed as JSON when it parses (string="false"
+    in DSML), else kept as text. A single 'args' parameter holding an object
+    is the args themselves (the shape seen live). null when there is no
+    invoke block or the tool is not allowed. */
+export function parseXmlInvoke(text: string, allowedTools: AllowedToolName[]): AgentReply | null {
+  const t = normalizeDsml(text)
+  const m = /<invoke\s+name\s*=\s*"([^"]+)"\s*>([\s\S]*?)(?:<\/invoke>|$)/.exec(t)
+  if (!m) return null
+  const name = m[1].trim()
+  if (!allowedTools.includes(name as AllowedToolName)) return null
+  const args: Record<string, unknown> = {}
+  // a parameter ends at its closing tag, or (seen live: DeepSeek left it
+  // open) at the next parameter, the closing invoke or the end of the text
+  const pre = /<parameter\s+name\s*=\s*"([^"]+)"([^>]*)>([\s\S]*?)(?:<\/parameter>|(?=<parameter\s)|(?=<\/invoke>)|$)/g
+  let p: RegExpExecArray | null
+  while ((p = pre.exec(m[2])) !== null) {
+    const key = p[1].trim()
+    const verbatim = /string\s*=\s*"true"/.test(p[2])
+    const raw = p[3]
+    let value: unknown = raw
+    if (!verbatim) {
+      try { value = JSON.parse(raw.trim()) } catch { value = raw }
+    }
+    args[key] = value
+  }
+  const keys = Object.keys(args)
+  if (keys.length === 1 && keys[0] === 'args' && args['args'] !== null && typeof args['args'] === 'object' && !Array.isArray(args['args'])) {
+    return { kind: 'tool', name: name as AllowedToolName, args: args['args'] as Record<string, unknown> }
+  }
+  return { kind: 'tool', name: name as AllowedToolName, args }
+}
+
 const ATTEMPT_RE = /\{\s*"(tool|answer)"\s*:|[{,]\s*"tool"\s*:\s*"|\{\s*"name"\s*:\s*"[^"]*"\s*,\s*"(arguments|args|parameters)"\s*:|<tool_call>|<function=|<invoke\s+name=|<function_calls>/
 
 /**
@@ -205,6 +247,11 @@ const ATTEMPT_RE = /\{\s*"(tool|answer)"\s*:|[{,]\s*"tool"\s*:\s*"|\{\s*"name"\s
  * An empty text is broken: a retry can still produce a real reply.
  */
 export function parseAgentReplyWithProse(text: string, allowedTools: AllowedToolName[]): ProseParse {
+  // 0.1.3: the XML call shape (DeepSeek's DSML tags, Anthropic-style
+  // <invoke>) is read as a real call before any JSON object inside it
+  // (the parameter value) can be mistaken for the reply
+  const xml = parseXmlInvoke(text, allowedTools)
+  if (xml) return { kind: 'reply', reply: xml }
   for (const candidate of [text, stripCodeFences(text)]) {
     for (const raw of extractAllJsonObjects(candidate)) {
       let parsed: unknown
@@ -218,7 +265,7 @@ export function parseAgentReplyWithProse(text: string, allowedTools: AllowedTool
       if (reply) return { kind: 'reply', reply }
     }
   }
-  if (ATTEMPT_RE.test(text) || ATTEMPT_RE.test(stripCodeFences(text))) return { kind: 'broken' }
+  if (ATTEMPT_RE.test(normalizeDsml(text)) || ATTEMPT_RE.test(stripCodeFences(normalizeDsml(text)))) return { kind: 'broken' }
   const trimmed = text.trim()
   if (trimmed.length === 0) return { kind: 'broken' }
   return { kind: 'prose', text: trimmed }

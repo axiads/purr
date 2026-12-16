@@ -15,11 +15,18 @@
 // holding its dummies cannot collide with this run. The launched app gets the
 // engine probes mapped onto fresh dead ports (never the defaults).
 //
-// Five boots on one profile, because the wizard only opens at boot and Skip
-// dismisses it for good:
-//   boot 1: step 1 renders, a recommendation is selectable, 'I already have a
-//           server' opens the endpoints settings without dismissing
-//   boot 2: the wizard opens again (not dismissed); Install runs step 2, the
+// Six boots on one profile, because the wizard only opens at boot and Skip
+// dismisses it for good. Every boot runs with PURR_TEST_FAKE_HW (row 71: the
+// faked RTX 3060 of the S3 fixture, honoured only with PURR_TEST_HIDDEN=1):
+// the first screen must recommend Strata (owner rule 2026-12-16) whatever the
+// test machine really has.
+//   boot 1: the row-71 first screen renders (hardware summary, the big
+//           'Recommended for your PC' card with the engine logo, the Other
+//           options list with the disabled 'Too large' row), a recommendation
+//           is selectable, 'I already have a server' opens the endpoints
+//           settings without dismissing
+//   boot 2: the wizard opens again (not dismissed); 'Use a cloud API' opens
+//           the Connections add wizard; (boot 2b) Install runs step 2, the
 //           failing step gets its Retry
 //   boot 3: the llama.cpp recommendation (its catalog model pre-marked as
 //           downloaded) completes [install, start] into step 3 "Ready"
@@ -30,7 +37,7 @@
 //
 // Usage: npm run build && node scripts/test-setup-ui.mjs
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +151,16 @@ function launchApp(port) {
     PURR_TEST_NO_AUTO_PROBE: '1',
     PURR_TEST_PROBE_PORTS: PROBE_PORTS_ENV,
     PURR_SETUP_TEST_ORIGIN: `http://127.0.0.1:${setupPort}`,
+    // row 71: faked hardware for every boot (RTX 3060, 12 GB VRAM, 32 GB RAM,
+    // the S3 fixture shape): the first screen must recommend Strata (owner
+    // rule 2026-12-16) whatever the test machine really has. Honoured only
+    // with PURR_TEST_HIDDEN=1 (hardware.ts, like the probe-port override).
+    PURR_TEST_FAKE_HW: JSON.stringify({
+      platform: 'linux', arch: 'x64', cpuModel: 'Fake Test CPU', cpuCores: 8,
+      totalRamMiB: 32768, glibc: '2.35',
+      gpus: [{ vendor: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vramMiB: 12288, driver: '620.85.02', computeCap: '8.6' }],
+      freeDiskMiB: 100000, notes: [],
+    }),
   };
   // ELECTRON_RUN_AS_NODE din sesiune ar face binarul sa ruleze ca Node simplu
   delete env.ELECTRON_RUN_AS_NODE;
@@ -232,6 +249,38 @@ const strayClasses = () => evalJs(`(() => {
   return [...used].filter((c) => !known.has(c));
 })()`);
 const toasts = () => evalJs(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`);
+// row 69 (part 7): a message typed in the composer is answered by the engine
+// the setup just connected (each fake answers with its own marker text)
+async function chatAnswered(text, expected) {
+  await evalJs(`(() => {
+    const ta = document.querySelector('#composerInput');
+    ta.value = ${JSON.stringify(text)};
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#btnSend').click();
+    return true;
+  })()`);
+  for (let i = 0; i < 100; i++) {
+    const body = await evalJs(`document.querySelector('#chatColumn')?.innerText ?? ''`);
+    if (body.includes(expected)) return { ok: true, body: '' };
+    await sleep(200);
+  }
+  return { ok: false, body: (await evalJs(`document.querySelector('#chatColumn')?.innerText ?? ''`)).slice(-300) };
+}
+// row 69: the last task row's progress as the dialog shows it
+const lastRowProgress = () => evalJs(`(() => {
+  const rows = [...document.querySelectorAll('#setupTaskArea > div')];
+  const last = rows[rows.length - 1];
+  const bar = last?.querySelector('.track>div');
+  return {
+    rows: rows.length,
+    name: last?.querySelector('.ep-name')?.textContent ?? '',
+    badge: last?.querySelector('.m-badge')?.textContent ?? '',
+    width: bar ? parseFloat(bar.style.width) : -1,
+    indet: bar ? bar.classList.contains('indet') : false,
+    stats: last?.querySelector('.mono')?.textContent ?? '',
+    log: last?.querySelector('.codebox')?.textContent ?? '',
+  };
+})()`);
 
 try {
   /* ---- boot 1: step 1 renders, selection, 'I already have a server' ---- */
@@ -239,24 +288,49 @@ try {
   check('setup-ui: the wizard opened at boot (no provider online, not dismissed)', await modalOpen(), await title());
   check('setup-ui: step 1 is titled "Get started"', /Get started/.test(await title()), await title());
 
+  // row 71 part 2: the first screen is the hardware summary + the big
+  // 'Recommended for your PC' card + the compact 'Other options' list; with
+  // the faked RTX 3060 the recommendation is Strata (owner rule 2026-12-16)
   const step1 = await evalJs(`(() => {
-    const names = [...document.querySelectorAll('#setupBody .ep-name')].map((e) => e.textContent.trim());
+    const rec = document.querySelector('#setupBody [data-rec="0"]');
+    const other = document.querySelector('#setupOtherOptions');
     return {
-      engineRows: ['Ollama', 'llama.cpp', 'Strata', 'Basalt', 'vLLM'].every((n) => names.includes(n)),
-      hwRows: document.querySelectorAll('#setupBody .ep-row').length,
+      hwSummary: document.querySelector('#setupHwSummary')?.textContent ?? '',
+      recEngine: rec?.querySelector('[data-role="rec-engine"]')?.textContent.trim() ?? '',
+      recBadge: rec?.querySelector('.m-badge')?.textContent ?? '',
+      recLogoSvg: !!rec?.querySelector('[data-role="rec-logo"] svg'),
+      recModel: rec?.querySelector('[data-role="rec-model"]')?.textContent ?? '',
+      recMeta: rec?.querySelector('[data-role="rec-meta"]')?.textContent ?? '',
+      recWhy: rec?.querySelector('[data-role="rec-why"]')?.textContent ?? '',
+      recPressed: rec?.getAttribute('aria-pressed') ?? '',
       recs: document.querySelectorAll('#setupBody [data-rec]').length,
       have: document.querySelector('#setupHaveServer')?.textContent.trim() ?? '',
+      haveInOther: !!other?.querySelector('#setupHaveServer'),
+      cloud: document.querySelector('#setupUseCloudApi')?.textContent.trim() ?? '',
+      cloudInOther: !!other?.querySelector('#setupUseCloudApi'),
+      tooLarge: [...document.querySelectorAll('#setupOtherOptions [data-toolarge]')].map((r) => r.getAttribute('aria-disabled')),
+      tooLargeBadge: document.querySelector('#setupOtherOptions [data-toolarge] .m-badge')?.textContent ?? '',
       skip: document.querySelector('#setupSkip')?.textContent.trim() ?? '',
       install: document.querySelector('#setupInstall')?.textContent.trim() ?? '',
       installDisabled: document.querySelector('#setupInstall')?.disabled ?? null,
-      firstPressed: document.querySelector('#setupBody [data-rec]')?.getAttribute('aria-pressed') ?? '',
     };
   })()`);
-  check('setup-ui: step 1 lists the five engines and the hardware rows', step1.engineRows && step1.hwRows >= 5, JSON.stringify(step1).slice(0, 200));
-  check('setup-ui: step 1 carries at least one recommendation, first one selected', step1.recs >= 1 && step1.firstPressed === 'true', JSON.stringify({ recs: step1.recs, first: step1.firstPressed }));
+  check('setup-ui: step 1 shows the hardware summary (faked RTX 3060, owner wording)',
+    /NVIDIA GeForce RTX 3060/.test(step1.hwSummary) && /12 GB VRAM/.test(step1.hwSummary) && /32 GB RAM/.test(step1.hwSummary),
+    step1.hwSummary);
+  check('setup-ui: the recommended card names Strata with logo, model, size, VRAM and the RTX 30 why',
+    step1.recEngine === 'Strata' && step1.recBadge === 'Recommended' && step1.recLogoSvg === true &&
+    /Qwen3\.6-35B-A3B UD-Q4_K_XL/.test(step1.recModel) && /download 21\.3 GiB/.test(step1.recMeta) && /needs 12 GB VRAM and 32 GB RAM/.test(step1.recMeta) &&
+    step1.recWhy === 'Strata is the fastest engine for RTX 30 cards',
+    JSON.stringify(step1).slice(0, 300));
+  check('setup-ui: step 1 carries the recommendations, first one selected', step1.recs >= 1 && step1.recPressed === 'true', JSON.stringify({ recs: step1.recs, first: step1.recPressed }));
   const stray1 = await strayClasses();
   check('setup-ui: step 1 uses only classes the stylesheet defines (frozen visual language)', stray1.length === 0, JSON.stringify(stray1));
-  check('setup-ui: step 1 has the three buttons', /I already have a server/.test(step1.have) && step1.skip === 'Skip' && step1.install === 'Install' && step1.installDisabled === false, JSON.stringify(step1));
+  check('setup-ui: the Other options list carries the server/cloud escapes and a disabled Too large row',
+    step1.haveInOther && /I already have a server/.test(step1.have) && step1.cloudInOther && /Use a cloud API/.test(step1.cloud) &&
+    step1.tooLarge.length >= 1 && step1.tooLarge.every((d) => d === 'true') && step1.tooLargeBadge === 'Too large',
+    JSON.stringify(step1).slice(0, 300));
+  check('setup-ui: the foot has Skip and an enabled Install', step1.skip === 'Skip' && step1.install === 'Install' && step1.installDisabled === false, JSON.stringify(step1));
 
   // selecting another recommendation moves the pressed state (and with a single
   // card, clicking it keeps it pressed)
@@ -286,9 +360,23 @@ try {
   await evalJs(`document.querySelector('#btnSettingsPopClose')?.click()`);
   await stopApp();
 
-  /* ---- boot 2: the wizard opens again; Install runs step 2; Retry ---- */
+  /* ---- boot 2: 'Use a cloud API' opens the Connections wizard; then Install ---- */
   await bootApp('boot 2');
   check('setup-ui: the wizard opens again after "I already have a server" (R02)', await modalOpen(), await title());
+
+  // row 71 part 2: 'Use a cloud API' opens the Connections add wizard and
+  // closes the setup wizard, like 'I already have a server'
+  await evalJs(`document.querySelector('#setupUseCloudApi').click()`);
+  await sleep(400);
+  const cloudState = await evalJs(`(() => ({
+    popOpen: document.querySelector('#settingsPop')?.classList.contains('open') ?? false,
+    modalOpen: document.querySelector('#setupModal')?.classList.contains('open') ?? false,
+  }))()`);
+  check('setup-ui: "Use a cloud API" opens the settings popover and closes the wizard', cloudState.popOpen && !cloudState.modalOpen, JSON.stringify(cloudState));
+  await evalJs(`document.querySelector('#btnSettingsPopClose')?.click()`);
+  await stopApp();
+  await bootApp('boot 2b');
+  check('setup-ui: the wizard opens again for the Install run', await modalOpen(), await title());
 
   await evalJs(`document.querySelector('#setupInstall').click()`);
   await sleep(600);
@@ -298,12 +386,15 @@ try {
     rows: document.querySelectorAll('#setupTaskArea > div').length,
     badge: document.querySelector('#setupTaskArea .m-badge')?.textContent ?? '',
     hasTrack: !!document.querySelector('#setupTaskArea .track'),
+    firstRow: document.querySelector('#setupTaskArea > div')?.textContent ?? '',
   }))()`);
   check('setup-ui: Install moves to step 2 "Installing" with a task row', /Installing/.test(step2.title) && step2.taskArea && step2.rows >= 1, JSON.stringify(step2));
+  // row 71 part 4: the Install button starts the recommended engine's steps
+  check('setup-ui: Install on the faked RTX 3060 starts Strata\'s steps', /Strata/.test(step2.firstRow), step2.firstRow.slice(0, 200));
 
-  // the plan runs against the fake server: llama.cpp install may succeed (then
-  // the catalog model download fails on the fake tree) or the install itself
-  // fails; either way a row reaches error and gets its Retry
+  // with the faked RTX 3060 the plan is Strata's; against the fake server the
+  // Strata release fetch 404s, so the install row reaches error and gets its
+  // Retry (no real installer ever runs)
   let errState = null;
   for (let i = 0; i < 300; i++) {
     errState = await evalJs(`(() => {
@@ -371,10 +462,87 @@ try {
   await sleep(400);
   const sAfterReady = await settings();
   check('setup-ui: Start chatting closes the wizard without dismissing it (R02)', (await modalOpen()) === false && !sAfterReady.setupDismissed, String(sAfterReady.setupDismissed));
+  // row 69 (parts 6/7): the Ready line names model and engine, and the first
+  // message is answered by the fake llama-server the wizard started
+  check('setup-ui: row 69 the Ready step says "Ready: <model> on llama.cpp"', /Ready: .+ on llama\.cpp/.test(step3.body), step3.body.slice(0, 160));
+  const llamaChat = await chatAnswered('hello from the setup check', 'PONG-FROM-FAKE-LLAMA-SERVER');
+  check('setup-ui: row 69 the first message after the wizard is answered by the started llama.cpp', llamaChat.ok, llamaChat.body);
   await stopApp();
 
-  /* ---- boot 4: Skip closes the wizard and persists ---- */
+  /* ---- boot 4 (row 69, relaunch): setup finished with llama.cpp, purr
+     restarted, the engine (stopped at quit) is started again, no wizard ---- */
+  const afterSetup = JSON.parse(readFileSync(join(dataDir, 'purr-data.json'), 'utf8')).settings ?? {};
+  check('setup-ui: row 69 a finished setup is saved (setupCompleted, managed engine, connection)', afterSetup.setupCompleted === true && afterSetup.managedEngine?.engine === 'llamacpp' && (afterSetup.endpoints ?? []).some((e) => e.id === 'purr:llamacpp'), JSON.stringify({ c: afterSetup.setupCompleted, m: afterSetup.managedEngine }));
   await bootApp('boot 4');
+  check('setup-ui: row 69 after a finished setup the relaunch shows no wizard', (await modalOpen()) === false, await title());
+  let autoRunning = false;
+  let pillSeen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const st = await evalJs(`(() => ({ text: document.querySelector('#modelPillText')?.textContent ?? '', state: document.querySelector('#modelPill')?.getAttribute('data-state') ?? '' }))()`);
+    pillSeen.add(st.text);
+    const online = await evalJs(`(async () => { const p = await window.purr.engine.probe(); return p.providers.some((x) => x.id === 'purr:llamacpp'); })()`);
+    if (online && !/Starting|Loading/.test(st.text)) { autoRunning = true; break; }
+    await sleep(150);
+  }
+  check('setup-ui: row 69 the managed llama.cpp is started again at launch', autoRunning, JSON.stringify([...pillSeen]));
+  check('setup-ui: row 69 the relaunch still shows no wizard once the engine runs', (await modalOpen()) === false);
+
+  // the server controls: the model pill's popover drives the engine
+  await evalJs(`document.querySelector('#modelPill').click()`);
+  await sleep(500);
+  const ctlState = () => evalJs(`(() => ({
+    state: document.querySelector('#engineCtlState')?.getAttribute('data-state') ?? '',
+    words: document.querySelector('#engineCtlState')?.textContent ?? '',
+    buttons: [...document.querySelectorAll('#engineCtl button')].map((b) => b.textContent.trim()),
+    pill: document.querySelector('#modelPillText')?.textContent ?? '',
+  }))()`);
+  const waitCtl = async (want) => {
+    let last = null;
+    for (let i = 0; i < 150; i++) {
+      last = await ctlState();
+      if (last.state === want) return last;
+      await sleep(150);
+    }
+    return last;
+  };
+  const c1 = await waitCtl('running');
+  check('setup-ui: row 69 the popover shows the local server Running with Stop / Restart / Show log', c1.state === 'running' && c1.words === 'Running' && ['Stop', 'Restart', 'Show log'].every((b) => c1.buttons.includes(b)), JSON.stringify(c1));
+  await evalJs(`document.querySelector('#engineCtlStop').click()`);
+  const c2 = await waitCtl('stopped');
+  check('setup-ui: row 69 Stop stops the engine (Stopped, the pill says so, Start offered)', c2.state === 'stopped' && /llama\.cpp · Stopped/.test(c2.pill) && c2.buttons.includes('Start'), JSON.stringify(c2));
+  await evalJs(`document.querySelector('#engineCtlStart').click()`);
+  const c3 = await waitCtl('running');
+  check('setup-ui: row 69 Start starts it again (Running)', c3.state === 'running', JSON.stringify(c3));
+  await evalJs(`document.querySelector('#engineCtlRestart').click()`);
+  await sleep(300);
+  const c4 = await waitCtl('running');
+  check('setup-ui: row 69 Restart brings it back (Running)', c4.state === 'running', JSON.stringify(c4));
+  await evalJs(`document.querySelector('#engineCtlLogBtn').click()`);
+  let logText = '';
+  for (let i = 0; i < 30; i++) {
+    logText = await evalJs(`document.querySelector('#engineCtlLog')?.textContent ?? ''`);
+    if (/fake llama-server listening/.test(logText)) break;
+    await sleep(200);
+  }
+  check('setup-ui: row 69 Show log shows the engine output', /fake llama-server listening/.test(logText) && /--- purr starts llamacpp/.test(logText), logText.slice(-200));
+  const strayP = await evalJs(`(() => {
+    const known = new Set();
+    for (const sheet of document.styleSheets) { let rules = []; try { rules = [...sheet.cssRules]; } catch { continue; } const walk = (list) => { for (const r of list) { if (r.selectorText) for (const m of r.selectorText.matchAll(/\\.([A-Za-z_][\\w-]*)/g)) known.add(m[1]); if (r.cssRules) walk([...r.cssRules]); } }; walk(rules); }
+    const used = new Set();
+    for (const el of document.querySelectorAll('#engineCtl, #engineCtl *')) for (const c of el.classList) used.add(c);
+    return [...used].filter((c) => !known.has(c));
+  })()`);
+  check('setup-ui: row 69 the server controls use only classes the stylesheet defines', strayP.length === 0, JSON.stringify(strayP));
+  await stopApp();
+
+  // back to a fresh profile state for the Skip checks: no connection, no
+  // managed engine, no finished setup (the wizard opens only then)
+  const raw4 = JSON.parse(readFileSync(join(dataDir, 'purr-data.json'), 'utf8'));
+  raw4.settings = { ...raw4.settings, endpoints: [], managedEngine: null, setupCompleted: false, defaultModel: null };
+  writeFileSync(join(dataDir, 'purr-data.json'), JSON.stringify(raw4));
+
+  /* ---- boot 4b: Skip closes the wizard and persists ---- */
+  await bootApp('boot 4b');
   check('setup-ui: the wizard opens again before Skip (R02)', await modalOpen(), await title());
   await evalJs(`document.querySelector('#setupSkip').click()`);
   await sleep(700);
@@ -607,6 +775,117 @@ try {
   await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await sleep(300);
   check('setup-ui: Escape closes the manager', (await modalOpen()) === false);
+
+  /* ---- boot 6 (row 69, parts 1-7): Strata and Ollama end to end ----
+     A fake `strata` CLI at the documented ~/.local/bin/strata (the temp HOME)
+     prints the photo's lines and then serves the Strata shape on the port
+     the probe map gives the Strata default port; a fake `ollama` in purr's engines folder runs
+     scripts/fake-ollama.mjs as `ollama serve` on the port the map gives
+     the Ollama default. Both are children of the app (its process group, stopped by
+     stopApp); nothing real is installed, downloaded or reached. */
+  await stopApp();
+  const nodeBin = process.execPath;
+  const strataBin = join(home, '.local', 'bin', 'strata');
+  mkdirSync(join(home, '.local', 'bin'), { recursive: true });
+  writeFileSync(strataBin, `#!/bin/sh\nFAKE_STRATA_PORT=${deadProbePorts[2]} exec "${nodeBin}" "${join(scriptDir, 'fake-strata-cli.mjs')}" "$@"\n`);
+  chmodSync(strataBin, 0o755);
+  const ollamaDir = join(dataDir, 'engines', 'ollama', 'v0.0.0-fake');
+  mkdirSync(ollamaDir, { recursive: true });
+  writeFileSync(join(ollamaDir, 'ollama'), `#!/bin/sh\nexec "${nodeBin}" "${join(scriptDir, 'fake-ollama.mjs')}" "$@"\n`);
+  chmodSync(join(ollamaDir, 'ollama'), 0o755);
+
+  await bootApp('boot 6');
+  const openManager = async () => {
+    if (await modalOpen()) return;
+    await evalJs(`document.querySelector('#btnSettings').click()`);
+    await sleep(250);
+    await evalJs(`document.querySelector('#btnSetupManager').click()`);
+    await sleep(1200);
+  };
+  await openManager();
+  const strataDl = await evalJs(`(() => {
+    const b = document.querySelector('#setupModelArea [data-act="download-model"][data-model="strata-inkling-2-mini-sq-10"]');
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`);
+  check('setup-ui: row 69 the manager offers the Strata pack download (fake strata found)', strataDl === true);
+  const seen = [];
+  let strataEnd = null;
+  for (let i = 0; i < 300 && strataDl; i++) {
+    const r = await lastRowProgress();
+    if (r.name.includes('strata-inkling-2-mini-sq-10')) {
+      seen.push(r);
+      if (r.badge === 'done' || r.badge === 'error' || r.badge === 'cancelled') { strataEnd = r; break; }
+    }
+    await sleep(100);
+  }
+  const gbFrames = seen.filter((r) => !r.indet && /\d+\.\d GB \/ 11\.1 GB/.test(r.stats));
+  const gbWidths = [...new Set(gbFrames.map((r) => r.width))];
+  const grows = gbWidths.length >= 2 && gbWidths.every((w, i) => i === 0 || w >= gbWidths[i - 1]) && gbWidths[gbWidths.length - 1] > gbWidths[0];
+  check('setup-ui: row 69 the Strata model files download moves the bar (width grows)', grows, JSON.stringify(gbWidths));
+  check('setup-ui: row 69 the label shows the GB figures in plain words', gbFrames.some((r) => /^Downloading the model files · \d+\.\d GB \/ 11\.1 GB · \d+% · /.test(r.stats)), gbFrames.map((r) => r.stats).slice(-1)[0] ?? JSON.stringify(seen.slice(-1)));
+  check('setup-ui: row 69 the engine download shows its percent', seen.some((r) => !r.indet && r.width === 65 && /Downloading the engine for Inkling-2-Mini · 65%/.test(r.stats)), JSON.stringify(seen.filter((r) => /engine/.test(r.stats)).map((r) => [r.width, r.indet, r.stats]).slice(0, 4)));
+  check('setup-ui: row 69 a stage without a figure shows the indeterminate bar', seen.some((r) => r.indet && r.badge !== 'done'), JSON.stringify(seen.slice(0, 3)));
+  check('setup-ui: row 69 the Log keeps every line of the engine output', !!strataEnd && /Getting your model ready/.test(strataEnd.log) && /Downloading the model files: 5\.8 of 11\.1 GB/.test(strataEnd.log), strataEnd ? strataEnd.log.slice(-200) : 'no end');
+  check('setup-ui: row 69 the finished Strata download is a full bar with the final size', !!strataEnd && strataEnd.badge === 'done' && strataEnd.width === 100 && !strataEnd.indet && /^11\.1 GB · /.test(strataEnd.stats), JSON.stringify(strataEnd));
+  const strayS = await strayClasses();
+  check('setup-ui: row 69 the progress rows use only classes the stylesheet defines', strayS.length === 0, JSON.stringify(strayS));
+
+  // the launch left Strata serving: the download step itself probes it,
+  // creates the connection and selects its model (part 6)
+  await sleep(800);
+  const strataSel = await evalJs(`(async () => {
+    const s = await window.purr.settings.get();
+    return { ep: (s.endpoints || []).some((e) => e.id === 'purr:strata'), model: s.defaultModel ?? null };
+  })()`);
+  check('setup-ui: row 69 the Strata connection is created and its model selected', strataSel.ep && strataSel.model === 'inkling-2-mini-sq-10', JSON.stringify(strataSel));
+  await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await sleep(300);
+  const strataChat = await chatAnswered('hello strata', 'PONG-FROM-FAKE-STRATA');
+  check('setup-ui: row 69 the first message is answered by the Strata the setup launched', strataChat.ok, strataChat.body);
+
+  // Ollama: start (the child gets the mapped port), pull with progress, chat
+  await openManager();
+  await evalJs(`document.querySelector('#setupEngineArea [data-act="start"][data-engine="ollama"]')?.click()`);
+  let ollamaStart = null;
+  for (let i = 0; i < 200; i++) {
+    const r = await lastRowProgress();
+    if (/Start Ollama/.test(r.name) && ['done', 'error', 'cancelled'].includes(r.badge)) { ollamaStart = r; break; }
+    await sleep(150);
+  }
+  check('setup-ui: row 69 Start Ollama runs the engine on the mapped test port and ends done', !!ollamaStart && ollamaStart.badge === 'done' && ollamaStart.width === 100, JSON.stringify(ollamaStart));
+  await sleep(800);
+  await evalJs(`(() => {
+    const sel = document.querySelector('#setupCustomKind');
+    sel.value = 'ollama';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const tag = document.querySelector('#setupCustomTag');
+    tag.value = 'purr-test:1b';
+    tag.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#setupCustomGo').click();
+  })()`);
+  const pullSeen = [];
+  let pullEnd = null;
+  for (let i = 0; i < 200; i++) {
+    const r = await lastRowProgress();
+    if (/purr-test:1b/.test(r.name)) {
+      pullSeen.push(r);
+      if (['done', 'error', 'cancelled'].includes(r.badge)) { pullEnd = r; break; }
+    }
+    await sleep(100);
+  }
+  const pullWidths = [...new Set(pullSeen.filter((r) => !r.indet && r.badge === 'download').map((r) => r.width))];
+  check('setup-ui: row 69 the Ollama pull moves the bar and ends full', pullWidths.length >= 2 && !!pullEnd && pullEnd.badge === 'done' && pullEnd.width === 100, JSON.stringify({ pullWidths, pullEnd }));
+  await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await sleep(300);
+  const ollamaSel = await evalJs(`(async () => {
+    const s = await window.purr.settings.get();
+    return { ep: (s.endpoints || []).find((e) => e.id === 'purr:ollama')?.baseUrl ?? null };
+  })()`);
+  check('setup-ui: row 69 the Ollama connection points at the mapped port, never the default port', ollamaSel.ep === `http://127.0.0.1:${deadProbePorts[0]}`, JSON.stringify(ollamaSel));
+  const ollamaChat = await chatAnswered('hello ollama', 'Hello from the local engine');
+  check('setup-ui: row 69 the first message is answered by the Ollama the setup started', ollamaChat.ok, ollamaChat.body);
 } catch (e) {
   check('setup-ui: the run errored', false, String(e).slice(0, 300));
 }

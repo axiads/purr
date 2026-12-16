@@ -19,7 +19,8 @@
  * assertSymlinkTargetInside) e pura si impartasita de caiile tar si zip.
  */
 import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, symlink } from 'node:fs/promises'
+import { RM_RETRY, renameRetry } from '../../../lib/fsRetry'
 import { basename, dirname, join } from 'node:path'
 import { createGunzip, createZstdDecompress } from 'node:zlib'
 import { type ExtractOptions, TAR_BLOCK, assertNoSymlinkOnPath, assertSafeEntryPath, assertSymlinkTargetInside, auditSymlinks, detectArchiveKind, platformOf } from './archiveRules'
@@ -399,9 +400,9 @@ export async function extractArchive(
       // un symlink validat la scriere poate iesi din folder printr-unul scris dupa el
       await auditSymlinks(tmp)
     }
-    await rename(tmp, targetDir)
+    await renameRetry(tmp, targetDir)
   } catch (e) {
-    await rm(tmp, { recursive: true, force: true })
+    await rm(tmp, { recursive: true, force: true, ...RM_RETRY })
     throw e
   }
 }

@@ -13,12 +13,15 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { basename, join, resolve } from 'node:path'
 import { CODE_SKIP_FOLDERS, extLower, isBinaryBuffer, isBinaryExt } from './codeTools'
-import { noSymlinkBelow, resolveContainedPath } from '../../safety/index'
+import { noSymlinkBelow, realPathWithin, resolveContainedPath } from '../../safety/index'
 import { pruneUndo, RUN_ID_PATTERN, RunCheckpoint, undoDir } from '../../safety/index'
 import { imageMime, readImageFile } from './parsers/images'
 import { isPurrStateRel } from '../../../../shared/scm'
 import { parsePdf } from './parsers/pdf'
+import { parseDocx } from './parsers/docx'
+import { parseXlsx } from './parsers/xlsx'
 import { writeUserFileAtomic } from '../../../lib/atomicWrite'
+import { gitAvailable } from '../../../lib/gitPresence'
 
 /** Row 43 part 1: the folders the tree lists but shows DIMMED and never
     expands by default: row 40's skip list (CODE_SKIP_FOLDERS) plus
@@ -34,6 +37,13 @@ export const EXPLORER_HIDDEN_FOLDER = '.purr'
     their bytes (the row's 2 MB limit; the same size the agent's
     read_file cap uses). Saves are capped at the same size. */
 export const EDITOR_MAX_BYTES = 2 * 1024 * 1024
+
+/** Row 77: a PDF opens in Chromium's viewer up to this size (it is served
+    over purr-pdf:, never copied into the renderer); its 'Text' toggle is
+    extracted only up to PDF_TEXT_MAX_BYTES (the docs:parse cap). A DOCX or
+    XLSX shows its extracted text up to the same cap. */
+export const PDF_VIEW_MAX_BYTES = 50 * 1024 * 1024
+export const PDF_TEXT_MAX_BYTES = 10 * 1024 * 1024
 
 export type ExplorerEntryKind = 'dir' | 'file' | 'symlink'
 
@@ -51,7 +61,8 @@ export type ExplorerReadNoticeReason = 'binary' | 'too-large' | 'rejected'
 export type ExplorerReadResult =
   | { kind: 'text'; text: string; lang: string }
   | { kind: 'image'; dataUrl: string }
-  | { kind: 'pdf'; text: string }
+  | { kind: 'pdf'; text: string; textNote?: string; viewUrl?: string | null }
+  | { kind: 'document'; text: string; format: 'docx' | 'xlsx' }
   | { kind: 'notice'; reason: ExplorerReadNoticeReason; message: string }
   | { kind: 'error'; message: string }
 
@@ -198,11 +209,44 @@ export async function readExplorerFile(workFolder: string, rel: string): Promise
     return { kind: 'error', message: 'The file no longer exists.' }
   }
   if (st.isDirectory()) return { kind: 'error', message: 'Folders do not open in the editor.' }
+  const name = basename(abs)
+  const ext = extLower(name)
+  // row 77: a PDF opens in the viewer (served over purr-pdf:, bytes never
+  // cross IPC); the extracted text is the 'Text' toggle. A PDF the text
+  // parser cannot read (scanned, encrypted, broken) still opens in the
+  // viewer, with a note in place of the text.
+  if (ext === 'pdf') {
+    if (st.size > PDF_VIEW_MAX_BYTES) {
+      return { kind: 'notice', reason: 'too-large', message: `File too large to open (over ${PDF_VIEW_MAX_BYTES / (1024 * 1024)} MB).` }
+    }
+    if (st.size > PDF_TEXT_MAX_BYTES) return { kind: 'pdf', text: '', textNote: 'The PDF is too large for the text view.' }
+    try {
+      const buf = await fs.readFile(abs)
+      const pdf = await parsePdf(buf, abs)
+      return pdf.text.trim()
+        ? { kind: 'pdf', text: pdf.text }
+        : { kind: 'pdf', text: '', textNote: 'No text could be extracted from this PDF.' }
+    } catch (e) {
+      return { kind: 'pdf', text: '', textNote: e instanceof Error ? e.message : 'The PDF text could not be read.' }
+    }
+  }
+  // row 77 part 3: DOCX/XLSX show their extracted text (the docs:parse
+  // parsers), with 'Open in the default app' in the tab
+  if (ext === 'docx' || ext === 'xlsx') {
+    if (st.size > PDF_TEXT_MAX_BYTES) {
+      return { kind: 'notice', reason: 'too-large', message: `File too large to open (over ${PDF_TEXT_MAX_BYTES / (1024 * 1024)} MB).` }
+    }
+    try {
+      const buf = await fs.readFile(abs)
+      const text = ext === 'docx' ? parseDocx(buf).text : parseXlsx(buf).text
+      return { kind: 'document', text, format: ext }
+    } catch (e) {
+      return { kind: 'error', message: e instanceof Error ? e.message : 'The document could not be read.' }
+    }
+  }
   if (st.size > EDITOR_MAX_BYTES) {
     return { kind: 'notice', reason: 'too-large', message: `File too large to open (over ${EDITOR_MAX_BYTES / (1024 * 1024)} MB).` }
   }
-  const name = basename(abs)
-  const ext = extLower(name)
   // review 1 F9: the other raster formats Chromium's <img> renders open in
   // the same read-only preview instead of the binary notice (the size is
   // already capped at 2 MB above)
@@ -221,15 +265,6 @@ export async function readExplorerFile(workFolder: string, rel: string): Promise
       return { kind: 'image', dataUrl: img.dataUrl }
     } catch (e) {
       return { kind: 'error', message: e instanceof Error ? e.message : 'The image could not be read.' }
-    }
-  }
-  if (ext === 'pdf') {
-    try {
-      const buf = await fs.readFile(abs)
-      const pdf = await parsePdf(buf, abs)
-      return { kind: 'pdf', text: pdf.text }
-    } catch (e) {
-      return { kind: 'error', message: e instanceof Error ? e.message : 'The PDF could not be read.' }
     }
   }
   if (isBinaryExt(name)) {
@@ -367,7 +402,9 @@ function mapPorcelainStatus(x: string, y: string): GitChangeStatus | null {
 /** One git command in the work folder, spawned WITHOUT a shell, with the
     3 s timeout; resolves its stdout, or null when git is missing, the
     command failed (not a repository) or timed out. */
-function runGit(workFolder: string, args: string[]): Promise<string | null> {
+async function runGit(workFolder: string, args: string[]): Promise<string | null> {
+  // row 79 (O7): git is asked for only once it is known to be there
+  if (!(await gitAvailable())) return null
   return new Promise((resolvePromise) => {
     let child: ReturnType<typeof spawn>
     try {
@@ -478,4 +515,46 @@ export async function agentChangedFiles(workFolder: string, runIds: unknown): Pr
     }
   }
   return [...seen.entries()].map(([path, status]) => ({ path, status }))
+}
+/** Row 77: the file the purr-pdf: protocol may serve for `rel` of a work
+    folder, or a thrown refusal. The Explorer's containment (inside the
+    folder, never .purr, never a protected folder, no symlink segment below
+    the folder) plus the real path still inside the folder's real path, a
+    regular .pdf file within PDF_VIEW_MAX_BYTES, starting with '%PDF-'.
+    Returns the bytes; nothing is ever written. */
+export async function readPdfForView(workFolder: string, rel: string): Promise<Buffer> {
+  if (typeof rel !== 'string' || rel.trim() === '') throw new Error('Path rejected: empty')
+  const abs = resolveExplorerPath(workFolder, rel)
+  if (extLower(basename(abs)) !== 'pdf') throw new Error('Path rejected: not a PDF')
+  if (!(await realPathWithin(resolve(workFolder), abs))) throw new Error('Path rejected: outside the work folder')
+  const st = await fs.lstat(abs)
+  if (!st.isFile()) throw new Error('Path rejected: not a regular file')
+  if (st.size > PDF_VIEW_MAX_BYTES) throw new Error('File too large')
+  const buf = await fs.readFile(abs)
+  if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('Not a PDF file')
+  return buf
+}
+
+/** Row 77 part 3: the only extensions 'Open in the default app' hands to
+    the system (shell.openPath runs whatever the OS associates with a file,
+    so an executable, a script or a .desktop file must never get there). */
+export const OPEN_DEFAULT_EXTENSIONS: ReadonlySet<string> = new Set(['docx', 'xlsx'])
+
+/** Row 77 part 3: the absolute path 'Open in the default app' may open for
+    an absolute `abs` the read gate already accepted (or one resolved inside
+    a work folder): a regular DOCX/XLSX file. Throws otherwise. */
+export async function checkOpenDefaultPath(abs: string): Promise<string> {
+  if (!OPEN_DEFAULT_EXTENSIONS.has(extLower(basename(abs)))) throw new Error('Only DOCX and XLSX files open in the default app.')
+  const st = await fs.lstat(abs)
+  if (!st.isFile()) throw new Error('Path rejected: not a regular file')
+  return abs
+}
+
+/** Row 77 part 3: `rel` of a work folder for 'Open in the default app'
+    (the Explorer containment, then checkOpenDefaultPath). */
+export async function resolveOpenDefault(workFolder: string, rel: string): Promise<string> {
+  if (typeof rel !== 'string' || rel.trim() === '') throw new Error('Path rejected: empty')
+  const abs = resolveExplorerPath(workFolder, rel)
+  if (!(await realPathWithin(resolve(workFolder), abs))) throw new Error('Path rejected: outside the work folder')
+  return checkOpenDefaultPath(abs)
 }

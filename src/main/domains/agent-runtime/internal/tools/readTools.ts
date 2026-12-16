@@ -110,7 +110,9 @@ export async function readFileTool(ctx: ContainmentContext, args: Record<string,
     if (e instanceof TypeError) throw new Error(`read_file only reads UTF-8 text; ${basename(p)} is not valid UTF-8`)
     throw e
   }
-  const lines = text.split('\n')
+  // row 78: CRLF files (Windows) show no stray \r at each line end; edit_file
+  // takes the LF text back (adaptLineEndings)
+  const lines = text.split(/\r?\n/)
   const startRaw = args['startLine']
   const endRaw = args['endLine']
   let start = 1

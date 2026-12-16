@@ -1,6 +1,7 @@
 /* Refactor C2: undo of a run and pruning of old checkpoints, moved verbatim from checkpoints.ts. */
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
+import { RM_RETRY } from '../../../lib/fsRetry'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import type { UndoResult } from '../../../../shared/contracts/agent'
 import { RUN_ID_PATTERN, UNDO_DIR, UNDO_KEEP_RUNS, type UndoEntry, type UndoManifest, ensurePurrGitignore, isInsideLike, isInternalPath, undoDir } from './undoPaths'
@@ -260,6 +261,6 @@ export async function pruneUndo(workFolder: string, keep: number = UNDO_KEEP_RUN
   }
   folders.sort((a, b) => b.createdAt - a.createdAt)
   for (const f of folders.slice(Math.max(0, keep))) {
-    await fs.rm(join(root, f.name), { recursive: true, force: true }).catch(() => undefined)
+    await fs.rm(join(root, f.name), { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)
   }
 }

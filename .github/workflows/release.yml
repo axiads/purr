@@ -79,6 +79,23 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           xvfb-run -a node scripts/run-unit-gates.mjs --skip-ui --retry-failed
 
+      # Row 78: until then the unit gates ran on Linux only. The
+      # cross-platform gate (simulated Windows/macOS rules plus real-OS
+      # checks: run_shell and start_process through npm's .cmd shim, process
+      # tree stop with taskkill /t, CRLF edits) blocks the release on every
+      # OS; the full --skip-ui list also runs on Windows and macOS but only
+      # reports for now (continue-on-error): several older gates assume a
+      # POSIX shell or paths and still need porting before they can block.
+      - name: Cross-platform gate (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: node scripts/test-cross-platform.mjs
+
+      - name: Unit gates (Windows, macOS; informational)
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: node scripts/run-unit-gates.mjs --skip-ui --retry-failed
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: npx electron-builder --linux --publish never

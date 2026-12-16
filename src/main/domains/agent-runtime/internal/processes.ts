@@ -20,6 +20,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { resolve, sep } from 'node:path'
 import type { ProcessInfoView } from '../../../../shared/contracts/agent'
+import { detachForTree, killTree, planOptions, planSpawn } from '../../../lib/osCommand'
 import { argvProtectedHit, assertShellArgv, isProtectedPath, noSymlinkBelow, protectedBelowRoot, tokenizeCommand, type ShellPurrException } from '../../safety/index'
 
 /** Hard cap of processes one session may hold (row 48 part 6). */
@@ -181,14 +182,20 @@ export class ProcessRegistry {
       lines: [],
       logChars: 0,
     }
-    const child = spawn(argv[0] as string, argv.slice(1), {
+    // row 78: Windows runs a .cmd shim (npm run dev) through cmd.exe with
+    // quoted, cmd-inert arguments only (lib/osCommand.ts)
+    const plan = planSpawn(argv, { cwd })
+    const child = spawn(plan.file, plan.args, planOptions(plan, {
       cwd,
-      // detached: the child leads its own process group, so stop kills
-      // the whole tree (the row's "no orphans"); unref keeps purr from
-      // waiting on it at quit (stopAll runs there anyway)
-      detached: true,
+      // detached (POSIX): the child leads its own process group, so stop
+      // kills the whole tree (the row's "no orphans"); unref keeps purr
+      // from waiting on it at quit (stopAll runs there anyway). Row 78:
+      // Windows does not detach (that opens a console window); stop ends
+      // the tree with taskkill /t instead
+      detached: detachForTree(),
       stdio: ['ignore', 'pipe', 'pipe'],
-    })
+      windowsHide: true,
+    }))
     entry.child = child
     entry.pid = child.pid ?? -1
     const absorb = (chunk: Buffer | string): void => {
@@ -276,10 +283,10 @@ export class ProcessRegistry {
 
   private killGroup(entry: ProcessEntry): void {
     if (entry.exited || entry.pid <= 0) return
-    try {
-      // the negative pid is the whole process group (detached spawn)
-      process.kill(-entry.pid, 'SIGTERM')
-    } catch {
+    // the negative pid is the whole process group (detached spawn); row 78:
+    // on Windows process.kill(-pid) throws, so the old code marked a running
+    // process as exited and left it running; killTree uses taskkill /t /f
+    if (!killTree(entry.pid, 'SIGTERM')) {
       // the group is already gone
       entry.exited = true
       return
@@ -287,11 +294,7 @@ export class ProcessRegistry {
     const child = entry.child
     const finish = (): void => {
       if (entry.exited) return
-      try {
-        process.kill(-entry.pid, 'SIGKILL')
-      } catch {
-        entry.exited = true
-      }
+      if (!killTree(entry.pid, 'SIGKILL')) entry.exited = true
     }
     const timer = setTimeout(finish, STOP_KILL_DELAY_MS)
     terminating.add(entry)
@@ -310,11 +313,8 @@ const terminating = new Set<ProcessEntry>()
 process.once('exit', () => {
   for (const entry of terminating) {
     if (entry.exited || entry.pid <= 0) continue
-    try {
-      process.kill(-entry.pid, 'SIGKILL')
-    } catch {
-      // already gone
-    }
+    // already gone: killTree returns false; Windows waits for taskkill here
+    killTree(entry.pid, 'SIGKILL', { sync: true })
   }
 })
 

@@ -10,6 +10,7 @@ import { updateSendState } from './composer'
 import { scheduleComposerMeter } from './meter'
 import { closeSlashMenu, runSlashCommand } from './slash'
 import { activeAgentRun, startAgentRun } from './agentRuns'
+import { markRunInactive } from './runActivity'
 import { takePendingImages } from './images'
 export const CONTEXT_EXTENSIONS = ['txt', 'md', 'csv', 'json', 'pdf', 'docx', 'xlsx']
 
@@ -27,20 +28,21 @@ export async function send(): Promise<void> {
     updateSendState()
     scheduleComposerMeter()
     const ok = await api.agent.note(steerTo.runId, text)
-    if (!ok) {
-      toast('The run is no longer active; the instruction was not sent.', '!')
+    if (ok) {
+      // row 80: the note shows in the run's activity ('You: <note>'), never
+      // as a chat bubble; it shows AT ONCE (the next event may be far)
+      steerTo.msg.notes.push(text)
+      renderMessages()
+      schedulePersist()
+      toast('Note delivered: the task reads it on its next step')
       return
     }
-    pushMessage({ role: 'user', kind: 'text', text: `steered: ${text}` })
-    // row 48 part 10: the steered line shows in the chat AT ONCE - the run
-    // streams without emitting events (tokens go out only at the answer), so
-    // waiting for the next renderMessages would leave the line invisible for
-    // the whole turn
-    renderMessages()
-    renderSessions()
-    schedulePersist()
-    toast('Instruction delivered to the run')
-    return
+    // row 80: main has no such run any more (it ended while the renderer
+    // still showed it running): the card ends as inactive and the text goes
+    // out as a NORMAL message that starts a new run - never a lost note,
+    // never a chat bubble prefixed as a steer
+    markRunInactive(steerTo.msg)
+    composerEl.value = text
   }
   if (!text || engine.running) return
   // row 45 part 9: a KNOWN slash command runs instead of sending; an

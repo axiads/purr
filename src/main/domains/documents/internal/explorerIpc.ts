@@ -15,6 +15,8 @@ import {
   gitStatus,
   listExplorerDir,
   readExplorerFile,
+  checkOpenDefaultPath,
+  resolveOpenDefault,
   saveExplorerFile,
   setExplorerProtectedProvider,
 } from './explorer'
@@ -23,6 +25,8 @@ import { requireApprovedFolder } from './approvalActions'
 import { parseProjectViewSessionId } from '../../../../shared/layoutUx'
 import { effectiveWorkFolder } from '../../../../shared/uxFixes'
 import { walkTree } from './codeTools'
+import { assertReadAllowed } from './readAccess'
+import { pdfViewUrl } from '../../../../shared/pdfView'
 import { ALLOWED_EXTENSIONS } from './files'
 
 /** The work folder of a persisted session, or null (unknown session,
@@ -102,7 +106,10 @@ export function regExplorer(): void {
       const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
       const workFolder = await workFolderForSession(r.sessionId)
       if (workFolder === null) return { kind: 'error', message: 'This session has no work folder.' }
-      return await readExplorerFile(workFolder, str(r.rel))
+      const res = await readExplorerFile(workFolder, str(r.rel))
+      // row 77: the viewer URL is main's (the protocol parses the same shape)
+      if (res.kind === 'pdf') return { ...res, viewUrl: pdfViewUrl(str(r.sessionId), str(r.rel).trim()) }
+      return res
     } catch (e) {
       return { kind: 'error', message: e instanceof Error ? e.message : 'The file could not be read.' }
     }
@@ -147,6 +154,37 @@ export function regExplorer(): void {
     }
   })
 
+  // row 77 part 3: 'Open in the default app' of a DOCX/XLSX editor tab.
+  // The file is `rel` of the persisted session's work folder under the
+  // Explorer containment, and only a DOCX/XLSX regular file reaches
+  // shell.openPath (resolveOpenDefault). Hidden test mode opens nothing:
+  // it answers the path it would open (the explorer:reveal pattern).
+  ipcMain.handle('explorer:open-default', async (_ev, req: unknown): Promise<{ ok: boolean; path: string | null; error: string | null }> => {
+    try {
+      const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
+      const workFolder = await workFolderForSession(r.sessionId)
+      if (workFolder === null) return { ok: false, path: null, error: 'This session has no work folder.' }
+      const abs = await resolveOpenDefault(workFolder, str(r.rel))
+      return await openDefaultChecked(abs)
+    } catch (e) {
+      return { ok: false, path: null, error: e instanceof Error ? e.message : 'The file could not be opened.' }
+    }
+  })
+
+  // row 77 part 3: the same action for an attached DOCX/XLSX (the chat's
+  // file preview): an absolute path, so the read gate decides first (a
+  // file the user picked, dropped or attached, or one inside an approved
+  // work folder), then the DOCX/XLSX regular-file check
+  ipcMain.handle('fs:open-default', async (_ev, path: unknown): Promise<{ ok: boolean; path: string | null; error: string | null }> => {
+    try {
+      if (typeof path !== 'string') return { ok: false, path: null, error: 'Invalid path.' }
+      await assertReadAllowed(path)
+      return await openDefaultChecked(await checkOpenDefaultPath(path))
+    } catch (e) {
+      return { ok: false, path: null, error: e instanceof Error ? e.message : 'The file could not be opened.' }
+    }
+  })
+
   // row 47 part 6: 'Reveal in file manager' on the Explorer root row. The
   // folder is the persisted session's (or the project view's) work folder,
   // never a path from the renderer. In hidden test mode nothing is opened:
@@ -164,4 +202,15 @@ export function regExplorer(): void {
       return { ok: false, path: null, error: e instanceof Error ? e.message : 'The folder could not be opened.' }
     }
   })
+}
+/** Row 77 part 3: the one place purr hands a document to the system's
+    default app (shell.openPath); the callers checked the path first
+    (resolveOpenDefault / checkOpenDefaultPath). Hidden test mode records
+    instead of opening. */
+export async function openDefaultChecked(abs: string): Promise<{ ok: boolean; path: string | null; error: string | null }> {
+  if (process.env['PURR_TEST_HIDDEN'] === '1') {
+    return { ok: true, path: abs, error: null }
+  }
+  const err = await shell.openPath(abs)
+  return err ? { ok: false, path: abs, error: err } : { ok: true, path: abs, error: null }
 }

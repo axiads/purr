@@ -11,16 +11,18 @@
 <p>
   <a href="#features">Features</a> &middot;
   <a href="#install">Install</a> &middot;
+  <a href="docs/guide/index.md">Documentation</a> &middot;
   <a href="#build-from-source">Build from source</a> &middot;
   <a href="#privacy">Privacy</a> &middot;
   <a href="https://purr.axiads.com/">Website</a>
 </p>
 
 <p>
-  <a href="https://github.com/axiads/purr/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/axiads/purr?label=release&color=2dd4bf"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2dd4bf"></a>
-  <a href="#install"><img alt="Platforms: Linux, Windows, macOS" src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2dd4bf"></a>
-  <a href="#zero-runtime-dependencies"><img alt="Zero runtime dependencies" src="https://img.shields.io/badge/runtime%20dependencies-0-2dd4bf"></a>
+  <a href="https://github.com/axiads/purr/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/axiads/purr?label=release&style=flat-square&labelColor=1f2328&color=0d9488"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-0d9488?style=flat-square&labelColor=1f2328&color=0d9488"></a>
+  <a href="#install"><img alt="Platforms: Linux, Windows, macOS" src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-0d9488?style=flat-square&labelColor=1f2328&color=0d9488"></a>
+  <a href="https://github.com/axiads/purr/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/axiads/purr?style=flat-square&labelColor=1f2328&color=0d9488"></a>
+  <a href="#zero-runtime-dependencies"><img alt="Zero runtime dependencies" src="https://img.shields.io/badge/runtime%20dependencies-0-0d9488?style=flat-square&labelColor=1f2328&color=0d9488"></a>
 </p>
 
 <br>
@@ -28,6 +30,14 @@
 <img src="docs/assets/screenshots/coding-agent.png" alt="The coding agent in a project: the run with its steps and the Files changed block, the new component open in the editor, the Explorer on the right" width="100%">
 
 <sub>The coding agent adds a component to a small website project: the run, the files it changed, the editor and the Explorer.</sub>
+
+<br><br>
+
+<img src="docs/assets/demo.gif" alt="An animated demo: a prompt is typed in a project, the run card reads the request, writes at a live tokens per second count and steps through its plan, the new page appears under Files changed and opens in the canvas with a live preview" width="960">
+
+<sub>From prompt to a new file in the project and its live preview in the canvas (idle waits sped up).</sub>
+
+<p><b>If purr helps you, a &#11088; on GitHub helps others find it.</b></p>
 
 </div>
 
@@ -46,11 +56,25 @@ machine or with a cloud API you connect yourself. It runs on Linux, Windows and 
   built-in explorer, editor and source control panel show what changed.
 - **Canvas**: pages, documents, SVG and code the model produces open in a side canvas with a live,
   sandboxed preview and version history.
-- **Local engines**: purr detects Ollama, llama.cpp, LM Studio and other OpenAI-compatible
-  servers, and a setup wizard can install an engine and a model that fit your hardware.
+- **Local engines**: purr works with Ollama, llama.cpp, LM Studio, vLLM, Strata and Basalt, plus
+  any OpenAI-compatible server. The setup wizard reads your GPU and memory, recommends the engine
+  and model that fit (Strata on RTX 30 cards, Basalt on RTX 50 cards, Ollama or llama.cpp
+  elsewhere) with a sourced speed estimate, then downloads, starts and connects it with live
+  progress. Launch settings are tuned to your hardware (GPU layers, context, flash attention,
+  multi-token prediction where the engine supports it), with an Advanced panel to change them.
+- **Optimize**: for engines you already run, purr reads their current settings and tells you what
+  to change (a model split between GPU and RAM, a context too small for the agent) and why.
+- **Made for small local models**: one small JSON action per turn, local JSON repair, native tool
+  calls and the XML/DSML call formats some models fall back to, compact prompts and automatic
+  context management, so 7B to 35B models stay useful. The run always shows what it is waiting
+  for and never cuts off a slow model that is still writing.
 - **Cloud APIs**: connect OpenAI, Anthropic (Claude), DeepSeek or OpenRouter with your own key.
-- **Projects, memory, skills and MCP**: group sessions by project, let the agent remember facts,
-  add Agent Skills, and connect Model Context Protocol servers.
+- **Memory**: purr remembers short facts about you and your work across sessions: when you say
+  "remember" or "from now on", when the agent decides to save one, and automatically from longer
+  conversations. Facts are global or per project, listed and deletable in Settings, and stored
+  only on your computer.
+- **Projects, skills and MCP**: group sessions by project, add Agent Skills, and connect Model
+  Context Protocol servers.
 
 ## Screenshots
 
@@ -82,6 +106,25 @@ machine or with a cloud API you connect yourself. It runs on Linux, Windows and 
 </table>
 
 <sub>Real screenshots of the app, made by <code>scripts/readme-screenshots.mjs</code> with a scripted local demo model and a made-up demo project.</sub>
+
+## Documentation
+
+New to local AI? The [user guide](docs/guide/index.md) explains everything step by step, in
+plain words:
+
+- [Getting started](docs/guide/getting-started.md): install purr, run the setup wizard (engine,
+  model, server, connection) and send your first message.
+- [Engines](docs/guide/engines.md) and [Models](docs/guide/models.md): what runs your model, and
+  which model fits your graphics card or memory.
+- [Troubleshooting](docs/guide/troubleshooting.md): engine not starting, out of memory, slow
+  answers, ports, install warnings and where the logs are.
+
+The guide also covers [connections and API keys](docs/guide/connections.md),
+[chat and documents](docs/guide/chat-and-documents.md), the
+[coding agent](docs/guide/coding-agent.md), [canvas and files](docs/guide/canvas-and-files.md),
+[web research](docs/guide/web-research.md), [memory, skills and MCP](docs/guide/memory-skills-mcp.md),
+[settings](docs/guide/settings.md), [updates](docs/guide/updates.md),
+[privacy and security](docs/guide/privacy-and-security.md) and a [FAQ](docs/guide/faq.md).
 
 ## Download
 
@@ -162,10 +205,15 @@ toggle. Click it to see the version, the date and the release notes.
 - **Skip this version** hides the pill until a newer version comes out.
 
 Turn the check off in Settings > About (**Check for updates**); off, purr sends no request at
-all. **Check now** in the same place asks right away. The check asks only
-`api.github.com` for the latest release, with a plain User-Agent and nothing about you;
-downloads come only from `github.com`, `objects.githubusercontent.com` and
-`release-assets.githubusercontent.com` over https.
+all. **Check now** in the same place asks right away. The check asks
+`api.github.com` for the latest release, with a plain User-Agent and nothing about you.
+GitHub allows 60 such requests per hour for everyone behind the same internet address; when
+it refuses (or fails), purr reads the latest version from the `github.com/axiads/purr/releases/latest`
+page instead and waits for GitHub's reset time before asking the API again. If both fail,
+Settings > About says why in plain words (for example "GitHub is busy, will try again in 12 min"
+or "No internet connection"). Downloads come only from `github.com`,
+`objects.githubusercontent.com` and `release-assets.githubusercontent.com` over https, and
+are checked against `SHA256SUMS.txt` on either route.
 
 ## Build from source
 

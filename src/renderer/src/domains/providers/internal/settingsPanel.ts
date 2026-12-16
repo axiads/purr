@@ -6,6 +6,7 @@ import type { Settings } from '../../../../../shared/settings'
 import { initSettingsView } from '../../../settingsView'
 import { toast } from '../../../shell'
 import { engine, setSettingsViewHandle } from './state'
+import { selectConnectionModel } from './engine'
 
 export function initSettingsPanel(hooks: {
   onChange: (s: Settings) => void
@@ -25,5 +26,8 @@ export function initSettingsPanel(hooks: {
     // row 25: the skills block discovers the session's project skills from
     // the project's rootFolder (addendum 2); null without a project
     getProjectRoot: hooks.getProjectRoot,
+    // row 75: the wizard's model choice (and the Recommended auto-select of
+    // a new cloud connection) lands on the engine selection
+    selectConnectionModel,
   }))
 }

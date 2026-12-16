@@ -13,12 +13,15 @@
    setup:progress push, and persists through settings:set.
    ============================================================ */
 import type {
-  EngineId, EngineStatus, LocalModelInfo, Recommendation, SetupProbeResult, SetupProgress,
+  EngineId, EngineStatus, LocalModelInfo, OptimizeEngineEntry, OptimizeFinding, OptimizeReport, Recommendation, SetupProbeResult, SetupProgress, TooLargeOption, EngineTuningPreview, SpeedEstimate,
 } from '../../shared/contracts/types'
 import type { Settings } from '../../shared/settings'
-import { engineRowButtons, isExternalEngine, EXTERNAL_TITLE } from '../../shared/engineRow'
+import { formatSpeedLine, measuredSpeedLine, speedSourceTip } from '../../shared/speedText'
+import { engineRowButtons, isExternalEngine, isHfRepoId, EXTERNAL_TITLE } from '../../shared/engineRow'
 import { createDropdown, type DropdownRoot } from './dropdown'
+import { providerLogo } from './providerLogos'
 import { ENGINE_LABELS, buildWizardPlan, modelActions, type PlanStep } from './setupPlan'
+import { applyProgress, newStepState, readyModelName, stepDisplay, type StepState } from './setupProgress'
 
 const api = window.purr
 
@@ -36,14 +39,6 @@ function fmtBytes(n: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
 }
 
-function fmtEta(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '--:--'
-  const s = Math.round(seconds)
-  const mm = Math.floor(s / 60)
-  const ss = String(s % 60).padStart(2, '0')
-  return `${String(mm).padStart(2, '0')}:${ss}`
-}
-
 export interface SetupViewDeps {
   toast(msg: string, icon?: string): void
   getSettings(): Settings
@@ -53,9 +48,11 @@ export interface SetupViewDeps {
    * provider probe and selects the new endpoint + model; resolves with what
    * was selected (for the wizard's Ready step) or null on failure.
    */
-  onEngineStarted(engine: EngineId): Promise<{ label: string; model: string | null } | null>
+  onEngineStarted(engine: EngineId): Promise<{ label: string; model: string | null; online?: boolean } | null>
   /** "I already have a server" opens the endpoints settings popover */
   openEndpointSettings(): void
+  /** row 71 part 2: 'Use a cloud API' opens the Connections add wizard */
+  openCloudApi(): void
 }
 
 export interface SetupView {
@@ -81,11 +78,8 @@ interface TaskView {
   label: string
   phase: SetupProgress['phase']
   message: string
-  bytesDone?: number
-  bytesTotal?: number
-  speedBps?: number
-  lastBytes?: number
-  lastAt?: number
+  /** row 69: the step's progress state (setupProgress.ts, pure) */
+  st: StepState
   logs: string[]
   el: HTMLElement
   dotEl: HTMLElement
@@ -93,6 +87,11 @@ interface TaskView {
   statsEl: HTMLElement
   barEl: HTMLElement
   codeEl: HTMLElement
+  /** row 69 (part 5): the stall notice and its Retry / Cancel / Show log */
+  noticeEl: HTMLElement
+  detailsEl: HTMLDetailsElement
+  /** re-runs the step (the wizard's plan step or the manager action) */
+  rerun: (() => void) | null
   cancelBtn: HTMLButtonElement | null
 }
 
@@ -103,6 +102,7 @@ interface Claim {
   engine: EngineId | null
   label: string
   claimed: boolean
+  rerun: (() => void) | null
 }
 
 export function initSetupView(deps: SetupViewDeps): SetupView {
@@ -115,6 +115,8 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   let step = 1
   let probe: SetupProbeResult | null = null
   let recs: Recommendation[] = []
+  /** row 71 part 2: the 'Too large' entries of the Other options list */
+  let tooLarge: TooLargeOption[] = []
   let selectedRec: Recommendation | null = null
   let models: LocalModelInfo[] = []
   let plan: PlanStep[] = []
@@ -127,10 +129,23 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   let customTag = ''
   let customRepo = ''
   let customFile = ''
+  /** row 69: the vLLM model field (kept across re-renders) */
+  let vllmModel = ''
+  /* row 76: the optimize report behind the 'Optimize' panels; the open panel
+     is the engine (or external server) id whose panel is expanded */
+  let optimize: OptimizeReport | null = null
+  let optimizeOpen: string | null = null
   /** row 59 part 1: the stored Hugging Face token is being replaced (the
       input shows instead of 'Token set'); the token itself never reaches
       the renderer, only hasHfToken */
   let hfReplacing = false
+  /** row 70 (partea 2): tuning-ul de lansare - preview-ul (linia simpla +
+      panoul Advanced) pentru recomandarea selectionata (wizard) si pentru
+      randul de model extins (manager); overrides-urile sunt tinute de main
+      per engine + model (<enginesDir>/tuning.json) */
+  let tuningPreview: EngineTuningPreview | null = null
+  let tuningAdvancedOpen = false
+  let tuningExpanded: { engine: EngineId; modelId: string } | null = null
 
   /* ---------- settings persistence (existing settings:set channel) ---------- */
 
@@ -169,44 +184,117 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     return mode !== null
   }
 
-  /* ---------- step 1: Your machine ---------- */
+  /* ---------- step 1: Your machine (row 71 part 2 redesign) ---------- */
 
-  /** §7.1: hardware as .ep-row lines, the numbers in .mono. */
-  function hardwareRows(hw: SetupProbeResult['hardware']): string {
-    const val = (s: string): string =>
-      `<span class="mono" style="font-size:10.5px;color:var(--text-2);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px;" title="${esc(s)}">${s}</span>`
-    const gpus = hw.gpus.length
-      ? hw.gpus
-          .map((g) => `${g.name} (${g.vramMiB > 0 ? fmtBytes(g.vramMiB * 1024 * 1024) : 'VRAM unknown'}${g.driver ? `, driver ${g.driver}` : ''})`)
-          .join(', ')
-      : 'No GPU detected'
-    const ram = hw.unifiedMiB ? `${fmtBytes(hw.unifiedMiB * 1024 * 1024)} unified` : fmtBytes(hw.totalRamMiB * 1024 * 1024)
-    const rows: Array<[string, string]> = [
-      ['Platform', `${hw.platform} · ${hw.arch}${hw.glibc ? ` · glibc ${hw.glibc}` : ''}`],
-      ['CPU', `${hw.cpuModel} · ${hw.cpuCores} cores`],
-      ['RAM', ram],
-      ['GPU', gpus],
-      ['Disk', `${fmtBytes(hw.freeDiskMiB * 1024 * 1024)} free`],
-      ['Models folder', hw.modelsDir],
-    ]
-    return rows.map(([lab, v]) => `<div class="ep-row"><span class="ep-name">${esc(lab)}</span>${val(esc(v))}</div>`).join('')
+  /** The engine logo of row 56 part 9 at a fixed pixel size; Strata picks its
+      dark/light variant from the theme inside providerLogo. */
+  function logoSvg(engine: EngineId, px: number): string {
+    const logo = providerLogo(engine)
+    if (!logo) return ''
+    return logo.replace(/^<svg /, `<svg width="${px}" height="${px}" `)
   }
 
-  function engineStatusRows(engines: EngineStatus[]): string {
-    return engines
-      .map((e) => {
-        const badge = !e.supported
-          ? `<span class="m-badge" title="${esc(e.unsupportedReason ?? 'not supported')}">unsupported</span>`
-          : e.running
-            ? '<span class="m-badge">running</span>'
-            : e.installed === 'purr'
-              ? `<span class="m-badge">installed${e.version ? ` · ${esc(e.version)}` : ''}</span>`
-              : e.installed === 'system'
-                ? '<span class="m-badge">system</span>'
-                : '<span class="m-badge">not installed</span>'
-        return `<div class="ep-row"><span class="ep-dot${e.running ? ' on' : ''}"></span><span class="ep-name">${esc(ENGINE_LABELS[e.id])}</span>${badge}</div>`
-      })
-      .join('')
+  /** Card VRAM / RAM in the owner's wording ('24 GB', '64 GB'): the nominal
+      size of the card, rounded to the whole GB. */
+  function cardGb(mib: number): string {
+    return `${Math.max(1, Math.round(mib / 1024))} GB`
+  }
+
+  /**
+   * Row 71 part 2: the hardware summary card, the owner's one-liner
+   * ('NVIDIA RTX 3090 - 24 GB VRAM - 64 GB RAM') plus a small detail line.
+   */
+  function hardwareSummaryHtml(hw: SetupProbeResult['hardware']): string {
+    const vramGpus = hw.gpus.filter((g) => g.vramMiB > 0)
+    const gpuPart = vramGpus.length
+      ? vramGpus.map((g) => `${g.name} - ${cardGb(g.vramMiB)} VRAM`).join(', ')
+      : hw.unifiedMiB
+        ? 'Apple Silicon'
+        : 'No GPU detected'
+    const ramPart = hw.unifiedMiB ? `${cardGb(hw.unifiedMiB)} unified` : `${cardGb(hw.totalRamMiB)} RAM`
+    const headline = vramGpus.length || hw.unifiedMiB ? `${gpuPart} - ${ramPart}` : `${ramPart} - no GPU`
+    const details = `${hw.platform} · ${hw.arch}${hw.glibc ? ` · glibc ${hw.glibc}` : ''} · ${hw.cpuModel} · ${hw.cpuCores} cores · ${fmtBytes(hw.freeDiskMiB * 1024 * 1024)} free`
+    return `<div class="summary-box" id="setupHwSummary">
+      <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(headline)}">${esc(headline)}</div>
+      <div class="mono" style="font-size:10.5px;color:var(--text-3);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(details)}">${esc(details)}</div>
+    </div>`
+  }
+
+  /**
+   * Row 71 part 2: the memory a model needs, in the budget's own wording.
+   * No speed class is shown: neither the Strata nor the Basalt documentation
+   * carries a documented tok/s figure for a local install (the Strata README
+   * figures are the owner's AI server, not consumer cards), and the row asks
+   * for a class 'only when backed by a documented figure'.
+   */
+  function needsText(r: Recommendation): string {
+    const mib = r.fit === 'gpu' ? r.model.minVramMiB : r.model.minRamMiB
+    const what = r.fit === 'gpu' ? 'VRAM' : r.fit === 'unified' ? 'unified memory' : 'RAM'
+    // a Strata pack on a card also needs its documented system RAM (the
+    // experts the card does not hold; recommend.ts fits() checks it too)
+    const ram = r.fit === 'gpu' && r.engine === 'strata' && r.model.minRamMiB > 0 ? ` and ${cardGb(r.model.minRamMiB)} RAM` : ''
+    return `needs ${cardGb(mib)} ${what}${ram}`
+  }
+
+  /**
+   * Row 73 item 3: the 'about X-Y tok/s on your GPU' line, shown only when
+   * the sourced table (src/shared/benchmarks.json) has a basis for this
+   * machine, engine and model; nothing is rendered when there is none. The
+   * info tip (title) names the source, says measured or estimate, and
+   * explains tok/s in one plain line for beginners ('about N words per
+   * second').
+   *
+   * After the start, the Ready view puts the speed row 70's warm-up measured
+   * next to this estimate (measuredSpeedLine, 'Measured on your PC: N
+   * tok/s').
+   */
+  function speedLineHtml(speed: SpeedEstimate | undefined, fit: Recommendation['fit'], role: string): string {
+    if (!speed) return ''
+    const where = fit === 'gpu' ? 'on your GPU' : 'on this machine'
+    const tip = esc(`${speedSourceTip(speed)} tok/s means tokens per second; a token is about three quarters of a word. Your speed can differ with the context length and the rest of the machine.`)
+    return `<div data-role="${role}" style="font-size:11px;color:var(--text-2);margin-top:4px;" title="${tip}">${esc(formatSpeedLine(speed, where))} <span style="cursor:help;">&#9432;</span></div>`
+  }
+
+  function recommendedCardHtml(r: Recommendation, active: boolean): string {
+    return `<div class="summary-box" data-rec="0" role="button" tabindex="0" aria-pressed="${active}" style="cursor:pointer;${active ? 'border-color:var(--accent);' : ''}">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="width:32px;height:32px;flex:none;display:inline-flex;align-items:center;justify-content:center;" data-role="rec-logo">${logoSvg(r.engine, 30)}</span>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <b style="font-size:13px;" data-role="rec-engine">${esc(ENGINE_LABELS[r.engine])}</b>
+            <span class="m-badge">Recommended</span>
+          </div>
+          <div style="font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" data-role="rec-model" title="${esc(r.model.label)}">${esc(r.model.label)}</div>
+        </div>
+      </div>
+      <div class="mono" style="font-size:10.5px;color:var(--text-3);margin-top:6px;" data-role="rec-meta">download ${fmtBytes(r.model.sizeBytes)} · ${needsText(r)}</div>
+      <div style="font-size:11px;color:var(--text-2);margin-top:4px;" data-role="rec-why">${esc(r.why ?? r.reason)}</div>
+      ${speedLineHtml(r.speed, r.fit, 'rec-speed')}
+    </div>`
+  }
+
+  function otherOptionRowHtml(r: Recommendation, i: number, active: boolean): string {
+    const fitBadge = r.fit === 'gpu' ? 'Fits your GPU' : r.fit === 'unified' ? 'Fits your memory' : 'Fits'
+    return `<div class="ep-row" data-rec="${i}" role="button" tabindex="0" aria-pressed="${active}" style="cursor:pointer;${active ? 'background:var(--surface-2);' : ''}" title="${esc(r.reason)}">
+      <span class="ep-dot${active ? ' on' : ''}"></span>
+      <span class="ep-name"><b>${esc(ENGINE_LABELS[r.engine])}</b> · ${esc(r.model.label)}</span>
+      <span class="m-badge">${fitBadge}</span>
+      <span class="mono" style="font-size:10.5px;color:var(--text-3);">${fmtBytes(r.model.sizeBytes)}</span>
+    </div>
+    <div style="font-size:10.5px;color:var(--text-3);margin:0 0 4px 14px;">${esc(r.why ?? r.reason)}</div>
+    ${speedLineHtml(r.speed, r.fit, 'opt-speed')}`
+  }
+
+  /** Row 71 part 2: a 'Too large' entry: disabled (no role, no click) with
+      the reason next to the badge and under the row. */
+  function tooLargeRowHtml(t: TooLargeOption): string {
+    return `<div class="ep-row" data-toolarge="${esc(t.engine)}" aria-disabled="true" style="opacity:.55;" title="${esc(t.reason)}">
+      <span class="ep-dot"></span>
+      <span class="ep-name"><b>${esc(ENGINE_LABELS[t.engine])}</b> · ${esc(t.model.label)}</span>
+      <span class="m-badge">Too large</span>
+      <span class="mono" style="font-size:10.5px;color:var(--text-3);">${fmtBytes(t.model.sizeBytes)}</span>
+    </div>
+    <div style="font-size:10.5px;color:var(--text-3);margin:0 0 4px 14px;">${esc(t.reason)}</div>`
   }
 
   function renderStep1(): void {
@@ -217,12 +305,13 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     footEl.innerHTML = ''
     void (async () => {
       try {
-        const [probeResult, recResult, modelList] = await Promise.all([
-          api.setup.probe(), api.setup.recommend(), api.setup.models(),
+        const [probeResult, recResult, modelList, tooLargeList] = await Promise.all([
+          api.setup.probe(), api.setup.recommend(), api.setup.models(), api.setup.tooLarge(),
         ])
         if (mode !== 'wizard' || step !== 1) return
         probe = probeResult
         recs = recResult
+        tooLarge = tooLargeList
         models = modelList
         selectedRec = recResult[0] ?? null
         renderStep1Body()
@@ -236,26 +325,32 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
 
   function renderStep1Body(): void {
     if (!probe) return
-    const recCards = recs
-      .map((r, i) => {
-        const active = selectedRec === r
-        return `<div class="summary-box" data-rec="${i}" role="button" tabindex="0" aria-pressed="${active}" style="cursor:pointer;${active ? 'border-color:var(--accent);' : ''}">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <b style="font-size:12.5px;">${esc(ENGINE_LABELS[r.engine])}</b>
-            <span class="m-badge">${esc(r.fit)}</span>
-            <span class="mono" style="font-size:10.5px;color:var(--text-3);">${fmtBytes(r.model.sizeBytes)}</span>
-          </div>
-          <div style="font-size:12px;color:var(--text);margin-top:4px;">${esc(r.model.label)}</div>
-          <div style="font-size:11px;color:var(--text-3);margin-top:3px;">${esc(r.reason)}</div>
-        </div>`
-      })
-      .join('')
+    // row 71 part 2: the big 'Recommended for your PC' card is recs[0]; the
+    // other fitting recommendations, the 'Too large' entries and the two
+    // escapes (an existing server, a cloud API) form the compact list below.
+    const top = recs[0] ?? null
+    const otherRows = recs.slice(1).map((r, i) => otherOptionRowHtml(r, i + 1, selectedRec === r)).join('')
+    const tooLargeRows = tooLarge.map((t) => tooLargeRowHtml(t)).join('')
+    const escapes = `
+      <div class="ep-row" id="setupHaveServer" role="button" tabindex="0" style="cursor:pointer;">
+        <span class="ep-dot"></span>
+        <span class="ep-name">I already have a server</span>
+        <span class="m-badge">connect</span>
+      </div>
+      <div class="ep-row" id="setupUseCloudApi" role="button" tabindex="0" style="cursor:pointer;">
+        <span class="ep-dot"></span>
+        <span class="ep-name">Use a cloud API</span>
+        <span class="m-badge">add connection</span>
+      </div>`
     bodyEl.innerHTML = `
-      ${hardwareRows(probe.hardware)}
-      <div class="pop-lab"><span>engines</span></div>
-      ${engineStatusRows(probe.engines)}
-      <div class="pop-lab" style="margin-top:10px;"><span>recommended for this machine</span></div>
-      ${recCards || '<div class="summary-box"><span style="font-size:12px;color:var(--text-2);">No recommendation fits this machine; use the manager to install an engine yourself.</span></div>'}`
+      ${hardwareSummaryHtml(probe.hardware)}
+      <div class="pop-lab" style="margin-top:10px;"><span>recommended for your PC</span></div>
+      ${top
+        ? recommendedCardHtml(top, selectedRec === top)
+        : '<div class="summary-box"><span style="font-size:12px;color:var(--text-2);">No recommendation fits this machine; use the manager to install an engine yourself.</span></div>'}
+      <div class="pop-lab" style="margin-top:10px;"><span>other options</span></div>
+      <div id="setupOtherOptions">${otherRows}${tooLargeRows}${escapes}</div>
+      <div id="setupTuningBlock"></div>`
     for (const card of $$('[data-rec]', bodyEl)) {
       const pick = (): void => {
         selectedRec = recs[Number(card.getAttribute('data-rec'))] ?? null
@@ -268,15 +363,8 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
         if (key === 'Enter' || key === ' ') { ev.preventDefault(); pick() }
       })
     }
-  }
-
-  function renderStep1Foot(): void {
-    footEl.innerHTML = ''
-    const have = document.createElement('button')
-    have.className = 'act'
-    have.id = 'setupHaveServer'
-    have.textContent = 'I already have a server'
-    have.addEventListener('click', (ev: Event) => {
+    const have = $('#setupHaveServer', bodyEl)
+    const openHaveServer = (ev: Event): void => {
       // §7: opens the endpoints settings; the wizard closes without marking
       // setupDismissed (only Skip does that). stopPropagation: the click would
       // otherwise reach settingsView's outside-click listener and close the
@@ -284,7 +372,134 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       ev.stopPropagation()
       deps.openEndpointSettings()
       setOpen(null)
+    }
+    have.addEventListener('click', openHaveServer)
+    have.addEventListener('keydown', (ev: Event) => {
+      const key = (ev as KeyboardEvent).key
+      if (key === 'Enter' || key === ' ') { ev.preventDefault(); openHaveServer(ev) }
     })
+    const cloud = $('#setupUseCloudApi', bodyEl)
+    const openCloud = (ev: Event): void => {
+      ev.stopPropagation()
+      deps.openCloudApi()
+      setOpen(null)
+    }
+    cloud.addEventListener('click', openCloud)
+    cloud.addEventListener('keydown', (ev: Event) => {
+      const key = (ev as KeyboardEvent).key
+      if (key === 'Enter' || key === ' ') { ev.preventDefault(); openCloud(ev) }
+    })
+    // row 70: linia cu setarile alese pentru recomandarea selectionata
+    void loadWizardTuning()
+  }
+
+  /* ---------- row 70 (partea 2): tuning preview + Advanced panel ---------- */
+
+  /** Preview-ul pentru recomandarea selectionata; se re-incarca la selectionare. */
+  async function loadWizardTuning(): Promise<void> {
+    const rec = selectedRec
+    if (!rec) {
+      tuningPreview = null
+      renderWizardTuningBlock()
+      return
+    }
+    try {
+      const p = await api.setup.tuning({ engine: rec.engine, modelId: rec.model.id })
+      if (mode !== 'wizard' || step !== 1 || selectedRec !== rec) return
+      tuningPreview = p
+    } catch {
+      if (mode !== 'wizard' || step !== 1 || selectedRec !== rec) return
+      tuningPreview = null
+    }
+    renderWizardTuningBlock()
+  }
+
+  function renderWizardTuningBlock(): void {
+    const block = $('#setupTuningBlock', bodyEl)
+    if (!block) return
+    const rec = selectedRec
+    if (!rec) {
+      block.innerHTML = ''
+      return
+    }
+    block.innerHTML = tuningBlockHtml(tuningPreview)
+    wireTuningBlock(block, rec.engine, rec.model.id, () => { void loadWizardTuning() })
+  }
+
+  /**
+   * Row 70: blocul de tuning (o linie simpla + panoul 'Advanced'), doar cu
+   * clase existente (.summary-box/.act/.set-row/.set-input/.set-select/
+   * .m-badge). Campurile vin de la main (tuningPreviewFor); valorile se
+   * trimit ca string, mainul le normalizeaza (normalizeTuningOverrides).
+   */
+  function tuningBlockHtml(preview: EngineTuningPreview | null): string {
+    if (!preview) {
+      return '<div class="summary-box" style="margin-top:8px;"><span style="font-size:11.5px;color:var(--text-2);">Tuning…</span></div>'
+    }
+    const fields = preview.fields
+      .map((f) => {
+        const control = f.options
+          ? `<select class="set-select" data-tuning-key="${esc(f.key)}" aria-label="${esc(f.label)}">${f.options
+            .map((o) => `<option value="${esc(o)}"${o === f.value ? ' selected' : ''}>${esc(o)}</option>`)
+            .join('')}</select>`
+          : `<input class="set-input" type="text" data-tuning-key="${esc(f.key)}" value="${esc(f.value)}" aria-label="${esc(f.label)}" autocomplete="off">`
+        return `<div class="set-row"><span style="font-size:11px;color:var(--text-2);">${esc(f.label)}</span>${control}</div>`
+      })
+      .join('')
+    return `<div class="summary-box" style="margin-top:8px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="font-size:12px;color:var(--text);flex:1;">${esc(preview.line)}</span>
+        <button class="act" data-tuning-toggle style="padding:2px 8px;font-size:10.5px;" aria-expanded="${tuningAdvancedOpen}">Advanced</button>
+      </div>
+      ${tuningAdvancedOpen ? `<div style="margin-top:8px;">${fields}
+        <div class="set-row" style="margin-top:6px;">
+          <button class="act primary" data-tuning-save style="padding:2px 8px;font-size:10.5px;">Save</button>
+          <button class="act" data-tuning-reset style="padding:2px 8px;font-size:10.5px;">Reset to auto</button>
+          ${preview.overridden ? '<span class="m-badge">custom</span>' : ''}
+        </div></div>` : ''}
+    </div>`
+  }
+
+  function wireTuningBlock(container: HTMLElement, engine: EngineId, modelId: string, refresh: () => void): void {
+    container.querySelector('[data-tuning-toggle]')?.addEventListener('click', () => {
+      tuningAdvancedOpen = !tuningAdvancedOpen
+      refresh()
+    })
+    container.querySelector('[data-tuning-save]')?.addEventListener('click', () => {
+      void (async () => {
+        const overrides: Record<string, string> = {}
+        for (const input of $$('[data-tuning-key]', container)) {
+          const key = input.getAttribute('data-tuning-key')
+          const value = (input as HTMLInputElement).value.trim()
+          if (key && value) overrides[key] = value
+        }
+        try {
+          await api.setup.tuningSet({ engine, modelId, overrides })
+          deps.toast('Tuning saved')
+          refresh()
+        } catch (e) {
+          deps.toast(e instanceof Error ? e.message : 'Could not save the tuning', '!')
+        }
+      })()
+    })
+    container.querySelector('[data-tuning-reset]')?.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await api.setup.tuningSet({ engine, modelId, overrides: null })
+          deps.toast('Tuning reset to auto')
+          refresh()
+        } catch (e) {
+          deps.toast(e instanceof Error ? e.message : 'Could not reset the tuning', '!')
+        }
+      })()
+    })
+  }
+
+
+  function renderStep1Foot(): void {
+    footEl.innerHTML = ''
+    // row 71 part 2: 'I already have a server' moved into the Other options
+    // list; the foot keeps the primary Install and the Skip
     const skip = document.createElement('button')
     skip.className = 'act'
     skip.id = 'setupSkip'
@@ -303,7 +518,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     install.addEventListener('click', () => {
       if (selectedRec) startPlan(selectedRec)
     })
-    footEl.append(have, skip, install)
+    footEl.append(skip, install)
   }
 
   /* ---------- step 2: Installing ---------- */
@@ -355,7 +570,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   }
 
   async function runStep(s: PlanStep): Promise<void> {
-    const tv = addTaskRow(s.kind, s.engine, s.label)
+    const tv = addTaskRow(s.kind, s.engine, s.label, () => { void runStep(s) })
     try {
       if (s.kind === 'install-engine') {
         const r = await api.setup.install({ engine: s.engine })
@@ -403,22 +618,49 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   }
 
   async function showReady(): Promise<void> {
-    step = 3
-    titleEl.textContent = 'Ready'
     const s = plan[plan.length - 1]
     // re-probe at the end of the plan: an Ollama plan pulls its model after
     // the start step, so the model list is only complete now
     const engineId = plan.find((p) => p.kind === 'start-engine')?.engine ?? s?.engine
-    const info = (engineId ? await deps.onEngineStarted(engineId) : null) ?? selectedInfo
+    const info = (engineId ? await deps.onEngineStarted(engineId) : null) ?? null
+    const engineName = engineId ? ENGINE_LABELS[engineId] : 'the local engine'
+    // row 69 (part 6): Ready only when the probe saw the started server and a
+    // model is selected; otherwise a plain reason and the next actions
+    if (!info || info.online === false || !info.model) {
+      showNotReady(engineName, info)
+      return
+    }
     selectedInfo = info
+    // row 69 (relaunch): a finished setup is remembered (main already saved
+    // the connection, the model and the managed engine); the wizard never
+    // opens by itself again
+    void persist({ setupCompleted: true })
+    step = 3
+    titleEl.textContent = 'Ready'
+    const modelName = readyModelName(selectedRec?.model.label ?? info.model)
+    // row 70 (partea 3): viteza masurata de warm-up si notea de reincercare,
+    // citite din mesajul de done al task-ului de start (starea de succes)
+    // (a Strata plan starts the server in its download step, row 69)
+    const startTv = [...tasks.values()].find(
+      (tv) => (tv.kind === 'start-engine' || tv.kind === 'download-model') && tv.phase === 'done' && /warm-up|retried once/.test(tv.message),
+    )
+    const speed = startTv ? (/warm-up ([\d.]+) tok\/s/.exec(startTv.message)?.[1] ?? null) : null
+    // row 73 item 4: the measured warm-up speed next to the table's estimate
+    // for the card the user installed (same engine), when there is one
+    const estimate = selectedRec && selectedRec.engine === engineId ? selectedRec.speed : undefined
+    const speedText = speed !== null && Number.isFinite(Number(speed)) ? measuredSpeedLine(Number(speed), estimate) : null
+    const retried = startTv !== undefined && startTv.message.includes('retried once with safe defaults')
     bodyEl.innerHTML = `
+      <div id="setupReadyLine" style="font-size:13px;color:var(--text);margin-bottom:8px;"><b>Ready: ${esc(modelName)} on ${esc(engineName)}</b></div>
       <div class="summary-box">
         <ul>
-          <li><b>Engine</b> ${esc(engineId ? ENGINE_LABELS[engineId] : 'local engine')}${info?.label ? ` · ${esc(info.label)}` : ''} · running</li>
-          <li><b>Model</b> ${info?.model ? `<span class="mono">${esc(info.model)}</span> · selected` : 'selected'}</li>
+          <li><b>Engine</b> ${esc(engineName)}${info.label ? ` · ${esc(info.label)}` : ''} · running</li>
+          <li><b>Model</b> <span class="mono">${esc(info.model)}</span> · selected</li>
+          ${speedText ? `<li data-role="ready-speed"><b>Speed</b> ${esc(speedText)}</li>` : ''}
+          ${retried ? '<li><b>Note</b> the tuned launch failed; purr retried once with safe defaults</li>' : ''}
         </ul>
       </div>
-      <div style="font-size:12px;color:var(--text-2);">purr is ready. Send a message any time.</div>`
+      <div style="font-size:12px;color:var(--text-2);">purr is connected. Send a message any time.</div>`
     footEl.innerHTML = ''
     const start = document.createElement('button')
     start.className = 'act primary'
@@ -426,6 +668,45 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     start.textContent = 'Start chatting'
     start.addEventListener('click', () => setOpen(null))
     footEl.append(start)
+  }
+
+  /** Row 69 (part 6): the server started but purr could not reach it or
+      found no model on it. The task rows (and their logs) stay visible. */
+  function showNotReady(engineName: string, info: { label: string; model: string | null; online?: boolean } | null): void {
+    titleEl.textContent = 'Not ready'
+    const reason = !info || info.online === false
+      ? `${engineName} started, but purr could not reach it to connect. It may still be loading the model or it stopped.`
+      : `${engineName} answers, but it lists no model purr can select.`
+    const area = $('#setupTaskArea', bodyEl)
+    const box = document.createElement('div')
+    box.id = 'setupNotReady'
+    box.className = 'summary-box'
+    box.style.marginTop = '8px'
+    box.textContent = `${reason} Retry the start, choose a smaller model, or open the log below.`
+    bodyEl.querySelector('#setupNotReady')?.remove()
+    if (area) area.after(box)
+    else bodyEl.append(box)
+    footEl.innerHTML = ''
+    const mk = (id: string, label: string, fn: () => void, primary = false): void => {
+      const b = document.createElement('button')
+      b.className = primary ? 'act primary' : 'act'
+      b.id = id
+      b.textContent = label
+      b.addEventListener('click', fn)
+      footEl.append(b)
+    }
+    mk('setupNotReadyLog', 'Show log', () => {
+      for (const d of $$<HTMLDetailsElement>('#setupTaskArea details', bodyEl)) d.open = true
+    })
+    mk('setupNotReadyOther', 'Choose another model', () => renderStep1())
+    mk('setupNotReadyRetry', 'Retry', () => {
+      box.remove()
+      titleEl.textContent = 'Installing'
+      const startIdx = plan.findIndex((p) => p.kind === 'start-engine')
+      planIndex = (startIdx >= 0 ? startIdx : plan.length - 1) - 1
+      footEl.innerHTML = ''
+      advancePlan()
+    }, true)
   }
 
   /* ---------- task rows ---------- */
@@ -440,7 +721,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     return null
   }
 
-  function addTaskRow(kind: SetupProgress['kind'], engine: EngineId | null, label: string): TaskView {
+  function addTaskRow(kind: SetupProgress['kind'], engine: EngineId | null, label: string, rerun: (() => void) | null = null): TaskView {
     const el = document.createElement('div')
     el.style.marginBottom = '12px'
     el.innerHTML = `
@@ -449,22 +730,99 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
         <span class="ep-name">${esc(label)}</span>
         <span class="m-badge">queued</span>
       </div>
-      <div class="track"><div style="width:0%;"></div></div>
+      <div class="track"><div class="indet" style="width:0%;"></div></div>
       <div class="mono" style="font-size:10.5px;color:var(--text-3);margin-top:4px;"></div>
+      <div data-stall style="display:none;font-size:11px;color:var(--text-2);margin-top:4px;"><span data-stall-text></span></div>
       <details style="margin-top:4px;"><summary style="cursor:pointer;font-size:11px;color:var(--text-3);">Log</summary><div class="codebox" style="margin:6px 0 0;"></div></details>`
     const dotEl = el.querySelector('.ep-dot') as HTMLElement
     const badgeEl = el.querySelector('.m-badge') as HTMLElement
     const statsEl = el.querySelector('.mono') as HTMLElement
     const barEl = el.querySelector('.track>div') as HTMLElement
     const codeEl = el.querySelector('.codebox') as HTMLElement
+    const noticeEl = el.querySelector('[data-stall]') as HTMLElement
+    const detailsEl = el.querySelector('details') as HTMLDetailsElement
     const tv: TaskView = {
-      taskId: '', kind, engine, label, phase: 'queued', message: '', logs: [],
-      el, dotEl, badgeEl, statsEl, barEl, codeEl, cancelBtn: null,
+      taskId: '', kind, engine, label, phase: 'queued', message: '', st: newStepState(Date.now()), logs: [],
+      el, dotEl, badgeEl, statsEl, barEl, codeEl, noticeEl, detailsEl, rerun, cancelBtn: null,
     }
     dotEl.style.background = 'var(--text-3)'
     const area = taskArea()
     if (area) area.appendChild(el)
+    ensureTicker()
     return tv
+  }
+
+  /* row 69 (parts 4/5): elapsed time, speed and the stall notice move even
+     when no event arrives, so a running step never looks frozen */
+  let ticker: number | null = null
+  function ensureTicker(): void {
+    if (ticker !== null) return
+    ticker = window.setInterval(() => {
+      let running = 0
+      for (const tv of tasks.values()) {
+        if (isTerminal(tv.phase)) continue
+        running++
+        renderProgress(tv)
+      }
+      if (running === 0 && ticker !== null) {
+        window.clearInterval(ticker)
+        ticker = null
+      }
+    }, 1000)
+  }
+
+  /** The bar, the stats line and the stall notice from the step's state. */
+  function renderProgress(tv: TaskView): void {
+    const d = stepDisplay(tv.st, Date.now())
+    if (d.barPct === null) {
+      tv.barEl.classList.add('indet')
+      tv.barEl.style.width = '100%'
+      tv.barEl.classList.remove('warnfill')
+    } else {
+      tv.barEl.classList.remove('indet')
+      tv.barEl.style.width = `${d.barPct.toFixed(1)}%`
+      tv.barEl.classList.toggle('warnfill', d.warn)
+    }
+    tv.statsEl.textContent = d.stats
+    if (d.stall === 0) {
+      tv.noticeEl.style.display = 'none'
+      return
+    }
+    tv.noticeEl.style.display = ''
+    const text = tv.noticeEl.querySelector('[data-stall-text]') as HTMLElement
+    text.textContent = d.stallText
+    if (d.stall === 2 && !tv.noticeEl.querySelector('[data-stall-actions]')) {
+      const box = document.createElement('div')
+      box.setAttribute('data-stall-actions', '')
+      box.style.marginTop = '4px'
+      const mk = (label: string, attr: string, fn: () => void): void => {
+        const b = document.createElement('button')
+        b.className = 'act'
+        b.setAttribute(attr, '')
+        b.textContent = label
+        b.style.padding = '2px 8px'
+        b.style.fontSize = '10.5px'
+        b.style.marginRight = '6px'
+        b.addEventListener('click', fn)
+        box.appendChild(b)
+      }
+      if (tv.rerun) {
+        const rerun = tv.rerun
+        mk('Retry', 'data-stall-retry', () => {
+          // the stuck task is cancelled first, then the step runs again
+          if (tv.taskId) void api.setup.cancel({ taskId: tv.taskId })
+          tv.rerun = null
+          rerun()
+        })
+      }
+      mk('Cancel', 'data-stall-cancel', () => {
+        if (tv.taskId) void api.setup.cancel({ taskId: tv.taskId })
+      })
+      mk('Show log', 'data-stall-log', () => {
+        tv.detailsEl.open = true
+      })
+      tv.noticeEl.appendChild(box)
+    }
   }
 
   function addCancelBtn(tv: TaskView): void {
@@ -481,26 +839,27 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     tv.cancelBtn = btn
   }
 
-  function noteBytes(tv: TaskView, done: number): void {
-    const now = Date.now()
-    if (tv.lastBytes !== undefined && tv.lastAt !== undefined && now > tv.lastAt) {
-      const inst = Math.max(0, (done - tv.lastBytes) / ((now - tv.lastAt) / 1000))
-      tv.speedBps = tv.speedBps === undefined ? inst : tv.speedBps * 0.6 + inst * 0.4
-    }
-    tv.lastBytes = done
-    tv.lastAt = now
-  }
-
   function updateTaskRow(tv: TaskView, p: SetupProgress): void {
     tv.phase = p.phase
     if (p.message) tv.message = p.message
-    if (typeof p.bytesDone === 'number') {
-      tv.bytesDone = p.bytesDone
-      noteBytes(tv, p.bytesDone)
+    applyProgress(tv.st, p, Date.now())
+    // row 69 (macOS Ollama): the step offers the page to install from and
+    // goes on by itself once the install is detected
+    if (p.openUrl && !isTerminal(p.phase) && !tv.el.querySelector('[data-open-url]')) {
+      const url = p.openUrl
+      const b = document.createElement('button')
+      b.className = 'act'
+      b.setAttribute('data-open-url', url)
+      b.textContent = `Open ${new URL(url).hostname}`
+      b.style.padding = '2px 8px'
+      b.style.fontSize = '10.5px'
+      b.addEventListener('click', () => { void api.win.openExternal(url) })
+      tv.el.querySelector('.ep-row')?.appendChild(b)
     }
-    if (typeof p.bytesTotal === 'number') tv.bytesTotal = p.bytesTotal
+    if (isTerminal(p.phase)) tv.el.querySelector('[data-open-url]')?.remove()
     if (p.logLine) {
-      tv.logs.push(p.logLine)
+      // the throttler joins lines that arrived within one interval (row 69)
+      tv.logs.push(...p.logLine.split('\n'))
       if (tv.logs.length > 200) tv.logs.splice(0, tv.logs.length - 200)
       tv.codeEl.textContent = tv.logs.join('\n')
       tv.codeEl.scrollTop = tv.codeEl.scrollHeight
@@ -512,29 +871,9 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       : isTerminal(p.phase) ? 'var(--text-3)'
       : 'var(--accent)'
     tv.dotEl.style.background = dotColor
-    // progress bar
-    if (tv.bytesTotal && tv.bytesTotal > 0 && tv.bytesDone !== undefined) {
-      const pct = Math.max(0, Math.min(100, (tv.bytesDone / tv.bytesTotal) * 100))
-      tv.barEl.style.width = `${pct.toFixed(1)}%`
-      tv.barEl.classList.toggle('warnfill', pct > 90)
-    } else if (isTerminal(p.phase) && p.phase !== 'cancelled') {
-      tv.barEl.style.width = '100%'
-    }
-    // stats line: bytes / total / speed / ETA, or the phase message; an error
-    // or a cancel keeps its message visible even after a download had bytes
-    const parts: string[] = []
-    if ((p.phase === 'error' || p.phase === 'cancelled') && tv.message) parts.push(tv.message)
-    if (tv.bytesDone !== undefined) {
-      parts.push(fmtBytes(tv.bytesDone) + (tv.bytesTotal ? ` / ${fmtBytes(tv.bytesTotal)}` : ''))
-      if (tv.speedBps !== undefined && tv.speedBps > 0) {
-        parts.push(`${fmtBytes(tv.speedBps)}/s`)
-        if (tv.bytesTotal && tv.bytesTotal > tv.bytesDone) {
-          parts.push(`ETA ${fmtEta((tv.bytesTotal - tv.bytesDone) / tv.speedBps)}`)
-        }
-      }
-    }
-    if (!parts.length && tv.message) parts.push(tv.message)
-    tv.statsEl.textContent = parts.join(' · ')
+    // row 69: bar (determinate, indeterminate or full when done), stats line
+    // (stage, bytes, percent, speed, time left, elapsed) and the stall notice
+    renderProgress(tv)
     // cancel button while running, gone on a terminal phase
     if (!isTerminal(p.phase)) {
       addCancelBtn(tv)
@@ -545,11 +884,14 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       }
       // §8: an error or a cancelled step in the wizard gets a Retry that
       // re-runs it (a cancelled download resumes from the kept .part)
-      if (mode === 'wizard' && step === 2 && planIndex >= 0 && (p.phase === 'error' || p.phase === 'cancelled')) {
+      if (mode === 'wizard' && step === 2 && planIndex >= 0 && tv.rerun !== null && (p.phase === 'error' || p.phase === 'cancelled')) {
         stepFailed(tv)
       }
       // README item (d): a start task that reached done -> re-probe + select
-      if (p.phase === 'done' && tv.kind === 'start-engine' && tv.engine) {
+      // row 69 (part 6): a Strata download is its launch (main runs
+      // `strata launch`, which leaves the server running), so it ends the
+      // same way: probe, connection, model selected
+      if (p.phase === 'done' && tv.engine && (tv.kind === 'start-engine' || (tv.kind === 'download-model' && tv.engine === 'strata'))) {
         void deps.onEngineStarted(tv.engine).then((info) => {
           selectedInfo = info
           if (mode === 'manager') void refreshManagerData()
@@ -596,7 +938,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       claim.claimed = true
       const area = taskArea()
       if (!area) return
-      const created = addTaskRow(p.kind, claim.engine, claim.label)
+      const created = addTaskRow(p.kind, claim.engine, claim.label, claim.rerun)
       created.taskId = p.taskId
       tasks.set(p.taskId, created)
       tv = created
@@ -604,8 +946,8 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     updateTaskRow(tv, p)
   }
 
-  function claimSlot(kind: SetupProgress['kind'], engine: EngineId | null, label: string): void {
-    claims.push({ kind, engine, label, claimed: false })
+  function claimSlot(kind: SetupProgress['kind'], engine: EngineId | null, label: string, rerun: (() => void) | null = null): void {
+    claims.push({ kind, engine, label, claimed: false, rerun })
   }
 
   /* ---------- manager ---------- */
@@ -647,6 +989,16 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     } catch {
       /* a failed refresh keeps the last rendered state */
     }
+    // row 76: the optimize report arrives on its own; a failed read keeps the
+    // last report (the engine rows above are already correct)
+    try {
+      const report = await api.setup.optimize()
+      if (mode !== 'manager') return
+      optimize = report
+    } catch {
+      /* keep the last report */
+    }
+    if (mode === 'manager') renderManagerDynamic()
   }
 
   function renderManagerDynamic(): void {
@@ -655,15 +1007,35 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     if (!engineArea || !modelArea || !probe) return
     engineArea.innerHTML = `
       <div class="pop-lab"><span>engines</span></div>
-      ${probe.engines.map((e) => engineManagerRow(e)).join('')}
+      ${probe.engines.map((e) => engineManagerRow(e) + optimizePanelFor(e.id) + (e.id === 'vllm' ? vllmFieldHtml(e) : '')).join('')}
+      ${(optimize?.engines ?? []).filter((x) => !MANAGED_ENGINE_IDS.includes(x.id)).map(externalManagerRow).join('')}
       <div class="pop-lab" style="margin-top:10px;"><span>models</span></div>`
     for (const btn of $$('#setupEngineArea [data-act]', engineArea)) wireManagerButton(btn)
+    wireVllmField(engineArea)
     const engineIds: EngineId[] = ['llamacpp', 'ollama', 'strata', 'basalt', 'vllm']
     modelArea.innerHTML = engineIds
       .map((id) => modelRowsFor(id))
       .filter((s) => s)
       .join('')
     for (const btn of $$('#setupModelArea [data-act]', modelArea)) wireManagerButton(btn)
+    // row 70: panoul de tuning al randului de model extins (cate unul)
+    if (tuningExpanded) {
+      const slot = modelArea.querySelector<HTMLElement>('[data-tuning-slot]')
+      if (slot) {
+        const { engine, modelId } = tuningExpanded
+        slot.innerHTML = tuningBlockHtml(null)
+        void (async () => {
+          try {
+            const p = await api.setup.tuning({ engine, modelId })
+            if (mode !== 'manager' || !tuningExpanded || tuningExpanded.engine !== engine || tuningExpanded.modelId !== modelId) return
+            slot.innerHTML = tuningBlockHtml(p)
+            wireTuningBlock(slot, engine, modelId, () => { renderManagerDynamic() })
+          } catch (e) {
+            slot.innerHTML = `<div class="summary-box"><span style="font-size:11.5px;color:var(--bad);">${esc(e instanceof Error ? e.message : 'The tuning preview failed')}</span></div>`
+          }
+        })()
+      }
+    }
     // the settings area rendered before the probe arrived: refresh the models
     // folder path now that hardware knows it (a full settings re-render would
     // eat what was typed into the token field)
@@ -709,6 +1081,40 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     })
   }
 
+  /** Row 69: vLLM serves the Hugging Face model the user names (no catalog
+      entry); its Start lives here, next to the field, once installed. */
+  function vllmFieldHtml(e: EngineStatus): string {
+    if (!e.supported || e.installed === 'none' || e.running) return ''
+    return `
+      <div class="set-row" id="setupVllmRow" style="display:flex;gap:6px;align-items:center;margin:2px 0 6px;">
+        <input class="set-input" id="setupVllmModel" placeholder="Hugging Face model for vLLM (owner/name)" aria-label="Hugging Face model for vLLM" autocomplete="off" value="${esc(vllmModel)}">
+        <button class="act" id="setupVllmStart" style="flex:none;padding:2px 8px;font-size:10.5px;">Start vLLM</button>
+      </div>`
+  }
+
+  function wireVllmField(area: HTMLElement): void {
+    const input = area.querySelector<HTMLInputElement>('#setupVllmModel')
+    const go = area.querySelector<HTMLButtonElement>('#setupVllmStart')
+    if (!input || !go) return
+    input.addEventListener('input', () => { vllmModel = input.value })
+    go.addEventListener('click', () => {
+      const repo = input.value.trim()
+      if (!isHfRepoId(repo)) {
+        deps.toast('Enter a Hugging Face model as owner/name (for example Qwen/Qwen3-8B)', '!')
+        return
+      }
+      void (async () => {
+        try {
+          claimSlot('start-engine', 'vllm', `Start vLLM ${repo}`, () => go.click())
+          await api.setup.start({ engine: 'vllm', modelId: repo })
+        } catch (err) {
+          deps.toast(err instanceof Error ? err.message : 'The action failed', '!')
+          claims.length = 0
+        }
+      })()
+    })
+  }
+
   function engineManagerRow(e: EngineStatus): string {
     const label = ENGINE_LABELS[e.id]
     const badges = [
@@ -720,7 +1126,63 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       e.installed === 'system' ? '<span class="m-badge">system</span>' : '',
       !e.supported ? `<span class="m-badge" title="${esc(e.unsupportedReason ?? '')}">unsupported</span>` : '',
     ].filter(Boolean).join(' ')
-    return `<div class="ep-row"><span class="ep-dot${e.running ? ' on' : ''}"></span><span class="ep-name" title="${esc(e.unsupportedReason ?? e.binary ?? '')}">${esc(label)}</span>${badges}${engineRowButtonsHtml(e)}</div>`
+    // row 76: the 'Optimize' button appears once the report has an entry for
+    // this engine (the report reads its settings from the engine's own docs)
+    const hasOptimize = (optimize?.engines ?? []).some((x) => x.id === e.id)
+    const optBtn = hasOptimize ? `<button class="act" data-act="optimize" data-engine="${e.id}" style="padding:2px 8px;font-size:10.5px;">Optimize</button>` : ''
+    return `<div class="ep-row"><span class="ep-dot${e.running ? ' on' : ''}"></span><span class="ep-name" title="${esc(e.unsupportedReason ?? e.binary ?? '')}">${esc(label)}</span>${badges}${engineRowButtonsHtml(e)}${optBtn}</div>`
+  }
+
+  /* row 76: the ids of the engines purr manages; an optimize entry with any
+     other id is an external local server (LM Studio and friends) and gets
+     its own row, never an engine row */
+  const MANAGED_ENGINE_IDS: string[] = ['ollama', 'llamacpp', 'strata', 'basalt', 'vllm']
+
+  function optimizePanelFor(id: string): string {
+    if (optimizeOpen !== id) return ''
+    const entry = optimize?.engines.find((x) => x.id === id)
+    return entry ? optimizePanelHtml(entry) : ''
+  }
+
+  /** row 76: an external local server purr identified on a documented port;
+      its own row, and purr never edits its config (the step + copy button
+      inside the panel is what it offers instead of Apply). */
+  function externalManagerRow(x: OptimizeEngineEntry): string {
+    return `<div class="ep-row"><span class="ep-dot on"></span><span class="ep-name" title="${esc(x.baseUrl ?? '')}">${esc(x.label)}</span><span class="m-badge">running</span><span class="m-badge" title="A local server purr does not manage; purr never edits its config">external</span><button class="act" data-act="optimize" data-engine="${esc(x.id)}" style="padding:2px 8px;font-size:10.5px;">Optimize</button></div>${optimizePanelFor(x.id)}`
+  }
+
+  /** row 76: the panel under an engine row: the findings in plain words, the
+      exact step with a copy button for an engine purr does not manage,
+      'Apply' for one it manages, and the 'Switch model' offer (the row 71
+      recommendation, installed through the normal setup flow). */
+  function optimizePanelHtml(x: OptimizeEngineEntry): string {
+    const rows: string[] = []
+    if (x.note) rows.push(`<div class="set-row" style="font-size:10.5px;color:var(--text-3);">${esc(x.note)}</div>`)
+    if (x.findings.length === 0) {
+      rows.push('<div class="set-row" style="font-size:11px;color:var(--text-2);">Nothing looks off.</div>')
+    } else {
+      for (const f of x.findings) rows.push(optimizeFindingHtml(f, x.managed && x.running))
+    }
+    if (x.managed && x.running) {
+      rows.push('<div class="set-row" style="margin-top:4px;"><button class="act primary" data-act="apply-optimize" data-engine="' + esc(x.id) + '" style="padding:2px 8px;font-size:10.5px;" title="Apply the tuned launch settings and restart the engine">Apply</button></div>')
+    }
+    if (x.suggestion) {
+      rows.push(`<div class="ep-row" style="margin-top:4px;"><span class="ep-name" style="font-size:11px;">Switch model: ${esc(x.suggestion.label)}</span><button class="act" data-act="install-suggestion" data-model="${esc(x.suggestion.modelId)}" data-sugg-engine="${esc(x.suggestion.engine)}" style="padding:2px 8px;font-size:10.5px;">Install</button></div>`)
+      rows.push(`<div class="set-row" style="font-size:10.5px;color:var(--text-3);">${esc(x.suggestion.reason)}</div>`)
+      // row 73: the sourced figure of the suggestion, only with a basis
+      rows.push(speedLineHtml(x.suggestion.speed, x.suggestion.fit, 'opt-sugg-speed'))
+    }
+    const domId = `setupOptimizePanel-${x.id.replace(/[^a-zA-Z0-9]/g, '-')}`
+    return `<div class="set-row" id="${domId}" style="margin:2px 0 8px;padding:6px 8px;border:1px solid var(--border-2);border-radius:8px;">${rows.join('')}</div>`
+  }
+
+  function optimizeFindingHtml(f: OptimizeFinding, managedAndRunning: boolean): string {
+    // the exact step is what purr shows for an engine it does not manage;
+    // for one it manages, the panel's Apply button carries the fix
+    const step = f.step && !managedAndRunning
+      ? `<div class="set-row" data-role="opt-step-label" style="font-size:10.5px;color:var(--text-2);margin-top:2px;">${esc(f.step.label)}</div><div class="set-row" style="display:flex;gap:6px;align-items:center;margin-top:2px;"><span class="mono" style="font-size:10.5px;color:var(--text-2);flex:1;overflow-wrap:anywhere;" title="${esc(f.step.source)}">${esc(f.step.copyText)}</span><button class="act" data-act="copy-step" data-copy="${esc(f.step.copyText)}" style="flex:none;padding:2px 8px;font-size:10.5px;">Copy</button></div>`
+      : ''
+    return `<div class="set-row" style="font-size:11px;margin-top:4px;">${esc(f.text)}${step}</div>`
   }
 
   /** row 34 (C1): the state -> buttons table lives in shared/engineRow.ts (the
@@ -746,7 +1208,11 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
           `<button class="act" data-act="${act}" data-engine="${engineId}" data-model="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px;">${text}</button>`
         const acts = modelActions(engineId, m).map((a) =>
           a === 'start' ? btn('start-model', 'Start') : a === 'delete' ? btn('delete-model', 'Delete') : btn('download-model', 'Download'))
-        return `<div class="ep-row"><span class="ep-name" title="${esc(m.id)}">${esc(m.label)}</span>${size}${state}${acts.join(' ')}</div>`
+        // row 70: butonul Tune + slotul panoului de tuning (cand e extins)
+        const tuneActive = tuningExpanded !== null && tuningExpanded.engine === engineId && tuningExpanded.modelId === m.id
+        const tuneBtn = `<button class="act" data-act="tune-model" data-engine="${engineId}" data-model="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px;">${tuneActive ? 'Hide tuning' : 'Tune'}</button>`
+        const slot = tuneActive ? `<div data-tuning-slot data-tuning-model="${esc(m.id)}" style="margin:4px 0 8px;"></div>` : ''
+        return `<div class="ep-row"><span class="ep-name" title="${esc(m.id)}">${esc(m.label)}</span>${size}${state}${acts.join(' ')} ${tuneBtn}</div>${slot}`
       })
       .join('')
     return `<div class="pop-lab" style="margin-top:6px;"><span>${esc(ENGINE_LABELS[engineId])}</span></div>${rows}`
@@ -761,15 +1227,15 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       void (async () => {
         try {
           if (act === 'install' && engine) {
-            claimSlot('install-engine', engine, `Install ${ENGINE_LABELS[engine]}`)
+            claimSlot('install-engine', engine, `Install ${ENGINE_LABELS[engine]}`, () => btn.click())
             await api.setup.install({ engine })
           } else if (act === 'update' && engine) {
             // update reuses setup:install: the installers fetch the latest
             // release and are idempotent per tag
-            claimSlot('install-engine', engine, `Update ${ENGINE_LABELS[engine]}`)
+            claimSlot('install-engine', engine, `Update ${ENGINE_LABELS[engine]}`, () => btn.click())
             await api.setup.install({ engine })
           } else if (act === 'start' && engine) {
-            claimSlot('start-engine', engine, `Start ${ENGINE_LABELS[engine]}`)
+            claimSlot('start-engine', engine, `Start ${ENGINE_LABELS[engine]}`, () => btn.click())
             await api.setup.start({ engine })
           } else if (act === 'stop' && engine) {
             const stopped = await api.setup.stop({ engine })
@@ -780,15 +1246,61 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
             deps.toast(removed ? `${ENGINE_LABELS[engine]} removed` : `${ENGINE_LABELS[engine]} was not installed by purr`, removed ? '✓' : '!')
             await refreshManagerData()
           } else if (act === 'start-model' && modelId && engine) {
-            claimSlot('start-engine', engine, `Start ${modelId}`)
+            claimSlot('start-engine', engine, `Start ${modelId}`, () => btn.click())
             await api.setup.start({ engine, modelId })
           } else if (act === 'download-model' && modelId) {
-            claimSlot('download-model', engine, `Download ${modelId}`)
+            claimSlot('download-model', engine, `Download ${modelId}`, () => btn.click())
             await api.setup.download({ modelId })
           } else if (act === 'delete-model' && modelId) {
             const removed = await api.setup.remove({ modelId })
             deps.toast(removed ? 'Model deleted' : 'The model was not found in the models folder', removed ? '✓' : '!')
             await refreshManagerData()
+          } else if (act === 'optimize' && engine) {
+            // row 76: the panel toggles under the row
+            optimizeOpen = optimizeOpen === engine ? null : engine
+            renderManagerDynamic()
+          } else if (act === 'copy-step') {
+            // row 76: the exact step of an engine purr does not manage
+            const text = btn.getAttribute('data-copy') ?? ''
+            try {
+              await navigator.clipboard.writeText(text)
+              const old = btn.textContent
+              btn.textContent = 'Copied'
+              window.setTimeout(() => { btn.textContent = old }, 1200)
+            } catch {
+              deps.toast('The step could not be copied', '!')
+            }
+          } else if (act === 'apply-optimize' && engine) {
+            // row 76: Apply on an engine purr manages; the restart runs
+            // through the existing stop + start path, the task row shows it
+            const settings = deps.getSettings()
+            const managed = settings.managedEngine
+            const modelId = managed && managed.engine === engine ? managed.modelId ?? undefined : undefined
+            // the slot is claimed before the call (like start-model): the
+            // restart's first progress events can arrive before the reply
+            claimSlot('start-engine', engine, `Apply tuning for ${ENGINE_LABELS[engine]}`, () => btn.click())
+            const res = await api.setup.applyOptimize({ engine, ...(modelId ? { modelId } : {}) })
+            if (!res.applied || !res.taskId) {
+              const i = claims.findIndex((c) => !c.claimed && c.kind === 'start-engine' && c.engine === engine)
+              if (i >= 0) claims.splice(i, 1)
+            }
+            if (res.applied) {
+              deps.toast(res.summary ? `${res.summary}; the engine is restarting` : 'Tuning applied; the engine is restarting', '✓')
+            } else {
+              deps.toast(res.reason ?? 'Apply did nothing', '!')
+            }
+          } else if (act === 'install-suggestion' && modelId) {
+            // row 76: the recommendation, installed through the normal setup
+            // flow (setup:download), like every other catalog download
+            const suggEngine = (btn.getAttribute('data-sugg-engine') ?? engine) as EngineId | null
+            claimSlot('download-model', suggEngine, `Download ${modelId}`, () => btn.click())
+            await api.setup.download({ modelId })
+          } else if (act === 'tune-model' && modelId && engine) {
+            // row 70: panoul Advanced de tuning pentru acest model (cate unul)
+            tuningExpanded = tuningExpanded !== null && tuningExpanded.engine === engine && tuningExpanded.modelId === modelId
+              ? null
+              : { engine, modelId }
+            renderManagerDynamic()
           }
         } catch (e) {
           deps.toast(e instanceof Error ? e.message : 'The action failed', '!')

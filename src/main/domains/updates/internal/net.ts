@@ -5,17 +5,56 @@
  */
 import { createHash } from 'node:crypto'
 import { createWriteStream, promises as fs } from 'node:fs'
-import { CHECK_TIMEOUT_MS, MAX_ASSET_BYTES, UPDATE_USER_AGENT, isAllowedDownloadUrl, nextRedirect } from '../../../../shared/updateCheck'
+import { renameRetry } from '../../../lib/fsRetry'
+import {
+  CHECK_TIMEOUT_MS,
+  MAX_ASSET_BYTES,
+  UPDATE_USER_AGENT,
+  isAllowedDownloadUrl,
+  nextRedirect,
+  rateLimitRetryAt,
+  type CheckProblem,
+} from '../../../../shared/updateCheck'
 
 export type FetchFn = typeof fetch
 
 /** An error whose message is safe to show the user. */
 export class UpdateNetError extends Error {
   readonly status: number | null
-  constructor(message: string, status: number | null = null) {
+  /** row 74: set when the answer was a GitHub rate limit (epoch ms of the next try) */
+  readonly retryAt: number | null
+  constructor(message: string, status: number | null = null, retryAt: number | null = null) {
     super(message)
     this.status = status
+    this.retryAt = retryAt
   }
+}
+
+/** The error codes of a request that never reached a server. */
+const OFFLINE_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN'])
+
+function causeCode(e: unknown): string {
+  for (let cur: unknown = e, i = 0; cur && typeof cur === 'object' && i < 4; i++) {
+    const code = (cur as { code?: unknown }).code
+    if (typeof code === 'string') return code
+    cur = (cur as { cause?: unknown }).cause
+  }
+  return ''
+}
+
+/** Row 74: what a failed request means for the user. */
+export function problemOf(e: unknown): CheckProblem {
+  if (e instanceof UpdateNetError) {
+    if (e.retryAt !== null) return { kind: 'rate-limited', reason: e.message, retryAt: e.retryAt }
+    if (e.status !== null) return { kind: 'failed', reason: `GitHub answered ${e.status}`, retryAt: null }
+    return { kind: 'failed', reason: e.message.slice(0, 120), retryAt: null }
+  }
+  const name = e instanceof Error ? e.name : ''
+  if (name === 'TimeoutError') return { kind: 'timeout', reason: 'timeout', retryAt: null }
+  const code = causeCode(e)
+  if (OFFLINE_CODES.has(code)) return { kind: 'offline', reason: code, retryAt: null }
+  const msg = e instanceof Error ? e.message : String(e)
+  return { kind: 'failed', reason: (code ? `${msg} (${code})` : msg).slice(0, 120), retryAt: null }
 }
 
 /** A signal that fires on the caller's abort or after `ms`. */
@@ -34,8 +73,31 @@ export async function fetchReleaseJson(url: string, opts: { fetchFn?: FetchFn; s
     redirect: 'error',
     signal: withTimeout(opts.signal, CHECK_TIMEOUT_MS),
   })
-  if (!res.ok) throw new UpdateNetError(`The releases endpoint answered ${res.status}`, res.status)
+  if (!res.ok) {
+    try { await res.body?.cancel() } catch { /* drained */ }
+    throw new UpdateNetError(`The releases endpoint answered ${res.status}`, res.status, rateLimitRetryAt(res.status, res.headers, Date.now()))
+  }
   return res.json()
+}
+
+/** Row 74, the fallback route: GET the releases/latest web page WITHOUT
+    following the redirect and answer its Location header (GitHub answers
+    302 to /releases/tag/vX.Y.Z). `url` must be inside the download
+    allow-list; a non-redirect answer throws UpdateNetError (a rate limit
+    carries its retry time). */
+export async function fetchLatestRedirect(url: string, opts: { fetchFn?: FetchFn; signal?: AbortSignal; loopbackTest?: boolean } = {}): Promise<string | null> {
+  const f = opts.fetchFn ?? fetch
+  if (!isAllowedDownloadUrl(url, opts.loopbackTest === true)) throw new UpdateNetError('Release page address outside the allow-list')
+  const res = await f(url, {
+    method: 'GET',
+    headers: { 'User-Agent': UPDATE_USER_AGENT },
+    redirect: 'manual',
+    signal: withTimeout(opts.signal, CHECK_TIMEOUT_MS),
+  })
+  try { await res.body?.cancel() } catch { /* drained */ }
+  if (res.status >= 300 && res.status < 400) return res.headers.get('location')
+  if (!res.ok) throw new UpdateNetError(`The release page answered ${res.status}`, res.status, rateLimitRetryAt(res.status, res.headers, Date.now()))
+  throw new UpdateNetError('GitHub did not point to a release')
 }
 
 /** GET `url`, following redirects by hand: every hop must stay inside the
@@ -101,7 +163,8 @@ export async function downloadToFile(
       opts.onProgress?.(received, total)
     }
     await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())))
-    await fs.rename(part, dest)
+    // row 79 (O4): an antivirus scanning the fresh download holds it for a moment
+    await renameRetry(part, dest)
   } catch (e) {
     out.destroy()
     await fs.rm(part, { force: true }).catch(() => undefined)

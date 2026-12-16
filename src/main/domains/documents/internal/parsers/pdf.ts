@@ -17,7 +17,7 @@
 import { inflateRawSync, inflateSync } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 export interface PdfResult {
   text: string
@@ -50,10 +50,13 @@ function hasComplexFontMarkers(s: string): boolean {
 }
 
 export function pdftotextAvailable(): boolean {
-  const dirs = (process.env.PATH ?? '').split(':')
+  // row 78: PATH is ';'-separated on Windows (C:\\... holds a ':') and the
+  // binary is pdftotext.exe there
+  const dirs = (process.env.PATH ?? '').split(delimiter)
+  const name = process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext'
   return dirs.some((d) => {
     if (!d) return false
-    const bin = join(d, 'pdftotext')
+    const bin = join(d.replace(/^"(.*)"$/, '$1'), name)
     try {
       accessSync(bin, constants.X_OK)
       return existsSync(bin)
@@ -66,7 +69,7 @@ export function pdftotextAvailable(): boolean {
 /** Ruleaza pdftotext pe un fisier; orice eroare intoarce '' (apelantul decide). */
 export function runPdftotext(pdfPath: string): Promise<string> {
   return new Promise((resolve) => {
-    execFile('pdftotext', ['-layout', pdfPath, '-'], { timeout: 15000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+    execFile('pdftotext', ['-layout', pdfPath, '-'], { timeout: 15000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       resolve(err ? '' : stdout)
     })
   })

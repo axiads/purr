@@ -7,6 +7,7 @@
  */
 import { app, ipcMain, BrowserWindow } from 'electron'
 import { accessSync, constants as fsc, existsSync, promises as fs } from 'node:fs'
+import { RM_RETRY, renameRetry } from '../../../lib/fsRetry'
 import { spawn, execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { firstCheckDelayFromEnv, installKindFor, updateEndpointFromEnv, type UpdateStatus } from '../../../../shared/updateCheck'
@@ -50,8 +51,8 @@ function realOps(): InstallOps {
   return {
     copyFile: (a, b) => fs.copyFile(a, b),
     chmod: (p, m) => fs.chmod(p, m),
-    rename: (a, b) => fs.rename(a, b),
-    rm: (p) => fs.rm(p, { recursive: true, force: true }),
+    rename: (a, b) => renameRetry(a, b),
+    rm: (p) => fs.rm(p, { recursive: true, force: true, ...RM_RETRY }),
     mkdtemp: (p) => fs.mkdtemp(p),
     readdir: (p) => fs.readdir(p),
     writeFile: (p, d) => fs.writeFile(p, d),
@@ -66,7 +67,15 @@ function realOps(): InstallOps {
       child.unref()
     },
     relaunch: (opts) => app.relaunch(opts),
-    quit: () => app.quit(),
+    // 0.1.3 (owner, macOS): 'Restart' after an update left purr open. The
+    // normal quit runs first (saves, stops engines, at most ~10 s); if the
+    // app is still alive after 15 s it exits, so the relaunched copy is
+    // never blocked by the old one.
+    quit: () => {
+      for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.close()
+      app.quit()
+      setTimeout(() => app.exit(0), 15_000).unref()
+    },
     log,
   }
 }

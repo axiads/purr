@@ -63,6 +63,10 @@ export interface ModelMeta {
       min(contextMax, 32768) that purr sends as num_ctx; a per-model override
       is capped at contextMax. Absent for every other provider. */
   contextMax?: number
+  /** Row 75: true for an entry of the pre-listed table (OpenAI, DeepSeek)
+      that the provider's own /models did NOT list for this key; such an id
+      is no proof of access, so it never becomes a recommended pick card */
+  preListed?: boolean
   /** Row 51 part 5: the display name the server lists next to the id
       (OpenRouter `name`); absent when the server lists no name */
   displayName?: string
@@ -130,6 +134,9 @@ export interface ChatRequest {
    *  main validates it like AgentStartRequest.summary and merges it into
    *  the messages before the provider sees them (applyChatSummary). */
   summary?: string
+  /** Row 80: ask a loopback OpenAI-compatible engine for its prompt
+      progress (llama.cpp `return_progress`); dropped by the 400 fallback */
+  promptProgress?: boolean
 }
 
 export interface ChatChunk {
@@ -151,9 +158,16 @@ export interface ChatChunk {
       agent turn accumulator (agent/turn.ts) turns the first one into purr's
       JSON call; the plain chat path ignores the field and keeps the text. */
   toolCalls?: NativeToolCall[]
+  /** Row 80: the engine's prompt-processing progress, only when it reports
+      it (llama.cpp `return_progress`: prompt_progress { total, cache,
+      processed }); a liveness signal and the run card's percent */
+  promptProgress?: { total: number; cache: number; processed: number }
   done: boolean
   stopped?: boolean
   error?: string
+  /** Row 80: set on the terminal chunk when purr's own deadline ended the
+      stream ('first-byte': no chunk at all; 'idle': silence mid-stream) */
+  timeout?: 'first-byte' | 'idle'
   stats?: ChatStats
 }
 
@@ -198,7 +212,7 @@ export interface EndpointTestResult {
   kind: ProviderKind | null
   /** the models the address lists (name; contextLength when the server
       reports it - undefined otherwise, row 49: shown only when defined) */
-  models: { name: string; contextLength?: number }[]
+  models: { name: string; contextLength?: number; preListed?: boolean; displayName?: string; pricing?: { prompt: number; completion: number } }[]
 }
 
 /** Row 49 part 7: the server-reported fields the telemetry panel shows under

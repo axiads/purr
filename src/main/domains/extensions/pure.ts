@@ -5,3 +5,5 @@ export { SKILLS_PROMPT_MAX_CHARS, SKILLS_PROMPT_MAX_SKILLS, discoverSkills, disc
 export type { InvalidSkill, SkillMeta } from './internal/skills'
 export { createSkillLocal, fetchSkillPreview, installSkillPreview, removeSkillDir } from './internal/skillsUrl'
 export type { SkillPreview } from './internal/skillsUrl'
+// row 80: the loop's backstop deadline for an MCP call
+export { MCP_CALL_TIMEOUT_MS } from './internal/mcp/types'

@@ -6,6 +6,7 @@ import { renderRichInto } from '../../../richRender'
 import { engine } from '../../providers'
 import { saveTextFile, cur } from '../../workspace'
 import { INVOICES } from './legacyBlocks'
+import { portableFileName } from '../../../../../shared/fileNames'
 /* ---------------- quick actions on real run data (M4) ---------------- */
 
 /** CSV text of a run's tables: one block per table, quoted like the demo export. */
@@ -21,7 +22,8 @@ function runFileName(m: RunMsg, ext: string): string {
   const t = (m.tables ?? [])[0]
   const base = t ? basename(t.title).replace(/\.[^.]+$/, '') : 'run-result'
   // never collide with the source file the table was extracted from
-  return `${base || 'run-result'}-export.${ext}`
+  // row 78: a table title like 'Sales: Q3' must be a valid Windows file name
+  return `${portableFileName(base || 'run-result', 'run-result')}-export.${ext}`
 }
 
 /** Row 42 part 24: the answer of the exported report, rendered like the card

@@ -42,6 +42,7 @@ const U = await import('../src/shared/updateCheck.ts')
 const S = await import('../src/shared/settings.ts')
 const I = await import('../src/main/domains/updates/internal/install.ts')
 const { UpdateService } = await import('../src/main/domains/updates/internal/service.ts')
+const N = await import('../src/main/domains/updates/internal/net.ts')
 
 let passed = 0
 let failed = 0
@@ -201,7 +202,7 @@ await check('SHA256SUMS: a match passes; a mismatch, a missing entry or a missin
 
 /* ---------------- pill, skip, settings, env ---------------- */
 const st = (over = {}) => ({
-  enabled: true, current: '0.1.0', state: 'available', latest: rel, lastChecked: 1, installKind: 'appimage', manualReason: null,
+  enabled: true, current: '0.1.0', state: 'available', latest: rel, lastChecked: 1, problem: null, installKind: 'appimage', manualReason: null,
   download: { state: 'idle', version: null, received: 0, total: 0, error: '' }, ...over,
 })
 await check('pill: shown for a newer version; hidden when off, up to date, older, or skipped', () => {
@@ -382,6 +383,109 @@ await check('macOS: a failed move-in restores the old bundle', async () => {
   assert.deepEqual(readdirSync(f.apps), ['purr.app'])
 })
 
+/* ---------------- row 74: the fallback route, rate limits, plain words ---------------- */
+// the Location below is what `curl -sI https://github.com/axiads/purr/releases/latest`
+// answered on 2026-12-16 (HTTP/2 302); no test reaches github.com
+const REAL_LOCATION = 'https://github.com/axiads/purr/releases/tag/v0.1.2'
+await check('row74: artifact names follow electron-builder (x86_64 AppImage, amd64 deb, x64 elsewhere)', () => {
+  assert.equal(U.artifactArch('x64', 'AppImage'), 'x86_64')
+  assert.equal(U.artifactArch('x64', 'deb'), 'amd64')
+  assert.equal(U.artifactArch('x64', 'tar.gz'), 'x64')
+  assert.equal(U.artifactArch('arm64', 'AppImage'), 'arm64')
+  assert.equal(U.artifactArch('arm64', 'deb'), 'arm64')
+  assert.equal(U.artifactArch('ia32', 'deb'), 'i386')
+  assert.deepEqual(U.fallbackAssetNames('0.1.2', 'linux', 'x64'), ['purr-0.1.2-linux-x86_64.AppImage', 'purr_0.1.2_amd64.deb', 'purr-0.1.2-linux-x64.tar.gz', 'SHA256SUMS.txt'])
+  assert.deepEqual(U.fallbackAssetNames('0.1.2', 'win32', 'x64'), ['purr-0.1.2-win-x64-setup.exe', 'purr-0.1.2-win-x64.zip', 'SHA256SUMS.txt'])
+  assert.deepEqual(U.fallbackAssetNames('0.1.2', 'darwin', 'arm64'), ['purr-0.1.2-mac-arm64.dmg', 'purr-0.1.2-mac-arm64.zip', 'SHA256SUMS.txt'])
+  // the names the API path sees for the same release (the fake mirrors the release workflow)
+  for (const n of U.fallbackAssetNames('0.1.1', 'linux', 'x64').slice(0, 3)) assert.ok(sample.assets.some((a) => a.name === n) || n.endsWith('.tar.gz'), n)
+})
+await check('row74: the releases/latest redirect -> a release with releases/download/<tag>/<name> URLs', () => {
+  const r = U.releaseFromLatestRedirect(REAL_LOCATION, U.RELEASES_PAGE, 'linux', 'x64')
+  assert.equal(r.version, '0.1.2')
+  assert.equal(r.tag, 'v0.1.2')
+  assert.equal(r.htmlUrl, REAL_LOCATION)
+  assert.equal(r.notes, `[Read the release notes on GitHub](${REAL_LOCATION})`)
+  assert.equal(r.publishedAt, '')
+  const sums = r.assets.find((a) => a.name === 'SHA256SUMS.txt')
+  assert.equal(sums.url, 'https://github.com/axiads/purr/releases/download/v0.1.2/SHA256SUMS.txt')
+  const inst = U.pickInstallAsset(r.assets, 'x64', 'appimage')
+  assert.equal(inst.url, 'https://github.com/axiads/purr/releases/download/v0.1.2/purr-0.1.2-linux-x86_64.AppImage')
+  assert.ok(r.assets.every((a) => U.isAllowedDownloadUrl(a.url)))
+  assert.equal(U.pickDownloadAsset(r.assets, 'linux', 'x64', 'deb').name, 'purr_0.1.2_amd64.deb')
+  const mac = U.releaseFromLatestRedirect(REAL_LOCATION, U.RELEASES_PAGE, 'darwin', 'arm64')
+  assert.equal(U.pickInstallAsset(mac.assets, 'arm64', 'mac').name, 'purr-0.1.2-mac-arm64.zip')
+  assert.equal(U.pickDownloadAsset(mac.assets, 'darwin', 'arm64', 'mac').name, 'purr-0.1.2-mac-arm64.dmg')
+  const win = U.releaseFromLatestRedirect('/axiads/purr/releases/tag/v0.1.2', U.RELEASES_PAGE, 'win32', 'x64')
+  assert.equal(U.pickInstallAsset(win.assets, 'x64', 'nsis').url, 'https://github.com/axiads/purr/releases/download/v0.1.2/purr-0.1.2-win-x64-setup.exe')
+})
+await check('row74: a redirect off the repository, off the hosts, to a prerelease or to nothing is refused', () => {
+  const R = (loc, loop = false) => U.releaseFromLatestRedirect(loc, U.RELEASES_PAGE, 'linux', 'x64', loop)
+  assert.equal(R(null), null)
+  assert.equal(R(''), null)
+  assert.equal(R('https://github.com/axiads/purr/releases'), null)
+  assert.equal(R('https://github.com/someone/purr/releases/tag/v0.1.2'), null)
+  assert.equal(R('https://evil.example/axiads/purr/releases/tag/v0.1.2'), null)
+  assert.equal(R('http://github.com/axiads/purr/releases/tag/v0.1.2'), null)
+  assert.equal(R('https://github.com/axiads/purr/releases/tag/v0.2.0-beta.1'), null)
+  assert.equal(R('https://github.com/axiads/purr/releases/tag/nightly'), null)
+  assert.equal(R('https://github.com/axiads/purr/releases/tag/v0.1.2?x=1'), null)
+  assert.equal(R('https://github.com/axiads/purr/releases/tag/v0.1.2/extra'), null)
+  assert.equal(R('http://127.0.0.1:9/axiads/purr/releases/tag/v0.1.2'), null)
+  // positive control: the loopback form only in test mode
+  assert.equal(R('http://127.0.0.1:9/axiads/purr/releases/tag/v0.1.2', true).assets[0].url, 'http://127.0.0.1:9/axiads/purr/releases/download/v0.1.2/purr-0.1.2-linux-x86_64.AppImage')
+  assert.equal(U.webLatestUrlFor(U.UPDATE_ENDPOINT, false), 'https://github.com/axiads/purr/releases/latest')
+  assert.equal(U.webLatestUrlFor('http://127.0.0.1:9/repos/axiads/purr/releases/latest', true), 'http://127.0.0.1:9/axiads/purr/releases/latest')
+})
+await check('row74: rate-limit detection and the retry time (Retry-After, x-ratelimit-reset, 1 min to 24 h)', () => {
+  const H = (o) => new Headers(o)
+  const now = 1_800_000_000_000
+  assert.equal(U.rateLimitRetryAt(403, H({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 600) }), now), now + 600_000)
+  assert.equal(U.rateLimitRetryAt(429, H({ 'retry-after': '120' }), now), now + 120_000)
+  assert.equal(U.rateLimitRetryAt(403, H({ 'retry-after': new Date(now + 300_000).toUTCString() }), now), now + 300_000)
+  assert.equal(U.rateLimitRetryAt(429, H({}), now), now + 60_000)
+  assert.equal(U.rateLimitRetryAt(403, H({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1' }), now), now + 60_000)
+  assert.equal(U.rateLimitRetryAt(429, H({ 'retry-after': '999999' }), now), now + U.CHECK_INTERVAL_MS)
+  // not a rate limit: a plain 403, a 403 with quota left, a 404, a 500
+  assert.equal(U.rateLimitRetryAt(403, H({}), now), null)
+  assert.equal(U.rateLimitRetryAt(403, H({ 'x-ratelimit-remaining': '12' }), now), null)
+  assert.equal(U.rateLimitRetryAt(404, H({ 'retry-after': '5' }), now), null)
+  assert.equal(U.rateLimitRetryAt(500, H({}), now), null)
+})
+await check('row74: plain words: GitHub is busy / No internet connection / the short reason', () => {
+  const now = 1_800_000_000_000
+  const busy = { kind: 'rate-limited', reason: 'x', retryAt: now + 11 * 60_000 + 1 }
+  assert.equal(U.checkProblemText(busy, now), 'GitHub is busy, will try again in 12 min')
+  assert.equal(U.checkProblemText({ ...busy, retryAt: now + 1000 }, now), 'GitHub is busy, will try again in 1 min')
+  assert.equal(U.checkProblemText({ ...busy, retryAt: null }, now), 'GitHub is busy, will try again later')
+  assert.equal(U.checkProblemText({ kind: 'offline', reason: 'ENOTFOUND', retryAt: null }), 'No internet connection')
+  assert.equal(U.checkProblemText({ kind: 'timeout', reason: '', retryAt: null }), 'Could not check: GitHub did not answer in time')
+  assert.equal(U.checkProblemText({ kind: 'failed', reason: 'GitHub answered 500', retryAt: null }), 'Could not check: GitHub answered 500')
+  assert.equal(U.aboutStatusText(st({ state: 'error', problem: busy }), now), 'GitHub is busy, will try again in 12 min')
+  assert.equal(U.aboutStatusText(st({ state: 'available', problem: busy }), now), 'Update available (v0.1.1). Last check: GitHub is busy, will try again in 12 min')
+  assert.equal(U.pillTitle(st({ problem: busy }), '0.1.1', now), 'Update available: v0.1.1. Last check: GitHub is busy, will try again in 12 min')
+  assert.equal(U.pillTitle(st(), '0.1.1', now), 'Update available: v0.1.1')
+  // combining the two routes
+  const off = { kind: 'offline', reason: 'ECONNREFUSED', retryAt: null }
+  const f404 = { kind: 'failed', reason: 'GitHub answered 404', retryAt: null }
+  assert.equal(U.combineProblems(busy, off).kind, 'offline')
+  assert.equal(U.combineProblems(busy, f404).kind, 'rate-limited')
+  assert.equal(U.combineProblems(busy, { ...busy, retryAt: now + 1 }).retryAt, busy.retryAt)
+  assert.deepEqual(U.combineProblems(f404, { kind: 'failed', reason: 'GitHub answered 500', retryAt: null }), f404)
+  assert.equal(U.combineProblems(null, null), null)
+})
+await check('row74: problemOf: a refused connection is offline, a timeout is a timeout, an HTTP answer a short reason', async () => {
+  const net = await import('node:net')
+  const port = await new Promise((r) => { const srv = net.createServer().listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)) }) })
+  let err = null
+  try { await fetch(`http://127.0.0.1:${port}/`) } catch (e) { err = e }
+  assert.ok(err)
+  assert.equal(N.problemOf(err).kind, 'offline')
+  assert.equal(N.problemOf(new DOMException('The operation was aborted due to timeout', 'TimeoutError')).kind, 'timeout')
+  assert.deepEqual(N.problemOf(new N.UpdateNetError('x', 503)), { kind: 'failed', reason: 'GitHub answered 503', retryAt: null })
+  assert.deepEqual(N.problemOf(new N.UpdateNetError('x', 403, 42)), { kind: 'rate-limited', reason: 'x', retryAt: 42 })
+})
+
 /* ---------------- the service against the loopback fake ---------------- */
 const fake = spawn(process.execPath, [join(scriptDir, 'fake-releases-server.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] })
 process.on('exit', () => { try { fake.kill() } catch { /* gone */ } })
@@ -428,7 +532,11 @@ await check('service: a newer tag -> available; same and older -> up to date; 40
   await setFake('v0.0.9')
   assert.equal((await svc.checkNow()).state, 'up-to-date')
   await setFake('v99.0.0', '404')
-  assert.equal((await svc.checkNow()).state, 'error')
+  const nf = await svc.checkNow()
+  assert.equal(nf.state, 'error')
+  // row 74: the API 404 fell back to the web route, which 404s too: a short reason
+  assert.deepEqual(nf.problem, { kind: 'failed', reason: 'GitHub answered 404', retryAt: null })
+  assert.equal(U.aboutStatusText(nf), 'Could not check: GitHub answered 404')
   svc.stop()
 })
 await check('service: the check sends the documented Accept header and the plain User-Agent only', async () => {
@@ -582,6 +690,180 @@ await check('service: hidden test mode without the fake endpoint contacts nothin
   const { svc } = makeService({ endpoint: null })
   await svc.checkNow()
   assert.equal(asked.length, n0)
+  svc.stop()
+})
+
+/* ---------------- row 74: the service falls back to the web route ---------------- */
+await check('row74 service: API ok -> no fallback request', async () => {
+  const { svc } = makeService()
+  await setFake('v99.0.0', 'ok')
+  const h0 = await hits()
+  const s = await svc.checkNow()
+  const h1 = await hits()
+  assert.equal(s.state, 'available')
+  assert.equal(s.problem, null)
+  assert.equal(h1.latest, h0.latest + 1)
+  assert.equal(h1.web, h0.web)
+  assert.ok(s.latest.notes.includes("What's new"))
+  svc.stop()
+})
+await check('row74 service: API 403 rate-limited -> the web route finds the release; download verifies and installs', async () => {
+  const { svc, calls, running } = makeService()
+  await fsp.mkdir(join(running, '..'), { recursive: true })
+  writeFileSync(running, 'OLD-APPIMAGE', { mode: 0o755 })
+  await setFake('v99.0.0', 'ratelimit')
+  const h0 = await hits()
+  const s = await svc.checkNow()
+  const h1 = await hits()
+  assert.equal(s.state, 'available')
+  assert.equal(s.problem, null)
+  assert.equal(h1.latest, h0.latest + 1)
+  assert.equal(h1.web, h0.web + 1)
+  assert.equal(s.latest.version, '99.0.0')
+  assert.equal(s.latest.htmlUrl, `${FAKE}/axiads/purr/releases/tag/v99.0.0`)
+  assert.equal(s.latest.notes, `[Read the release notes on GitHub](${FAKE}/axiads/purr/releases/tag/v99.0.0)`)
+  assert.equal(U.aboutStatusText(s), 'Update available (v99.0.0)')
+  const n0 = asked.length
+  const d = await svc.download()
+  assert.equal(d.download.state, 'ready', d.download.error)
+  const urls = asked.slice(n0)
+  assert.ok(urls.includes(`${FAKE}/axiads/purr/releases/download/v99.0.0/SHA256SUMS.txt`), urls.join(' '))
+  assert.ok(urls.includes(`${FAKE}/axiads/purr/releases/download/v99.0.0/purr-99.0.0-linux-x86_64.AppImage`), urls.join(' '))
+  const after = await svc.install()
+  assert.equal(after.download.state, 'installing')
+  assert.ok(readFileSync(running).toString('utf8', 0, 60).startsWith('FAKE-ASSET purr-99.0.0-linux-x86_64.AppImage v99.0.0'))
+  assert.deepEqual(calls.slice(-2), [['relaunch', { execPath: running }], ['quit']])
+  assert.equal(svc.externalUrl('release'), `${FAKE}/axiads/purr/releases/tag/v99.0.0`)
+  svc.stop()
+})
+await check('row74 service: after a rate limit the API waits for x-ratelimit-reset; past it the API is asked again', async () => {
+  let offset = 0
+  const { svc } = makeService({ now: () => Date.now() + offset })
+  await setFake('v99.0.0', 'ratelimit')
+  await svc.checkNow()
+  await setFake('v99.0.1', 'ok')
+  const h0 = await hits()
+  const s = await svc.checkNow()
+  const h1 = await hits()
+  assert.equal(h1.latest, h0.latest, 'the API was asked before its reset')
+  assert.equal(h1.web, h0.web + 1)
+  assert.equal(s.latest.version, '99.0.1')
+  offset = 11 * 60_000
+  const s2 = await svc.checkNow()
+  const h2 = await hits()
+  assert.equal(h2.latest, h1.latest + 1)
+  assert.equal(h2.web, h1.web)
+  assert.ok(s2.latest.notes.includes("What's new"))
+  svc.stop()
+})
+await check('row74 service: a 429 with Retry-After falls back too', async () => {
+  const { svc } = makeService()
+  await setFake('v99.0.0', 'ratelimit429')
+  const s = await svc.checkNow()
+  assert.equal(s.state, 'available')
+  assert.equal(s.latest.htmlUrl, `${FAKE}/axiads/purr/releases/tag/v99.0.0`)
+  svc.stop()
+})
+await check('row74 service: both rate limited -> "GitHub is busy, will try again in 12 min", and a retry runs at the reset', async () => {
+  let offset = 0
+  const { svc, pushes } = makeService({ now: () => Date.now() + offset })
+  await setFake('v99.0.0', 'busy')
+  const s = await svc.checkNow()
+  assert.equal(s.state, 'error')
+  assert.equal(s.problem.kind, 'rate-limited')
+  assert.equal(U.aboutStatusText(s, Date.now()), 'GitHub is busy, will try again in 12 min')
+  assert.equal(U.pillVersion(s, null), null)
+  // the scheduled retry: move the clock to the reset; the timer fires about 1 s later
+  await setFake('v99.0.0', 'ok')
+  const h0 = await hits()
+  offset = 12 * 60_000
+  svc.stop() // stop() clears the timer: re-arm it through one more busy check at the moved clock
+  await setFake('v99.0.0', 'busy')
+  const again = await svc.checkNow()
+  assert.equal(again.state, 'error')
+  const hBusy = await hits()
+  assert.equal(hBusy.latest, h0.latest + 1, 'past the reset the API is asked again')
+  await setFake('v99.0.0', 'ok')
+  offset = 30 * 60_000
+  const p0 = pushes.length
+  await new Promise((r) => setTimeout(r, 2200))
+  const h1 = await hits()
+  assert.equal(h1.latest, hBusy.latest + 1, 'the retry at the reset did not run')
+  assert.ok(pushes.slice(p0).some((p) => p.state === 'available' && p.problem === null))
+  svc.stop()
+})
+await check('row74 service: a known newer version stays offered when a later check is rate limited (pill + tooltip)', async () => {
+  const { svc } = makeService()
+  await setFake('v99.0.0', 'ok')
+  await svc.checkNow()
+  await setFake('v99.0.0', 'busy')
+  const s = await svc.checkNow()
+  assert.equal(s.state, 'available')
+  assert.equal(U.pillVersion(s, null), '99.0.0')
+  assert.match(U.pillTitle(s, '99.0.0'), /^Update available: v99\.0\.0\. Last check: GitHub is busy, will try again in 1[12] min$/)
+  assert.match(U.aboutStatusText(s), /Last check: GitHub is busy/)
+  svc.stop()
+})
+await check('row74 service: both routes down -> the short reason; no connection -> "No internet connection"', async () => {
+  const { svc } = makeService()
+  await setFake('v99.0.0', 'down')
+  const s = await svc.checkNow()
+  assert.equal(s.state, 'error')
+  assert.equal(U.aboutStatusText(s), 'Could not check: GitHub answered 500')
+  svc.stop()
+  const net = await import('node:net')
+  const port = await new Promise((r) => { const srv = net.createServer().listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)) }) })
+  const off = makeService({ endpoint: `http://127.0.0.1:${port}/repos/axiads/purr/releases/latest` })
+  const n0 = asked.length
+  const o = await off.svc.checkNow()
+  assert.equal(o.state, 'error')
+  assert.equal(U.aboutStatusText(o), 'No internet connection')
+  // both routes were tried, both on the loopback port only
+  assert.deepEqual(asked.slice(n0), [`http://127.0.0.1:${port}/repos/axiads/purr/releases/latest`, `http://127.0.0.1:${port}/axiads/purr/releases/latest`])
+  off.svc.stop()
+})
+await check('row74 service: a web redirect off the repository is refused (nothing to download)', async () => {
+  const { svc } = makeService()
+  await setFake('v99.0.0', 'badlocation')
+  const s = await svc.checkNow()
+  assert.equal(s.state, 'error')
+  assert.equal(s.latest?.version ?? null, null)
+  // the API was rate limited, so the line says so; the refused redirect gave no release
+  assert.equal(s.problem.kind, 'rate-limited')
+  assert.equal(s.latest, null)
+  assert.ok(!asked.some((u) => u.includes('/someone/else/')), 'the off-repository location was followed')
+  svc.stop()
+})
+await check('row74 service: a fallback release without SHA256SUMS.txt is never installed', async () => {
+  const { svc, calls, running, work } = makeService()
+  await fsp.mkdir(join(running, '..'), { recursive: true })
+  writeFileSync(running, 'OLD-APPIMAGE')
+  await setFake('v99.0.0', 'ratelimit')
+  await svc.checkNow()
+  await setFake('v99.0.0', 'nosums')
+  const d = await svc.download()
+  assert.equal(d.download.state, 'error')
+  assert.match(d.download.error, /404/)
+  const left = existsSync(join(work, 'updates')) ? readdirSync(join(work, 'updates')) : []
+  assert.deepEqual(left, [])
+  assert.equal((await svc.install()).download.state, 'error')
+  assert.equal(readFileSync(running, 'utf8'), 'OLD-APPIMAGE')
+  assert.ok(!calls.some((c) => c[0] === 'relaunch' || c[0] === 'quit'))
+  svc.stop()
+})
+await check('row74 service: a fallback release with a wrong checksum is deleted, not installed', async () => {
+  const { svc, running, work } = makeService()
+  await fsp.mkdir(join(running, '..'), { recursive: true })
+  writeFileSync(running, 'OLD-APPIMAGE')
+  await setFake('v99.0.0', 'ratelimit')
+  await svc.checkNow()
+  await setFake('v99.0.0', 'badsum')
+  const d = await svc.download()
+  assert.equal(d.download.state, 'error')
+  assert.match(d.download.error, /mismatch/i)
+  const left = existsSync(join(work, 'updates')) ? readdirSync(join(work, 'updates')) : []
+  assert.deepEqual(left, [])
+  assert.equal(readFileSync(running, 'utf8'), 'OLD-APPIMAGE')
   svc.stop()
 })
 

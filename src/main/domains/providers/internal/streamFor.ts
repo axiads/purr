@@ -20,6 +20,7 @@ import { listModels as anthropicList, streamChat as anthropicStream } from './an
 import { isFamilyPreset, listPresetModels, streamPresetChat } from './presetProvider'
 import type { ModelProvider } from './modelProvider'
 import { stopChat } from './types'
+import { STREAM_IDLE_BETWEEN_CHUNKS_MS, firstByteTimeoutFor, streamTimeoutMessage, type StreamTimeoutKind } from '../../../../shared/runWait'
 
 /* Refactor C2: the four adapters behind the common ModelProvider
    interface; each method forwards to the adapter's own function with
@@ -56,52 +57,87 @@ export function modelProviderFor(provider: ProviderInfo): ModelProvider {
 }
 
 /**
- * Audit 55 F8: the inactivity deadline of every model stream. A server that
+ * Audit 55 F8, row 80: the deadlines of every model stream. A server that
  * accepts the request and then sends nothing (a wedged inference server, a
- * black-holed proxy) used to leave plain chat waiting forever. The clock
- * restarts on every chunk, so a long answer is never cut; it only measures
- * silence. Generous on purpose (decided by Claude, to confirm): a local
- * server may say nothing while it loads a large model from disk or
- * processes a long prompt on a slow machine. The agent loop keeps its own
- * shorter step timeout (STEP_TIMEOUT_MS), which fires first there.
+ * black-holed proxy) used to leave a request waiting for minutes with
+ * nothing on screen. Row 80 splits the silence in two (shared/runWait.ts has
+ * the numbers and why): before the first chunk the first-token deadline
+ * (10 min for an engine on this machine, which may load the model or read a
+ * long prompt slowly; 60 s for a remote one), after it the idle deadline
+ * between chunks (60 s). Every chunk restarts the clock, a prompt-progress
+ * chunk included, so a slow engine that works is never cut. The same rule
+ * for every engine and provider: loopback or not, never a per-engine case.
  */
-export const STREAM_IDLE_TIMEOUT_MS = 300_000
+export const STREAM_IDLE_TIMEOUT_MS = STREAM_IDLE_BETWEEN_CHUNKS_MS
+
+export interface StreamForOpts {
+  /** overrides the idle deadline between chunks (tests) */
+  idleTimeoutMs?: number
+  /** overrides the first-token deadline (tests) */
+  firstByteTimeoutMs?: number
+}
+
+/** Row 80: test-only deadlines, honoured only with PURR_TEST_HIDDEN=1 (the
+    hidden runtime suite cannot wait minutes): PURR_TEST_STREAM_TIMEOUTS =
+    "<firstByteMs>,<idleMs>". Production never reads it. */
+function testDeadlines(): { first?: number; idle?: number } {
+  if (process.env['PURR_TEST_HIDDEN'] !== '1') return {}
+  const raw = String(process.env['PURR_TEST_STREAM_TIMEOUTS'] ?? '').split(',')
+  const n = (v: string | undefined): number | undefined => {
+    const x = Number(v)
+    return Number.isFinite(x) && x > 0 ? x : undefined
+  }
+  return { first: n(raw[0]), idle: n(raw[1]) }
+}
 
 /** Streams one chat request through the adapter matching the provider;
     provider.apiKey is passed to every adapter (optional there: local
     servers ignore the header, keyed servers and presets require it).
-    opts.idleTimeoutMs overrides the inactivity deadline (tests). */
+    A timed-out stream ends with ONE terminal chunk: done, error (the plain
+    words of streamTimeoutMessage) and timeout ('first-byte' | 'idle'); the
+    request is aborted through the same registry as the Stop button, so the
+    connection to the engine is closed, never left open. */
 export async function streamFor(
   provider: ProviderInfo,
   req: ChatRequest,
   send: (chunk: ChatChunk) => void,
-  opts: { idleTimeoutMs?: number } = {},
+  opts: StreamForOpts = {},
 ): Promise<void> {
-  const idleMs = typeof opts.idleTimeoutMs === 'number' && opts.idleTimeoutMs > 0 ? opts.idleTimeoutMs : STREAM_IDLE_TIMEOUT_MS
-  let timedOut = false
+  const test = testDeadlines()
+  const idleMs = typeof opts.idleTimeoutMs === 'number' && opts.idleTimeoutMs > 0 ? opts.idleTimeoutMs : (test.idle ?? STREAM_IDLE_TIMEOUT_MS)
+  const firstMs = typeof opts.firstByteTimeoutMs === 'number' && opts.firstByteTimeoutMs > 0
+    ? opts.firstByteTimeoutMs
+    : (test.first ?? firstByteTimeoutFor(provider.baseUrl))
+  let timedOut: StreamTimeoutKind | null = null
+  let sawChunk = false
   let finished = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const arm = (): void => {
     if (timer) clearTimeout(timer)
+    const kind: StreamTimeoutKind = sawChunk ? 'idle' : 'first-byte'
     timer = setTimeout(() => {
       // abort through the same registry as the Stop button; re-armed in case
       // the adapter had not registered its controller yet
-      timedOut = true
+      if (timedOut === null) timedOut = kind
       stopChat(req.requestId)
       arm()
-    }, idleMs)
+    }, sawChunk ? idleMs : firstMs)
   }
   const guarded = (chunk: ChatChunk): void => {
     if (finished) return
     if (chunk.done) {
       finished = true
       if (timer) clearTimeout(timer)
-      if (timedOut && chunk.stopped) {
+      if (timedOut !== null && (chunk.stopped || chunk.error)) {
         // the watchdog stopped it, not the user: say so as an error
-        send({ requestId: req.requestId, done: true, error: `The provider timed out (no data for ${Math.round(idleMs / 1000)} s)` })
+        send({ requestId: req.requestId, done: true, error: streamTimeoutMessage(timedOut, timedOut === 'idle' ? idleMs : firstMs), timeout: timedOut })
         return
       }
     } else {
+      // a prompt-progress chunk proves the engine works on the prompt: it
+      // restarts the first-token clock but is not the first token itself
+      const progressOnly = chunk.promptProgress !== undefined && !chunk.content && !chunk.reasoning && !chunk.toolCalls
+      if (!progressOnly) sawChunk = true
       arm()
     }
     send(chunk)

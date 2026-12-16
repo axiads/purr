@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { isPurrCommittableRel, isPurrStateRel } from '../../../../shared/scm'
+import { gitAvailable } from '../../../lib/gitPresence'
 
 /** One changed file of `git status --porcelain`: the raw XY index/worktree
     chars plus the path relative to the work folder. */
@@ -27,6 +28,9 @@ export interface ScmChange {
 export interface ScmStatus {
   /** false when the work folder is not a git repository (the panel hides) */
   available: boolean
+  /** row 79 (O7): true when git itself is missing (on macOS also: the
+      Command Line Tools are not installed); the panel says 'git not found' */
+  gitMissing?: boolean
   branch: string
   /** true when HEAD is detached (branch reads 'HEAD') */
   detached: boolean
@@ -59,7 +63,10 @@ interface ScmRun {
     exit code plus both streams, or null when git is missing (ENOENT) or the
     timeout killed the process. okCodes lets the diff commands accept git's
     "differences found" exit 1. */
-function runGitScm(workFolder: string, args: string[], okCodes: ReadonlySet<number> = new Set([0]), timeoutMs = SCM_TIMEOUT_MS, env?: NodeJS.ProcessEnv): Promise<ScmRun | null> {
+async function runGitScm(workFolder: string, args: string[], okCodes: ReadonlySet<number> = new Set([0]), timeoutMs = SCM_TIMEOUT_MS, env?: NodeJS.ProcessEnv): Promise<ScmRun | null> {
+  // row 79 (O7): never spawn git before knowing it is there (on macOS a
+  // missing Command Line Tools package makes /usr/bin/git open a dialog)
+  if (!(await gitAvailable())) return null
   return new Promise((resolvePromise) => {
     let child: ReturnType<typeof spawn>
     try {
@@ -172,6 +179,7 @@ async function isRepo(workFolder: string): Promise<boolean> {
     git is missing (the panel hides itself). */
 export async function scmStatus(workFolder: string): Promise<ScmStatus> {
   const empty: ScmStatus = { available: false, branch: '', detached: false, ahead: null, behind: null, upstream: null, changes: [] }
+  if (!(await gitAvailable())) return { ...empty, gitMissing: true }
   if (!(await isRepo(workFolder))) return empty
   const branchRun = await runGitScm(workFolder, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (branchRun === null || branchRun.code !== 0) return empty

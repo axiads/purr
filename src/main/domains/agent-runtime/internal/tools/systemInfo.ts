@@ -21,6 +21,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { promises as fsp, statfsSync } from 'node:fs'
 import { cpus, freemem, homedir, loadavg, totalmem, uptime } from 'node:os'
+import { win32 as winPath } from 'node:path'
 import { truncate } from '../../../../../shared/truncate'
 import { type ContainmentContext } from '../../../safety/index'
 import { type ToolResult, fail } from './common'
@@ -309,7 +310,9 @@ async function windowsTopProcesses(): Promise<{ cpu: string[]; mem: string[] }> 
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      "Get-Process | ForEach-Object { '{0},{1},{2}' -f $_.Name, [math]::Round($_.CPU,1), [math]::Round($_.WorkingSet64/1MB) }",
+      // row 78: -f formats with the current culture (12,5 in ro-RO / de-DE),
+      // which broke the comma split; the invariant culture keeps 12.5
+      "Get-Process | ForEach-Object { [string]::Format([cultureinfo]::InvariantCulture, '{0},{1},{2}', $_.Name, [math]::Round($_.CPU,1), [math]::Round($_.WorkingSet64/1MB)) }",
     ],
     POWERSHELL_TIMEOUT_MS
   )
@@ -347,19 +350,67 @@ function parseMiB(s: string): string {
   return Number.isFinite(n) ? formatSize(n * 1024 * 1024) : s
 }
 
+/** 'Disk <label>: total, used (pct%), free' from byte counts; null on garbage. */
+export function formatDiskLine(label: string, total: number, free: number): string | null {
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(free) || free < 0) return null
+  const used = Math.max(0, total - free)
+  const pct = Math.round((used / total) * 100)
+  return `Disk ${label}: ${formatSize(total)} total, ${formatSize(used)} used (${pct}%), ${formatSize(free)} free`
+}
+
 /** 'Disk <label>: total, used (pct%), free'; null when the mount is gone. */
 function diskLine(label: string): string | null {
   try {
     const st = statfsSync(label)
-    const total = Number(st.blocks) * Number(st.bsize)
-    const free = Number(st.bavail) * Number(st.bsize)
-    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(free)) return null
-    const used = Math.max(0, total - free)
-    const pct = Math.round((used / total) * 100)
-    return `Disk ${label}: ${formatSize(total)} total, ${formatSize(used)} used (${pct}%), ${formatSize(free)} free`
+    return formatDiskLine(label, Number(st.blocks) * Number(st.bsize), Number(st.bavail) * Number(st.bsize))
   } catch {
     return null
   }
+}
+
+/** Row 79 (O8): the 'DeviceID,Size,FreeSpace' rows of the Windows fixed
+    drives (Win32_LogicalDisk, DriveType 3 = "Local Disk"), as Disk lines,
+    each drive once (DeviceID compared case-insensitively), in drive order.
+    Rows without a size (an empty card reader) are skipped. */
+export function parseWindowsDiskRows(text: string): string[] {
+  const seen = new Set<string>()
+  const rows: { id: string; line: string }[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    const parts = raw.trim().split(',')
+    if (parts.length < 3) continue
+    const id = parts[0].trim().toUpperCase()
+    if (!/^[A-Z]:$/.test(id) || seen.has(id)) continue
+    const line = formatDiskLine(`${id}\\`, Number(parts[1]), Number(parts[2]))
+    if (line === null) continue
+    seen.add(id)
+    rows.push({ id, line })
+  }
+  rows.sort((a, b) => a.id.localeCompare(b.id))
+  return rows.map((r) => r.line)
+}
+
+/** Row 79 (O8): Windows lists each fixed drive once. Before, '/' and the
+    home folder were both read, which on Windows are the same C: drive (two
+    lines for one disk) and never showed D:. One bounded PowerShell lookup
+    of Win32_LogicalDisk DriveType=3 (Microsoft: "Local Disk"; removable,
+    network and CD drives are left out, so no empty drive is woken up);
+    when it fails, the drive of the home folder alone. */
+async function windowsDiskLines(): Promise<string[]> {
+  const r = await runBounded(
+    [
+      'powershell.exe',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { [string]::Format([cultureinfo]::InvariantCulture, '{0},{1},{2}', $_.DeviceID, $_.Size, $_.FreeSpace) }",
+    ],
+    POWERSHELL_TIMEOUT_MS
+  )
+  const lines = r.ok ? parseWindowsDiskRows(r.text) : []
+  if (lines.length > 0) return lines
+  const root = winPath.parse(homedir()).root || 'C:\\'
+  const one = diskLine(root)
+  return one !== null ? [one] : []
 }
 
 /** macOS swap from sysctl vm.swapusage; 'Swap: unavailable' on any failure. */
@@ -413,10 +464,14 @@ export async function collectSystemInfo(): Promise<string> {
     facts.topCpuLines = top.cpu
     facts.topMemLines = top.mem
   }
-  const rootDisk = diskLine('/')
-  if (rootDisk !== null) facts.diskLines.push(rootDisk)
-  const homeDisk = diskLine(homedir())
-  if (homeDisk !== null && homeDisk !== rootDisk) facts.diskLines.push(homeDisk)
+  if (platform === 'win32') {
+    facts.diskLines.push(...(await windowsDiskLines()))
+  } else {
+    const rootDisk = diskLine('/')
+    if (rootDisk !== null) facts.diskLines.push(rootDisk)
+    const homeDisk = diskLine(homedir())
+    if (homeDisk !== null && homeDisk !== rootDisk) facts.diskLines.push(homeDisk)
+  }
   return formatSystemInfo(facts)
 }
 

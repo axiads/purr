@@ -141,10 +141,44 @@ function platformOf(): HardwareReport['platform'] {
 }
 
 /**
+ * Row 71: testul runtime al wizard-ului porneste cu hardware falsificat.
+ * PURR_TEST_FAKE_HW poarta un HardwareReport JSON; e onorat DOAR cu
+ * PURR_TEST_HIDDEN=1, aceeasi regula ca suprascrierea porturilor de sonde
+ * (engines.ts, row 39). Cu el, sonda nu citeste niciun command de hardware.
+ */
+export function fakeHardwareFromEnv(env: NodeJS.ProcessEnv = process.env): Omit<HardwareReport, 'modelsDir'> | null {
+  if (env['PURR_TEST_HIDDEN'] !== '1') return null
+  const raw = env['PURR_TEST_FAKE_HW']
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<HardwareReport>
+    if (typeof parsed.platform !== 'string' || !Array.isArray(parsed.gpus) || typeof parsed.totalRamMiB !== 'number') return null
+    return {
+      platform: parsed.platform as HardwareReport['platform'],
+      arch: parsed.arch ?? 'x64',
+      cpuModel: parsed.cpuModel ?? 'Fake CPU',
+      cpuCores: parsed.cpuCores ?? 1,
+      totalRamMiB: parsed.totalRamMiB,
+      ...(parsed.unifiedMiB !== undefined ? { unifiedMiB: parsed.unifiedMiB } : {}),
+      gpus: parsed.gpus,
+      ...(parsed.glibc !== undefined ? { glibc: parsed.glibc } : {}),
+      freeDiskMiB: parsed.freeDiskMiB ?? 0,
+      notes: parsed.notes ?? [],
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
  * Sonda completa. modelsDir trebuie sa existe (ecreata daca lipseste) pentru
  * statfs; la esec, freeDiskMiB 0 + nota (nu eroare).
  */
 export async function probeHardware(opts: { modelsDir: string }): Promise<HardwareReport> {
+  const fake = fakeHardwareFromEnv()
+  if (fake) {
+    return { ...fake, modelsDir: opts.modelsDir, notes: [...fake.notes, 'faked hardware (PURR_TEST_FAKE_HW)'] }
+  }
   const platform = platformOf()
   const notes: string[] = []
   const cpuList = cpus()
@@ -193,6 +227,7 @@ export async function probeHardware(opts: { modelsDir: string }): Promise<Hardwa
 
   // macOS: sysctl pentru memorie si brand; Apple Silicon = unified
   let unifiedMiB: number | undefined
+  let appleSilicon = false
   let cpuModel = cpuList[0]?.model?.trim() || 'Unknown CPU'
   if (platform === 'darwin') {
     const mem = await execQuiet('sysctl', ['-n', 'hw.memsize'])
@@ -200,7 +235,15 @@ export async function probeHardware(opts: { modelsDir: string }): Promise<Hardwa
     const brandRes = await execQuiet('sysctl', ['-n', 'machdep.cpu.brand_string'])
     const brandString = brandRes.ok ? parseSysctlBrand(brandRes.stdout) : ''
     if (brandString) cpuModel = brandString
-    if (process.arch === 'arm64') {
+    // row 69: an x64 build of purr on Apple silicon runs under Rosetta and
+    // process.arch says x64, so the Mac counted as Intel: no Apple GPU, Strata
+    // "unsupported" (its Start hidden). Apple documents the sysctl
+    // `sysctl.proc_translated` (1 = this process is translated by Rosetta,
+    // "About the Rosetta translation environment"); the brand string of an
+    // Apple chip starts with "Apple M".
+    const translated = (await execQuiet('sysctl', ['-n', 'sysctl.proc_translated'])).stdout?.trim() === '1'
+    appleSilicon = process.arch === 'arm64' || translated || /^Apple M/.test(brandString)
+    if (appleSilicon) {
       unifiedMiB = bytes !== null && bytes > 0 ? Math.round(bytes / MIB) : totalRamMiB
       gpus.push({ vendor: 'apple', name: 'Apple Silicon', vramMiB: 0 })
     } else {
@@ -220,7 +263,8 @@ export async function probeHardware(opts: { modelsDir: string }): Promise<Hardwa
 
   return {
     platform,
-    arch: process.arch,
+    // row 69: the machine's architecture (arm64 on Apple silicon also under Rosetta)
+    arch: appleSilicon ? 'arm64' : process.arch,
     cpuModel,
     cpuCores: cpuList.length,
     totalRamMiB,

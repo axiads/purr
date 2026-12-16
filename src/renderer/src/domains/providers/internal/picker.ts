@@ -6,8 +6,32 @@ import { renderEngine, engineTick } from './footer'
 import { setModelPop } from './popovers'
 import { refreshEngineStatus } from './engine'
 import { connectActionsRow } from './connectActions'
+import { buildAllModelsHead, buildModelSearch, buildPickCards, refocusModelSearch } from '../../../modelPickCards'
+import { searchModels } from '../../../../../shared/providerPresets'
+import type { ModelMeta } from '../../../../../shared/contracts/providers'
+
+/** Row 75: the 'All models' search query per connection (UI state only). */
+const pickerQueries = new Map<string, string>()
+
+/** Selects a model of a connection (the pick card and the list row share it). */
+function selectFromPicker(m: { name: string; providerId: string }): void {
+  engine.selected = m.name
+  engine.selectedProvider = m.providerId
+  engine.ttftMs = 0
+  renderEngine()
+  renderModelList()
+  setModelPop(false)
+  toast(`Model switched: ${m.name}`)
+  schedulePersist()
+}
+
 export function renderModelList(): void {
   const box = $('#modelList')
+  // row 75: a re-render (the 5 s tick, a keystroke) keeps the search focus
+  const active = document.activeElement
+  const focusScope = active instanceof HTMLElement && box.contains(active) && active.getAttribute('data-role') === 'model-search'
+    ? active.getAttribute('data-scope')
+    : null
   box.innerHTML = ''
   if (!engine.online || engine.models.length === 0) {
     renderModelListEmpty(box)
@@ -24,7 +48,32 @@ export function renderModelList(): void {
       head.textContent = engine.providers.find((p) => p.id === pid)?.label ?? pid
       box.appendChild(head)
     }
-    for (const m of engine.models.filter((x) => x.providerId === pid)) {
+    const own = engine.models.filter((x) => x.providerId === pid)
+    // row 75: a cloud connection shows its recommended picks first as cards
+    // (only those its key's live list carries), then 'All models'
+    const preset = engine.providers.find((p) => p.id === pid)?.preset
+    const cards = buildPickCards({
+      preset,
+      models: own,
+      selected: pid === engine.selectedProvider ? engine.selected : null,
+      onPick: (name) => selectFromPicker({ name, providerId: pid }),
+    })
+    for (const c of cards) box.appendChild(c)
+    if (cards.length > 0) box.appendChild(buildAllModelsHead())
+    const query = pickerQueries.get(pid) ?? ''
+    const search = buildModelSearch({
+      count: own.length,
+      value: query,
+      scope: pid,
+      onInput: (v) => {
+        pickerQueries.set(pid, v)
+        renderModelList()
+        refocusModelSearch($('#modelList'), pid)
+      },
+    })
+    if (search) box.appendChild(search)
+    const shown: ModelMeta[] = search ? searchModels(own, query) : own
+    for (const m of shown) {
       const b = document.createElement('button')
       b.className = 'm-item' + (m.providerId === engine.selectedProvider && m.name === engine.selected ? ' active' : '')
       const vramGb = (m.loadedVramBytes || m.sizeBytes) / (1024 * 1024 * 1024)
@@ -32,19 +81,11 @@ export function renderModelList(): void {
         <span class="m-top"><span class="m-name">${esc(m.name)}</span>
           <span class="m-check">${CHECK_SVG}</span></span>
         <span class="m-meta"><span class="m-badge">${esc(m.quantization || m.family || 'gguf')}</span>${kindOf(pid) === 'openai' ? '<span class="m-badge">OpenAI</span>' : ''}<span class="m-vram">${vramGb.toFixed(1)} GB${m.parameterSize ? ' · ' + esc(m.parameterSize) : ''}${m.contextLength ? ' · ctx ' + m.contextLength : ''}</span></span>`
-      b.addEventListener('click', () => {
-        engine.selected = m.name
-        engine.selectedProvider = m.providerId
-        engine.ttftMs = 0
-        renderEngine()
-        renderModelList()
-        setModelPop(false)
-        toast(`Model switched: ${m.name}`)
-        schedulePersist()
-      })
+      b.addEventListener('click', () => selectFromPicker(m))
       box.appendChild(b)
     }
   }
+  refocusModelSearch(box, focusScope)
 }
 
 /* row 49 parts 1/2: the model picker's empty state. No engines at all: the

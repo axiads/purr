@@ -51,9 +51,11 @@ import { webSearchStepDetail } from './webSearch'
 // row 42 part 3 / row 58 part 2: the global permission mode (ask / auto-accept / bypass)
 import { confirmDecision, isPermMode, type PermMode } from './perm'
 import {
-  CALL_TIMEOUT_MS, IdenticalCallGuard, MAX_TURN_TOKENS, STEP_TIMEOUT_MS,
+  CALL_TIMEOUT_MS, IdenticalCallGuard, MAX_TURN_TOKENS,
   type ContainmentContext,
 } from '../../safety/index'
+import { MCP_CALL_TIMEOUT_MS } from '../../extensions/index'
+import { MODEL_TIMEOUT_RETRIES, isLoopbackBaseUrl, type RunWaitState } from '../../../../shared/runWait'
 import { budgetContextWindow, isReasoningLevel, modelKey, resolveParams, type ReasoningLevel, type ResolvedParams } from '../../../../shared/modelConfig'
 import { ANNOUNCE_NUDGE, createTurnState, decideTurn, feedTurnChunk, cutOffMessage, isAnnouncement, MAX_ANNOUNCE_NUDGES, type TurnState } from './turn'
 
@@ -92,6 +94,15 @@ export function isSessionRunActive(sessionId: string): boolean {
     if (st.sessionId === sessionId) return true
   }
   return false
+}
+
+/** Row 80: whether any agent run is active. A local engine often serves one
+    request at a time (Strata: one slot, api-docs strata/README.md "One
+    slot, one prompt cache"), so the background memory
+    extraction waits for the runs instead of queueing a request in front of
+    (or behind) the run's own turn. */
+export function isAnyRunActive(): boolean {
+  return runs.size > 0
 }
 
 /** Starts a run; returns the runId right away, events arrive through send. */
@@ -389,7 +400,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         repetition guard, step limit): the card then keeps the steps after
         the failure neutral (part 3) and shows the banner (part 9c).
         filesChanged is built from the checkpoints, never from model text. */
-    const emitDone = async (summary: string, endedWithError: boolean): Promise<void> => {
+    const emitDone = async (summary: string, endedWithError: boolean, engineInfo?: { providerId: string; label: string; managed: boolean }): Promise<void> => {
       const filesChanged = checkpoint
         ? await checkpoint.describeChanges().catch(() => [] as Awaited<ReturnType<RunCheckpoint['describeChanges']>>)
         : []
@@ -398,6 +409,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         ...undoState(), ...doneExtras(),
         ...(endedWithError ? { endedWithError: true } : {}),
         ...(filesChanged.length > 0 ? { filesChanged } : {}),
+        ...(engineInfo ? { engine: engineInfo } : {}),
       })
     }
 
@@ -542,14 +554,18 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         send({ kind: 'error', runId, message: reply.message, fatal: true, ...undoState(), ...(reply.raw !== undefined ? { raw: reply.raw } : {}), ...(filesChanged.length > 0 ? { filesChanged } : {}) })
         return
       }
-      if (reply.kind === 'step_timeout') {
-        const msg = `Step timeout: the model did not answer within ${STEP_TIMEOUT_MS / 1000}s.`
+      if (reply.kind === 'model_timeout') {
+        // row 80: the model request timed out twice (purr's first-token or
+        // idle deadline, never a wall-clock cap on a model that sends). The
+        // engine is asked once whether it is alive, so the message says what
+        // is wrong in plain words; the done carries the engine so the card
+        // offers Restart engine for a purr-managed one. ONE message: the
+        // done's banner (no separate error event, no duplicate line).
+        const health = await engineHealth(provider)
+        const msg = modelTimeoutMessage(provider, model, reply.timeout, reply.detail, health)
         flushHeld()
-        send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: false, detail: `step timeout${compactNote}` })
-        send({ kind: 'error', runId, message: msg, fatal: false })
-        // terminal non-fatal path: the run ends here, so it must still emit done
-        // or the run card would hang with a spinner (plan, M4 risks)
-        await emitDone(msg, true)
+        send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: false, detail: `${reply.timeout === 'idle' ? 'the model stopped sending' : 'no answer from the model'}${compactNote}` })
+        await emitDone(msg, true, { providerId: provider.id, label: provider.label, managed: provider.id.startsWith('purr:') })
         return
       }
       if (reply.kind === 'cut') {
@@ -716,7 +732,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           tracker.afterTool(call.name, false)
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `user rejected the action${compactNote}` })
         } else {
-          const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint)
+          const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
           observation = executed.observation
           tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
           // row 40 (doc follow-ups): collect the digest of a document read
@@ -724,7 +740,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${call.name} executed${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
         }
       } else {
-        const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint)
+        const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
         observation = executed.observation
         tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
         // row 40 (doc follow-ups): collect the digest of a document read
@@ -836,7 +852,8 @@ type TurnOutcome =
   | { kind: 'stopped' }
   /** Row 48 part 5: raw carries the first 2000 chars of the failing reply. */
   | { kind: 'fatal'; message: string; raw?: string }
-  | { kind: 'step_timeout' }
+  /** row 80: the model request timed out (and its one retry too) */
+  | { kind: 'model_timeout'; timeout: 'first-byte' | 'idle'; detail: string }
   | { kind: 'cut'; message: string }
 
 interface ModelTurnResult { state: TurnState; stats: ChatStats | null }
@@ -864,16 +881,26 @@ async function modelTurn(
   images: string[],
   budget?: ContextBudget,
 ): Promise<TurnOutcome> {
-  void send
   const call = async (attempt: number, extra: ChatMessage[], params: ResolvedParams): Promise<AttemptResult> => {
     const attemptMessages = extra.length > 0 ? [...messages, ...extra] : messages
-    const requestId = `${runId}-${stepId}-a${attempt}`
-    st.currentRequestId = requestId
-    const turn = await callModelWithStepTimeout(st, provider, model, attemptMessages, requestId, params, images)
-    if (turn.kind === 'timeout') return { outcome: { kind: 'step_timeout' } }
-    const t = turn.result
-    accumulateStats(stats, t.stats)
-    if (t.state.stopped) return { outcome: { kind: 'stopped' } }
+    // row 80: a request that timed out (no first token, or silence mid-
+    // stream) is sent ONCE more with its own id; a second timeout ends the
+    // run with the plain message. Never a wall-clock cap: a slow model that
+    // keeps sending tokens is never cut.
+    let t: ModelTurnResult | null = null
+    for (let retry = 0; retry <= MODEL_TIMEOUT_RETRIES; retry++) {
+      const requestId = `${runId}-${stepId}-a${attempt}${retry > 0 ? `-r${retry}` : ''}`
+      st.currentRequestId = requestId
+      t = await callModel(provider, model, attemptMessages, requestId, params, images, (w) => send({ kind: 'wait', runId, ...w, ...(retry > 0 && w.phase === 'reading' ? { phase: 'retry' } : {}) }))
+      if (st.currentRequestId === requestId) st.currentRequestId = null
+      accumulateStats(stats, t.stats)
+      if (t.state.stopped || st.stopped) return { outcome: { kind: 'stopped' } }
+      if (!t.timeout) break
+      if (retry === MODEL_TIMEOUT_RETRIES) {
+        return { outcome: { kind: 'model_timeout', timeout: t.timeout, detail: t.state.error ?? '' } }
+      }
+    }
+    t = t as ModelTurnResult
     if (t.state.error) {
       return { outcome: { kind: 'fatal', message: `The local engine stopped answering: ${t.state.error}`, raw: truncate(t.state.text, 2000) } }
     }
@@ -935,42 +962,47 @@ function raiseWriteTokens(resolved: ResolvedParams, budget?: ContextBudget, prom
   return { ...resolved, maxTokens: raised }
 }
 
-function callModelWithStepTimeout(
-  st: RunState,
+interface ModelTurnResult {
+  state: TurnState
+  stats: ChatStats | null
+  /** row 80: purr's own deadline ended the stream */
+  timeout?: 'first-byte' | 'idle'
+}
+
+/** Row 80: one model request with the run card's phase events. The phases
+    come from purr's own timing, for every engine and provider: 'reading'
+    from the moment the request goes out until the first token (with
+    purr's own estimate of the prompt size, and the engine's percent when it
+    reports prompt progress), then 'generating' with the live token count
+    and speed (at most one event a second), then 'none'. The deadlines live
+    in streamFor (first token, idle between chunks); there is no wall-clock
+    cap here, so a slow model that keeps sending is never cut. */
+function callModel(
   provider: ProviderInfo,
   model: string,
   messages: ChatMessage[],
   requestId: string,
   resolved: ResolvedParams,
   images: string[],
-): Promise<{ kind: 'timeout' } | { kind: 'turn'; result: ModelTurnResult }> {
-  return new Promise((resolveOuter) => {
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      stopChat(requestId)
-      resolveOuter({ kind: 'timeout' })
-    }, STEP_TIMEOUT_MS)
-    void callModel(provider, model, messages, requestId, resolved, images).then((result) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      st.currentRequestId = null
-      resolveOuter({ kind: 'turn', result })
-    })
-  })
-}
-
-function callModel(provider: ProviderInfo, model: string, messages: ChatMessage[], requestId: string, resolved: ResolvedParams, images: string[]): Promise<ModelTurnResult> {
+  onWait: (w: RunWaitState) => void = () => undefined,
+): Promise<ModelTurnResult> {
   return new Promise((resolveInner) => {
     const state = createTurnState()
     let stats: ChatStats | null = null
+    let timeout: 'first-byte' | 'idle' | undefined
     let settled = false
+    const local = isLoopbackBaseUrl(provider.baseUrl)
+    const base = { model, engine: provider.label, local }
+    const t0 = Date.now()
+    let genSince = 0
+    let genChars = 0
+    let lastWaitAt = 0
+    onWait({ phase: 'reading', since: t0, promptTokens: estimateTokens(messages, 4), ...base })
     const finish = (): void => {
       if (settled) return
       settled = true
-      resolveInner({ state, stats })
+      onWait({ phase: 'none', since: Date.now() })
+      resolveInner({ state, stats, ...(timeout ? { timeout } : {}) })
     }
     // row 14: the resolved params travel with the request; MAX_TURN_TOKENS
     // stays the floor when the resolution gives no number (agentTurnTokens
@@ -983,11 +1015,33 @@ function callModel(provider: ProviderInfo, model: string, messages: ChatMessage[
     // provider adapters wrap them per their API: OpenAI image_url data URLs,
     // Ollama messages[].images)
     if (images.length > 0) req.images = images
+    // row 80: a loopback OpenAI-compatible engine is asked for its prompt
+    // progress (an optional extra; the phase line works without it)
+    if (local && provider.kind !== 'ollama' && !provider.preset) req.promptProgress = true
     const send = (chunk: ChatChunk): void => {
       // row 14 (G17): the accumulator keeps content and reasoning apart;
       // reasoning never reaches the parsed text
       feedTurnChunk(state, chunk)
       if (chunk.stats) stats = chunk.stats
+      if (chunk.timeout) timeout = chunk.timeout
+      const now = Date.now()
+      if (chunk.promptProgress && genSince === 0 && now - lastWaitAt >= 1000) {
+        lastWaitAt = now
+        const p = chunk.promptProgress
+        const progress = p.total > 0 ? Math.min(1, Math.max(0, p.processed / p.total)) : undefined
+        onWait({ phase: 'reading', since: t0, promptTokens: p.total, ...(progress !== undefined ? { progress } : {}), ...base })
+      }
+      const piece = (chunk.content?.length ?? 0) + (chunk.reasoning?.length ?? 0)
+      if (piece > 0) {
+        if (genSince === 0) { genSince = now; lastWaitAt = 0 }
+        genChars += piece
+        if (now - lastWaitAt >= 1000) {
+          lastWaitAt = now
+          const tokens = Math.ceil(genChars / 4)
+          const secs = (now - genSince) / 1000
+          onWait({ phase: 'generating', since: genSince, tokens, ...(secs >= 1 ? { tokPerSec: Math.round((tokens / secs) * 10) / 10 } : {}), ...base })
+        }
+      }
       if (chunk.done) finish()
     }
     // row 33: cheia endpoint-ului vine prin streamFor, nu prin adapter direct
@@ -998,6 +1052,53 @@ function callModel(provider: ProviderInfo, model: string, messages: ChatMessage[
         finish()
       })
   })
+}
+
+/** Row 80: after a model timeout, one quick question to the engine (3 s):
+    'down' (no answer at all), 'loading' (Strata/Basalt /health says
+    loaded: false), 'up' (it answers) or 'unknown' (a remote API: purr does
+    not probe the cloud). AbortSignal.timeout: "Returns a new AbortSignal
+    which will be aborted in delay milliseconds" (Node 24 globals docs). */
+async function engineHealth(provider: ProviderInfo): Promise<'down' | 'loading' | 'up' | 'unknown'> {
+  if (!isLoopbackBaseUrl(provider.baseUrl)) return 'unknown'
+  const base = provider.baseUrl.replace(/\/+$/, '')
+  const headers: Record<string, string> = provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}
+  const get = async (path: string): Promise<{ status: number; body: unknown } | null> => {
+    try {
+      const res = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(3000) })
+      let body: unknown = null
+      try { body = await res.json() } catch { body = null }
+      return { status: res.status, body }
+    } catch {
+      return null
+    }
+  }
+  const health = await get('/health')
+  if (health && health.status === 200 && health.body && typeof health.body === 'object') {
+    if ((health.body as { loaded?: unknown }).loaded === false) return 'loading'
+    return 'up'
+  }
+  const models = await get(provider.kind === 'ollama' ? '/api/tags' : '/v1/models')
+  if (models && models.status < 500) return 'up'
+  return health ? 'up' : 'down'
+}
+
+/** Row 80: the run-ending message of a model timeout, in plain words. */
+export function modelTimeoutMessage(
+  provider: { label: string; baseUrl: string; id: string },
+  model: string,
+  timeout: 'first-byte' | 'idle',
+  detail: string,
+  health: 'down' | 'loading' | 'up' | 'unknown',
+): string {
+  const name = provider.label || 'The engine'
+  const what = detail || (timeout === 'idle' ? 'The model stopped sending in the middle of its answer' : 'The model sent nothing')
+  const managed = provider.id.startsWith('purr:')
+  const restart = managed ? ' Restart engine, then Retry.' : ' Retry, or restart the engine.'
+  if (health === 'down') return `${name} is not answering: ${what}, and it does not answer its status check either. It may have stopped or be stuck.${restart}`
+  if (health === 'loading') return `${name} is still loading the model (${what}). Wait a moment and Retry.`
+  if (health === 'up') return `${name} is running but ${model} did not answer: ${what}, even after one retry. It may be stuck on an earlier request.${restart}`
+  return `${model} did not answer: ${what}, even after one retry. Check the connection and Retry.`
 }
 
 /** Row 52: the command of a run_shell call, for the verification tracker
@@ -1028,17 +1129,30 @@ function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
     so the VerificationTracker sees failures; a timed-out call counts as
     ok: false (plan 3.4 item 5). Row 40: the docRead digest of a successful
     read_document/extract_table travels with the result. */
-async function runToolWithTimeout(runId: string, call: ToolCall, ctx: ContainmentContext, stepId: string, send: Send, checkpoint?: RunCheckpoint | null): Promise<{ observation: string; ok: boolean; docRead?: { path: string; digest: string } }> {
+async function runToolWithTimeout(runId: string, call: ToolCall, ctx: ContainmentContext, stepId: string, send: Send, checkpoint?: RunCheckpoint | null, st?: RunState): Promise<{ observation: string; ok: boolean; docRead?: { path: string; digest: string } }> {
   void stepId
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<'timeout'>((r) => {
     timer = setTimeout(() => r('timeout'), CALL_TIMEOUT_MS)
   })
+  // row 80: Stop does not wait for a running tool - the run's abort signal
+  // ends the wait at once (the tool's own deadline still ends the tool)
+  let onAbort: (() => void) | undefined
+  const stopped = new Promise<'stopped'>((r) => {
+    if (!st) return
+    if (st.ctrl.signal.aborted) { r('stopped'); return }
+    onAbort = () => r('stopped')
+    st.ctrl.signal.addEventListener('abort', onAbort, { once: true })
+  })
   // row 10: the checkpoint travels with the call, so a tool still running
   // after the 30 s timeout can record late through the checkpoint's own
   // serialized commit chain (§4.5 item 2)
-  const winner = await Promise.race([executeTool(call, ctx, checkpoint ?? undefined), timeout])
+  const winner = await Promise.race([executeTool(call, ctx, checkpoint ?? undefined), timeout, stopped])
   if (timer) clearTimeout(timer)
+  if (onAbort && st) st.ctrl.signal.removeEventListener('abort', onAbort)
+  if (winner === 'stopped') {
+    return { observation: `TOOL ERROR: ${call.name} was stopped by the user.`, ok: false }
+  }
   if (winner === 'timeout') {
     send({ kind: 'error', runId, message: `Call timeout: ${call.name} did not finish within ${CALL_TIMEOUT_MS / 1000}s.`, fatal: false })
     return { observation: `TOOL ERROR: ${call.name} timed out after ${CALL_TIMEOUT_MS / 1000}s. Do not retry the same call.`, ok: false }
@@ -1090,7 +1204,15 @@ async function runMcpCall(
   st: RunState,
   send: Send,
 ): Promise<{ observation: string; ok: boolean }> {
-  const res = await executeMcpCall(runTool, call.args, { signal: st.ctrl.signal })
+  // row 80: every tool call has a hard deadline; the MCP session has its
+  // own (MCP_CALL_TIMEOUT_MS, a cancel on the wire), this backstop ends the
+  // wait a few seconds later even if a transport never settles
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const backstop = new Promise<{ observation: string; ok: boolean }>((r) => {
+    timer = setTimeout(() => r({ observation: `TOOL ERROR: ${call.name} timed out after ${MCP_CALL_TIMEOUT_MS / 1000}s. Do not retry the same call.`, ok: false }), MCP_CALL_TIMEOUT_MS + 5000)
+  })
+  const res = await Promise.race([executeMcpCall(runTool, call.args, { signal: st.ctrl.signal }), backstop])
+  if (timer) clearTimeout(timer)
   if (!res.ok) send({ kind: 'error', runId, message: `${call.name}: ${res.observation}`, fatal: false })
   return res
 }

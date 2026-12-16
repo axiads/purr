@@ -1,0 +1,2270 @@
+[
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 75,
+   "high": 77
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 54,
+   "high": 59
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 32,
+   "high": 35
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 3070",
+  "vramGB": 8,
+  "bandwidthGBs": 448,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 93,
+   "high": 96
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "bandwidth-scaled from a sibling card"
+ },
+ {
+  "gpuClass": "RTX 3070",
+  "vramGB": 8,
+  "bandwidthGBs": 448,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 67,
+   "high": 74
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 3080",
+  "vramGB": 10,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 136,
+   "high": 140
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 3080",
+  "vramGB": 10,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 98,
+   "high": 108
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 157,
+   "high": 162
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 113,
+   "high": 125
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 68,
+   "high": 73
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 31,
+   "high": 34
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.19-0.21; ~19-20 GB weights, short context only on 24 GB"
+ },
+ {
+  "gpuClass": "RTX 4060",
+  "vramGB": 8,
+  "bandwidthGBs": 272,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 58,
+   "high": 60
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "bandwidth-scaled from a sibling card"
+ },
+ {
+  "gpuClass": "RTX 4060",
+  "vramGB": 8,
+  "bandwidthGBs": 272,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 42,
+   "high": 46
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 4070",
+  "vramGB": 12,
+  "bandwidthGBs": 504,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 97,
+   "high": 100
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "bandwidth-scaled from a sibling card"
+ },
+ {
+  "gpuClass": "RTX 4070",
+  "vramGB": 12,
+  "bandwidthGBs": 504,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 70,
+   "high": 77
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 4070",
+  "vramGB": 12,
+  "bandwidthGBs": 504,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 42,
+   "high": 45
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 183,
+   "high": 189
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 132,
+   "high": 146
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 79,
+   "high": 85
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 36,
+   "high": 40
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.19-0.21; ~19-20 GB weights, short context only on 24 GB"
+ },
+ {
+  "gpuClass": "RTX 5070",
+  "vramGB": 12,
+  "bandwidthGBs": 672,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 124,
+   "high": 128
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 5070",
+  "vramGB": 12,
+  "bandwidthGBs": 672,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 90,
+   "high": 99
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 5070",
+  "vramGB": 12,
+  "bandwidthGBs": 672,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 54,
+   "high": 58
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 179,
+   "high": 185
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 129,
+   "high": 142
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 78,
+   "high": 83
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 291,
+   "high": 300
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "llama-bench tg128, FA on"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 210,
+   "high": 231
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B)"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 126,
+   "high": 135
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 57,
+   "high": 63
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.19-0.21; ~19-20 GB weights, short context only on 24 GB"
+ },
+ {
+  "gpuClass": "RX 7900 XTX",
+  "vramGB": 24,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 170,
+   "high": 191
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/10879",
+   "https://github.com/ggml-org/llama.cpp/discussions/15021"
+  ],
+  "note": "llama-bench tg128, FA on (low end = ROCm 170 t/s base, high end = Vulkan 191)"
+ },
+ {
+  "gpuClass": "RX 7900 XTX",
+  "vramGB": 24,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B or Llama 3.1 8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 119,
+   "high": 147
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/10879",
+   "https://github.com/ggml-org/llama.cpp/discussions/15021",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: Llama-2-7B Q4_0 tg128 x 0.70-0.77 (file-size ratio, checked against 4090 measured 8B) (low end = ROCm 170 t/s base, high end = Vulkan 191)"
+ },
+ {
+  "gpuClass": "RX 7900 XTX",
+  "vramGB": 24,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 71,
+   "high": 86
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/10879",
+   "https://github.com/ggml-org/llama.cpp/discussions/15021",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.42-0.45; ~9 GB weights (low end = ROCm 170 t/s base, high end = Vulkan 191)"
+ },
+ {
+  "gpuClass": "RX 7900 XTX",
+  "vramGB": 24,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 32,
+   "high": 40
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/10879",
+   "https://github.com/ggml-org/llama.cpp/discussions/15021",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "estimate: x 0.19-0.21; ~19-20 GB weights, short context only on 24 GB (low end = ROCm 170 t/s base, high end = Vulkan 191)"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "8B (Llama-3 class)",
+  "quant": "Q4_K_XL",
+  "decodeTokS": {
+   "low": 119,
+   "high": 131
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/",
+   "https://www.localscore.ai/"
+  ],
+  "note": "measured: 131 at 4K depth, 119 at 8K (hardware-corner); 120 (LocalScore Llama 3.1 8B Q4_K_M best row)"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "14B",
+  "quant": "Q4_K_XL",
+  "decodeTokS": {
+   "low": 69,
+   "high": 83
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/",
+   "https://www.localscore.ai/"
+  ],
+  "note": "measured: 82.8 at 4K (hardware-corner), 68.8 Qwen2.5-14B Q4_K_M (LocalScore)"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "32B dense",
+  "quant": "Q4_K_XL",
+  "decodeTokS": {
+   "low": 34,
+   "high": 39
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "measured 38.9 at 4K, 33.8 at 16K"
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen2.5 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 101,
+   "high": 101
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://techfuelhq.com/self-hosted/ollama-vs-llamacpp-rtx-5080-2026/"
+  ],
+  "note": "measured, llama.cpp b10507"
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "Ollama",
+  "modelClass": "qwen-14b",
+  "model": "Qwen2.5 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 99,
+   "high": 99
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://techfuelhq.com/self-hosted/ollama-vs-llamacpp-rtx-5080-2026/"
+  ],
+  "note": "measured, Ollama 0.32.1"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen2.5-coder-32b",
+  "model": "Qwen2.5-Coder 32B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 28,
+   "high": 33
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "reddit r/LocalLLaMA 2024-11 via search; 275-350 W, 32K ctx; low confidence (not opened directly)"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 196,
+   "high": 271
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621",
+   "https://www.hardware-corner.net/rtx-4090-llm-benchmarks/"
+  ],
+  "note": "198 baseline / 271 with CUDA graph opt (2025-11); 196 at 4K depth"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 247,
+   "high": 352
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621"
+  ],
+  "note": "247 baseline / 352 optimized"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3.5-35b-a3b",
+  "model": "Qwen3.5-35B-A3B",
+  "quant": "UD-Q4_K_XL",
+  "decodeTokS": {
+   "low": 194,
+   "high": 194
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/19890"
+  ],
+  "note": "2026-02, CUDA 13"
+ },
+ {
+  "gpuClass": "RTX 4090",
+  "vramGB": 24,
+  "bandwidthGBs": 1008,
+  "engine": "llama.cpp",
+  "modelClass": "gpt-oss-20b",
+  "model": "gpt-oss-20b",
+  "quant": "MXFP4",
+  "decodeTokS": {
+   "low": 232,
+   "high": 272
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621"
+  ],
+  "note": ""
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "llama.cpp",
+  "modelClass": "gpt-oss-20b",
+  "model": "gpt-oss-20b",
+  "quant": "MXFP4",
+  "decodeTokS": {
+   "low": 329,
+   "high": 419
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621"
+  ],
+  "note": ""
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "gpt-oss-20b",
+  "model": "gpt-oss-20b",
+  "quant": "MXFP4",
+  "decodeTokS": {
+   "low": 222,
+   "high": 239
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://techfuelhq.com/self-hosted/ollama-vs-llamacpp-rtx-5080-2026/"
+  ],
+  "note": ""
+ },
+ {
+  "gpuClass": "RTX 5080",
+  "vramGB": 16,
+  "bandwidthGBs": 960,
+  "engine": "Ollama",
+  "modelClass": "gpt-oss-20b",
+  "model": "gpt-oss-20b",
+  "quant": "MXFP4",
+  "decodeTokS": {
+   "low": 196,
+   "high": 196
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://techfuelhq.com/self-hosted/ollama-vs-llamacpp-rtx-5080-2026/"
+  ],
+  "note": "13-22% below llama-server"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "gpt-oss-20b",
+  "model": "gpt-oss-20b",
+  "quant": "MXFP4",
+  "decodeTokS": {
+   "low": 199,
+   "high": 234
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621",
+   "https://github.com/ggml-org/llama.cpp/discussions/15013"
+  ],
+  "note": "estimate: 4090 measured x 0.86 (3090/4090 Llama-2-7B tg ratio)"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "UD-Q4_K_M",
+  "decodeTokS": {
+   "low": 167,
+   "high": 173
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://insiderllm.com/guides/qwen-4-35b-a3b-rtx-3090-3060/"
+  ],
+  "note": "measured d0..8K, -ngl 99 -fa 1, 21.2 GiB"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen4-35b-a3b",
+  "model": "Qwen4-35B-A3B",
+  "quant": "UD-Q4_K_M",
+  "decodeTokS": {
+   "low": 121,
+   "high": 127
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://insiderllm.com/guides/qwen-4-35b-a3b-rtx-3090-3060/"
+  ],
+  "note": "measured; MTP in llama-server gave 101-133 (no reliable gain)"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 150,
+   "high": 190
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/17621",
+   "https://github.com/ggml-org/llama.cpp/discussions/15013",
+   "https://insiderllm.com/guides/qwen-4-35b-a3b-rtx-3090-3060/"
+  ],
+  "note": "estimate: 4090 measured 198-271 x 0.86, cross-checked with 3090 Qwen3.6-35B-A3B 173"
+ },
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "UD-Q4_K_M/XL hybrid",
+  "decodeTokS": {
+   "low": 39,
+   "high": 52
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://insiderllm.com/guides/qwen-4-35b-a3b-rtx-3090-3060/",
+   "https://github.com/Niko1221/Strata/blob/main/docs/QWEN36.md"
+  ],
+  "note": "experts partly in RAM (-ncmoe 24-28); depends on CPU/RAM"
+ },
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "llama.cpp",
+  "modelClass": "qwen4-35b-a3b",
+  "model": "Qwen4-35B-A3B",
+  "quant": "UD-Q4_K_M hybrid",
+  "decodeTokS": {
+   "low": 33,
+   "high": 34
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://insiderllm.com/guides/qwen-4-35b-a3b-rtx-3090-3060/"
+  ],
+  "note": "-ncmoe 24, 11.3 GiB VRAM, 32 GB RAM, PCIe 3.0"
+ },
+ {
+  "gpuClass": "RX 7900 XTX",
+  "vramGB": 24,
+  "bandwidthGBs": 960,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 150,
+   "high": 230
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/10879",
+   "https://github.com/ggml-org/llama.cpp/discussions/17621",
+   "https://forum.radxa.com/t/llama-cpp-benchmarks/27813/17"
+  ],
+  "note": "estimate: 7900 XTX Llama-2-7B tg 170-191 x (4090 MoE/7B ratio 1.05-1.2); one measured 57.6 on an Arm host board is an outlier"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3.6-27b-dense",
+  "model": "Qwen3.6-27B (dense)",
+  "quant": "Q4_K_M MTP GGUF",
+  "decodeTokS": {
+   "low": 48,
+   "high": 66
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://raw.githubusercontent.com/dmore/club-3090-recipes-serving-llm-cuda-rtx3090/master/BENCHMARKS.md"
+  ],
+  "note": "llama.cpp MTP builds; 21 without MTP (Q5_K_XL)"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "vLLM",
+  "modelClass": "qwen3.6-27b-dense",
+  "model": "Qwen3.6-27B (dense)",
+  "quant": "AutoRound INT4, MTP n=3-5",
+  "decodeTokS": {
+   "low": 60,
+   "high": 100
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://raw.githubusercontent.com/dmore/club-3090-recipes-serving-llm-cuda-rtx3090/master/BENCHMARKS.md",
+   "https://alexander-ollman.github.io/qwen3.6-on-rtx3090/qwen3.6-on-rtx3090.html"
+  ],
+  "note": "nightly vLLM + community patches; ~32 without MTP"
+ },
+ {
+  "gpuClass": "Apple M1",
+  "vramGB": 8,
+  "bandwidthGBs": 68,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 14.2,
+   "high": 14.2
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M1",
+  "vramGB": 8,
+  "bandwidthGBs": 68,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 10,
+   "high": 11
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M1 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 35.5,
+   "high": 36.4
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M1 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 25,
+   "high": 28
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M1 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 15,
+   "high": 16
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M1 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 54.6,
+   "high": 61.2
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M1 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 38,
+   "high": 47
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M1 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 23,
+   "high": 28
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M1 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 10,
+   "high": 13
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.19-0.21; needs >=32 GB"
+ },
+ {
+  "gpuClass": "Apple M1 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 44,
+   "high": 67
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167",
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "estimate: x 0.8-1.1; needs >=24 GB, low confidence; MLX (LM Studio) may be faster on MoE"
+ },
+ {
+  "gpuClass": "Apple M2",
+  "vramGB": 8,
+  "bandwidthGBs": 100,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 21.9,
+   "high": 21.9
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M2",
+  "vramGB": 8,
+  "bandwidthGBs": 100,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 15,
+   "high": 17
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M2 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 37.9,
+   "high": 38.9
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M2 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 27,
+   "high": 30
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M2 Pro",
+  "vramGB": 16,
+  "bandwidthGBs": 200,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 16,
+   "high": 18
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M2 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 61,
+   "high": 66
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M2 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 43,
+   "high": 51
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M2 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 26,
+   "high": 30
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M2 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 12,
+   "high": 14
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.19-0.21; needs >=32 GB"
+ },
+ {
+  "gpuClass": "Apple M2 Max",
+  "vramGB": 32,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 49,
+   "high": 73
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167",
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "estimate: x 0.8-1.1; needs >=24 GB, low confidence; MLX (LM Studio) may be faster on MoE"
+ },
+ {
+  "gpuClass": "Apple M3",
+  "vramGB": 8,
+  "bandwidthGBs": 100,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 21.3,
+   "high": 21.3
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M3",
+  "vramGB": 8,
+  "bandwidthGBs": 100,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 15,
+   "high": 16
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M3 Pro",
+  "vramGB": 18,
+  "bandwidthGBs": 150,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 30.7,
+   "high": 30.7
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M3 Pro",
+  "vramGB": 18,
+  "bandwidthGBs": 150,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 21,
+   "high": 24
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M3 Pro",
+  "vramGB": 18,
+  "bandwidthGBs": 150,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 13,
+   "high": 14
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M3 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 56.6,
+   "high": 66.3
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M3 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 40,
+   "high": 51
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M3 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 24,
+   "high": 30
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M3 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 11,
+   "high": 14
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.19-0.21; needs >=32 GB"
+ },
+ {
+  "gpuClass": "Apple M3 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 400,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 45,
+   "high": 73
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167",
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "estimate: x 0.8-1.1; needs >=24 GB, low confidence; MLX (LM Studio) may be faster on MoE"
+ },
+ {
+  "gpuClass": "Apple M4",
+  "vramGB": 16,
+  "bandwidthGBs": 120,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 24.1,
+   "high": 24.1
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M4",
+  "vramGB": 16,
+  "bandwidthGBs": 120,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 17,
+   "high": 19
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M4",
+  "vramGB": 16,
+  "bandwidthGBs": 120,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 10,
+   "high": 11
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M4 Pro",
+  "vramGB": 24,
+  "bandwidthGBs": 273,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 49.6,
+   "high": 50.7
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M4 Pro",
+  "vramGB": 24,
+  "bandwidthGBs": 273,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 35,
+   "high": 39
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M4 Pro",
+  "vramGB": 24,
+  "bandwidthGBs": 273,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 21,
+   "high": 23
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M4 Pro",
+  "vramGB": 24,
+  "bandwidthGBs": 273,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 40,
+   "high": 56
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167",
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "estimate: x 0.8-1.1; needs >=24 GB, low confidence; MLX (LM Studio) may be faster on MoE"
+ },
+ {
+  "gpuClass": "Apple M4 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 546,
+  "engine": "llama.cpp",
+  "modelClass": "llama-2-7b-ref",
+  "model": "Llama-2-7B (reference)",
+  "quant": "Q4_0",
+  "decodeTokS": {
+   "low": 70,
+   "high": 83.1
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "unified memory GB shown is a typical config, not a requirement; range = GPU core variants"
+ },
+ {
+  "gpuClass": "Apple M4 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 546,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 49,
+   "high": 64
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.70-0.77"
+ },
+ {
+  "gpuClass": "Apple M4 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 546,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-14b",
+  "model": "Qwen 14B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 29,
+   "high": 37
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.42-0.45"
+ },
+ {
+  "gpuClass": "Apple M4 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 546,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 13,
+   "high": 17
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167"
+  ],
+  "note": "estimate: x 0.19-0.21; needs >=32 GB"
+ },
+ {
+  "gpuClass": "Apple M4 Max",
+  "vramGB": 36,
+  "bandwidthGBs": 546,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 56,
+   "high": 91
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/discussions/4167",
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "estimate: x 0.8-1.1; needs >=24 GB, low confidence; MLX (LM Studio) may be faster on MoE"
+ },
+ {
+  "gpuClass": "Apple M5 Max",
+  "vramGB": 128,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "Q8",
+  "decodeTokS": {
+   "low": 87,
+   "high": 105
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": "93 plain, 105 with MTP"
+ },
+ {
+  "gpuClass": "Apple M5 Max",
+  "vramGB": 128,
+  "bandwidthGBs": null,
+  "engine": "MLX",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "8-bit",
+  "decodeTokS": {
+   "low": 79,
+   "high": 85
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/stared/benching-local-llms-on-apple-silicon"
+  ],
+  "note": ""
+ },
+ {
+  "gpuClass": "CPU only (dual-channel DDR5)",
+  "vramGB": 0,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-7b-8b",
+  "model": "Qwen 7B/8B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 8,
+   "high": 14
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/issues/19480",
+   "https://github.com/Niko1221/Strata/blob/main/docs/MAC.md"
+  ],
+  "note": "estimate: ~60-70 GB/s effective / ~5 GB per token"
+ },
+ {
+  "gpuClass": "CPU only (dual-channel DDR5)",
+  "vramGB": 0,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "qwen-32b-dense",
+  "model": "Qwen 32B (dense)",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 3,
+   "high": 4
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/ggml-org/llama.cpp/issues/19480"
+  ],
+  "note": "measured 3.54 (Ryzen AI 9 HX 370, DDR5-5600, Ollama)"
+ },
+ {
+  "gpuClass": "CPU only (dual-channel DDR5)",
+  "vramGB": 0,
+  "bandwidthGBs": null,
+  "engine": "llama.cpp",
+  "modelClass": "qwen3-30b-a3b",
+  "model": "Qwen3-30B-A3B",
+  "quant": "Q4_K_M",
+  "decodeTokS": {
+   "low": 15,
+   "high": 30
+  },
+  "estimated": true,
+  "date": "2026-12-16",
+  "sources": [
+   "https://forum.radxa.com/t/llama-cpp-benchmarks/27813/17",
+   "https://github.com/ggml-org/llama.cpp/issues/19480"
+  ],
+  "note": "estimate; measured 16.8 on an 8-thread Arm SoC; 80B-A3B measured 7.7"
+ },
+ {
+  "gpuClass": "RTX 3090",
+  "vramGB": 24,
+  "bandwidthGBs": 936,
+  "engine": "Strata",
+  "modelClass": "qwen4-35b-a3b",
+  "model": "Qwen4-35B-A3B",
+  "quant": "UD-Q4_K_M + MTP drafter",
+  "decodeTokS": {
+   "low": 144,
+   "high": 144
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md"
+  ],
+  "note": "community row 2026-12-04, 0.1.73; prefill 4.1-4.4K; speed only"
+ },
+ {
+  "gpuClass": "RTX 3060",
+  "vramGB": 12,
+  "bandwidthGBs": 360,
+  "engine": "Strata",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "UD-Q4_K_XL hybrid",
+  "decodeTokS": {
+   "low": 58,
+   "high": 64
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/QWEN36.md",
+   "https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md"
+  ],
+  "note": "plain; llama.cpp on same box 41-52; MTP adds up to ~1.6x per doc"
+ },
+ {
+  "gpuClass": "RTX 5070",
+  "vramGB": 12,
+  "bandwidthGBs": 672,
+  "engine": "Strata",
+  "modelClass": "qwen3.8-flash-next",
+  "model": "Qwen3.8-Flash-Next",
+  "quant": "Q2_0 .. IQ3_S",
+  "decodeTokS": {
+   "low": 53,
+   "high": 94
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md"
+  ],
+  "note": "old engine 0.1.26 (2026-10), 64 GB RAM"
+ },
+ {
+  "gpuClass": "RTX 4070",
+  "vramGB": 12,
+  "bandwidthGBs": 504,
+  "engine": "Strata",
+  "modelClass": "qwen3.8-flash-next",
+  "model": "Qwen3.8-Flash-Next",
+  "quant": "IQ2_XS",
+  "decodeTokS": {
+   "low": 48,
+   "high": 48
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md"
+  ],
+  "note": "modified local build"
+ },
+ {
+  "gpuClass": "RTX 5060 Ti",
+  "vramGB": 16,
+  "bandwidthGBs": null,
+  "engine": "Strata",
+  "modelClass": "qwen3.8-flash-next",
+  "model": "Qwen3.8-Flash-Next",
+  "quant": "IQ3_S",
+  "decodeTokS": {
+   "low": 48,
+   "high": 48
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md"
+  ],
+  "note": "WSL2, single run"
+ },
+ {
+  "gpuClass": "RX 9070 XT",
+  "vramGB": 16,
+  "bandwidthGBs": null,
+  "engine": "Strata",
+  "modelClass": "qwen4-35b-a3b",
+  "model": "Qwen4-35B-A3B",
+  "quant": "UD-Q4_K_XL / UD-IQ3_XXS",
+  "decodeTokS": {
+   "low": 113,
+   "high": 155
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md"
+  ],
+  "note": "short chat 113-122, agent 147-155, ROCm 7.2.4"
+ },
+ {
+  "gpuClass": "Radeon AI PRO R9700",
+  "vramGB": 32,
+  "bandwidthGBs": null,
+  "engine": "Strata",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "UD-Q4_K_XL",
+  "decodeTokS": {
+   "low": 118,
+   "high": 184
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/QWEN36.md"
+  ],
+  "note": "118 plain, 184 with --mtp 2; llama.cpp HIP same card 82"
+ },
+ {
+  "gpuClass": "Apple M5 Max",
+  "vramGB": 128,
+  "bandwidthGBs": null,
+  "engine": "Strata",
+  "modelClass": "qwen3.8-flash-next",
+  "model": "Qwen3.8-Flash-Next",
+  "quant": "Q2_0/IQ3_XXS/IQ3_S, MTP",
+  "decodeTokS": {
+   "low": 94,
+   "high": 120
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/MAC.md"
+  ],
+  "note": "74-87 without MTP; llama.cpp 45-57 on same Mac"
+ },
+ {
+  "gpuClass": "Apple M4 (Mac mini 32 GB)",
+  "vramGB": 32,
+  "bandwidthGBs": null,
+  "engine": "Strata",
+  "modelClass": "qwen3.8-flash-next",
+  "model": "Qwen3.8-Flash-Next",
+  "quant": "Q2_0/IQ3_XXS streamed from SSD",
+  "decodeTokS": {
+   "low": 8,
+   "high": 14
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/Niko1221/Strata/blob/main/docs/MAC.md"
+  ],
+  "note": "experts stream from SSD; M1 Max 34 GB 7.9"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "Basalt",
+  "modelClass": "qwen4-35b-a3b",
+  "model": "Qwen4-35B-A3B",
+  "quant": "NVFP4 pack",
+  "decodeTokS": {
+   "low": 313,
+   "high": 445
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md"
+  ],
+  "note": "313 drafter off, 392 MTP, 445 DFlash2 (conversation); structured output up to 1080; prefill 31-33K tok/s"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "Basalt",
+  "modelClass": "qwen3.6-35b-a3b",
+  "model": "Qwen3.6-35B-A3B",
+  "quant": "NVFP4 (21.1 GiB) + MTP",
+  "decodeTokS": {
+   "low": 503,
+   "high": 544
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/jesdga95/basalt/blob/main/docs/models/qwen36-35b-a3b.md"
+  ],
+  "note": "conversation 544, prose 503, structured 1005; prefill 25.5K"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "Basalt",
+  "modelClass": "qwen3.8-27b-dense",
+  "model": "Qwen3.8-27B (dense)",
+  "quant": "NVFP4 + block drafter",
+  "decodeTokS": {
+   "low": 90,
+   "high": 262
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/jesdga95/basalt/blob/main/docs/models/qwen38-27b.md"
+  ],
+  "note": "90 plain, 262 drafted conversation, 194 prose; 16 GiB VRAM"
+ },
+ {
+  "gpuClass": "RTX 5060 Ti",
+  "vramGB": 16,
+  "bandwidthGBs": null,
+  "engine": "Basalt",
+  "modelClass": "gemma-4-26b-a4b",
+  "model": "Gemma 4 26B-A4B",
+  "quant": "pack, drafting, 24/128 experts in RAM",
+  "decodeTokS": {
+   "low": 128,
+   "high": 218
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/jesdga95/basalt/blob/main/docs/models/gemma4.md"
+  ],
+  "note": "no Qwen speed figure for 16 GB cards published"
+ },
+ {
+  "gpuClass": "RTX 5090",
+  "vramGB": 32,
+  "bandwidthGBs": 1792,
+  "engine": "Basalt",
+  "modelClass": "gemma-4-26b-a4b",
+  "model": "Gemma 4 26B-A4B",
+  "quant": "pack, drafting",
+  "decodeTokS": {
+   "low": 380,
+   "high": 705
+  },
+  "estimated": false,
+  "date": "2026-12-16",
+  "sources": [
+   "https://github.com/jesdga95/basalt/blob/main/docs/models/gemma4.md"
+  ],
+  "note": "conversation 438"
+ }
+]
