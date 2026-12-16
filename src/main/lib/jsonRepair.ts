@@ -1,0 +1,225 @@
+/* ============================================================
+   JSON repair for local-model replies (M3). Small local models
+   answer with prose, code fences or unbalanced JSON; the loop
+   needs exactly one JSON object per turn.
+
+   Pure module: no electron, no I/O, importable from
+   scripts/test-guards.mjs.
+   ============================================================ */
+import type { AllowedToolName } from '../../shared/contracts/agent'
+
+export type AgentReply =
+  | { kind: 'tool'; name: AllowedToolName; args: Record<string, unknown> }
+  | { kind: 'answer'; text: string }
+
+/** System message for the single repair retry (plan: one retry, then fatal). */
+export const CORRECTIVE_SYSTEM_MESSAGE =
+  'Your previous reply was not a single valid JSON object. ' +
+  'Reply again with exactly one JSON object and nothing else - no prose, no markdown, no code fences: ' +
+  'either {"tool": "<name>", "args": {...}} or {"answer": "<final text>"}. ' +
+  'Do not explain, do not apologize, do not repeat the previous reply.'
+
+/** Row 48 part 5: the system message of the ONE smaller-edits retry when a
+    reply was cut by the token limit while writing a big file (the loop asks
+    for edit_file chunks, and raises the agent turn tokens when the window
+    allows). */
+export const SMALLER_EDITS_SYSTEM_MESSAGE =
+  'Your previous reply was cut off by the token limit while it was writing a large file. ' +
+  'Do not write the whole file in one reply: use edit_file with small chunks (one change per call, or a few edits per call), ' +
+  'or write_file with the first part of the file and continue it in the next reply. ' +
+  'Reply with exactly one JSON object and nothing else.'
+
+/** Removes markdown code fences (```json ... ``` and bare ```). */
+export function stripCodeFences(text: string): string {
+  return text.replace(/```[a-zA-Z0-9_-]*[ \t]*\n?/g, '').replace(/```/g, '')
+}
+
+/**
+ * First balanced JSON object in the text, string- and escape-aware.
+ * Returns null when there is none or the braces never balance.
+ */
+export function extractFirstJsonObject(text: string): string | null {
+  let depth = 0
+  let start = -1
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') {
+      inStr = true
+      continue
+    }
+    if (c === '{') {
+      if (depth === 0) start = i
+      depth++
+    } else if (c === '}') {
+      depth--
+      if (depth === 0 && start >= 0) return text.slice(start, i + 1)
+      if (depth < 0) return null
+    }
+  }
+  return null
+}
+
+/**
+ * Parses one model reply into a tool call or a final answer, validated
+ * against the tool schema: known tool names only, and only tools the
+ * allowed list carries. Row 26 (§4.3): the allowed list also carries the
+ * enabled MCP tool names (mcp__<server>__<tool>), so the parameter is the
+ * widened AllowedToolName, not the fixed ToolName union - the list decides,
+ * a name outside it is still refused. Returns null when the reply is not
+ * recoverable (the loop then sends CORRECTIVE_SYSTEM_MESSAGE and retries).
+ * Row 48 part 5: this function keeps the strict contract (a JSON object or
+ * null); the prose acceptance lives in parseAgentReplyWithProse below.
+ */
+export function parseAgentReply(text: string, allowedTools: AllowedToolName[]): AgentReply | null {
+  // row 42 (part 24): extract from the reply AS IT STANDS first. The model
+  // can legitimately carry ``` fences inside its answer string (a fenced
+  // block in the final answer); stripping fences from the whole message
+  // before parsing would eat those markers, and the answer would reach the
+  // run card without them. The stripped form stays as the fallback, so
+  // every reply the old order accepted still parses the same way.
+  for (const candidate of [text, stripCodeFences(text)]) {
+    const raw = extractFirstJsonObject(candidate)
+    if (raw === null) continue
+    let obj: unknown
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      continue // the next candidate
+    }
+    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return null
+    const reply = validateReplyObject(obj as Record<string, unknown>, allowedTools)
+    if (reply) return reply
+    return null
+  }
+  return null
+}
+
+/** Validates one parsed JSON object into a reply: a non-empty 'answer' wins,
+    else a 'tool' name inside the allowed list with an optional object args.
+    null when the object is neither (shared by parseAgentReply and
+    parseAgentReplyWithProse, one definition). */
+function validateReplyObject(o: Record<string, unknown>, allowedTools: AllowedToolName[]): AgentReply | null {
+  if (typeof o['answer'] === 'string' && (o['answer'] as string).trim().length > 0) {
+    return { kind: 'answer', text: o['answer'] as string }
+  }
+  // row 52: the native function-call shape some models fall back to
+  // ({"name": "<tool>", "arguments": {...}}, arguments also as a JSON
+  // string, as in a Qwen <tool_call> tag) is the same call; the name must
+  // still be an allowed tool, so a quoted package.json never matches
+  if (typeof o['tool'] !== 'string' && typeof o['name'] === 'string' && allowedTools.includes(o['name'] as AllowedToolName)) {
+    let native = o['arguments'] ?? o['parameters']
+    if (typeof native === 'string') {
+      try { native = JSON.parse(native) } catch { return null }
+    }
+    if (native === null || typeof native !== 'object' || Array.isArray(native)) return null
+    return { kind: 'tool', name: o['name'] as AllowedToolName, args: native as Record<string, unknown> }
+  }
+  const name = o['tool']
+  if (typeof name !== 'string') return null
+  if (!allowedTools.includes(name as AllowedToolName)) return null
+  const args = o['args']
+  if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) return null
+  return { kind: 'tool', name: name as AllowedToolName, args: (args ?? {}) as Record<string, unknown> }
+}
+
+/* ---------------- row 48 part 5: the prose acceptance ---------------- */
+
+/** All balanced top-level JSON objects in the text, in order, string- and
+    escape-aware (the extractFirstJsonObject scan, collecting every object:
+    text before/after the first object and a second object both stay).
+    Pure: no I/O, no electron. */
+export function extractAllJsonObjects(text: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let start = -1
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') {
+      inStr = true
+      continue
+    }
+    if (c === '{') {
+      if (depth === 0) start = i
+      depth++
+    } else if (c === '}') {
+      depth--
+      if (depth === 0 && start >= 0) {
+        out.push(text.slice(start, i + 1))
+        start = -1
+      }
+      if (depth < 0) break
+    }
+  }
+  return out
+}
+
+export type ProseParse =
+  | { kind: 'reply'; reply: AgentReply }
+  /** No JSON object at all and no tool/answer attempt marker: the text IS
+      the final answer (row 48 part 5: the prose follow-up that used to die
+      on 'not a single valid JSON object'). */
+  | { kind: 'prose'; text: string }
+  /** A tool-call or answer attempt that did not parse or validate: the only
+      shape that keeps the repair retry (row 48 part 5). */
+  | { kind: 'broken' }
+
+/** An attempted call the model started but did not complete: '{"tool"' or
+    '{"answer"' in any whitespace form, broken or not. Review row 48 (F5):
+    also the other shapes a tool call arrives in - a "tool" key that is not
+    the first one ('{"args": {...}, "tool": "write_file"'), the native
+    function-call shape ('{"name": "write_file", "arguments": ...}') and the
+    Qwen/Hermes tag ('<tool_call>', '<function=') - so a broken call keeps the
+    repair retry instead of becoming a 'final answer' of raw JSON. A bare
+    '{"name": ...}' (a package.json quoted in prose) is NOT an attempt.
+    Row 52: the XML call shape ('<invoke name="list_files">', '<function_calls>')
+    a model may fall back to is an attempt too (seen live with qwen4: the
+    reply carried an invented tool result after it and ended the run). */
+const ATTEMPT_RE = /\{\s*"(tool|answer)"\s*:|[{,]\s*"tool"\s*:\s*"|\{\s*"name"\s*:\s*"[^"]*"\s*,\s*"(arguments|args|parameters)"\s*:|<tool_call>|<function=|<invoke\s+name=|<function_calls>/
+
+/**
+ * Row 48 part 5: the parse the loop's turn decision uses. Order:
+ * 1. every balanced object of both candidates (as it stands, then fence-
+ *    stripped) is parsed; the FIRST one that validates as a tool call (name
+ *    inside allowedTools) or a non-empty answer wins - text before/after it
+ *    and further objects are ignored (R26: the first complete tool object).
+ * 2. no valid object but an attempt marker ('{"tool"' / '{"answer"'): broken
+ *    - the repair retry fires, and a second failure is the fatal error.
+ * 3. no JSON object at all and no marker: prose - the trimmed text is the
+ *    final answer (as if {"answer": text}).
+ * An empty text is broken: a retry can still produce a real reply.
+ */
+export function parseAgentReplyWithProse(text: string, allowedTools: AllowedToolName[]): ProseParse {
+  for (const candidate of [text, stripCodeFences(text)]) {
+    for (const raw of extractAllJsonObjects(candidate)) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        continue
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      const reply = validateReplyObject(parsed as Record<string, unknown>, allowedTools)
+      if (reply) return { kind: 'reply', reply }
+    }
+  }
+  if (ATTEMPT_RE.test(text) || ATTEMPT_RE.test(stripCodeFences(text))) return { kind: 'broken' }
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return { kind: 'broken' }
+  return { kind: 'prose', text: trimmed }
+}

@@ -1,0 +1,6 @@
+node_modules/
+out/
+release/
+tests/fixtures/
+*.log
+.DS_Store

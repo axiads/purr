@@ -1,0 +1,1610 @@
+/* ============================================================
+   Row 43 (explorer-editor): the right-panel Explorer tree and
+   the internal editor (tab strip + text editor + read-only
+   previews). Module pattern of settingsView/setupView: main.ts
+   injects the hooks it owns (session, toast, persistence,
+   attach-to-context, the row 34 A2 expand geometry); this
+   module owns the tree state, the tab state and the DOM of its
+   two sections. Frozen visual language only: existing classes
+   and CSS variables, the row 43 structural classes (.etree-*,
+   .etab*, .e*) reuse the frozen tokens. Zero dependencies: the
+   colouring is highlight.ts, the icons are fileIcons.ts.
+   ============================================================ */
+import { renderCodeTokens } from './highlight'
+import { fileIcon, fileIconSvg, folderIcon, treeChevronSvg } from './fileIcons'
+import { shouldShowGeneratedNotice } from '../../shared/generatedFile'
+import { treeStatusGlyph, treeStatusSeverity } from '../../shared/scm'
+import { afterRunTarget, parseProjectViewSessionId, type FolderAction, type FolderMenuItem } from '../../shared/layoutUx'
+
+const api = window.purr
+
+/** The slice of the Session this module reads/writes (main.ts's
+    Session structurally satisfies it; editorTabs/editorActive are
+    the row 43 part 2 persisted tabs). */
+export interface ExplorerSession {
+  id: string
+  workFolder: string | null
+  files: string[]
+  editorTabs?: string[] | null
+  editorActive?: string | null
+  /** row 45 part 2: the editor's word wrap, remembered per session */
+  editorWrap?: boolean
+  messages?: Array<{ kind?: string; agentRunId?: string | null }>
+}
+
+export interface ExplorerEditorHooks {
+  getSession(): ExplorerSession | null
+  toast(msg: string, icon?: string): void
+  schedulePersist(): void
+  /** the persisted state must carry the work folder before an explorer
+      call reads it from main (the 300ms persist debounce) */
+  flushPersist(): Promise<void>
+  /** what '+ Add' does for absolute paths (main.ts owns the file list) */
+  attachFiles(absPaths: string[]): void
+  setRightView(mode: 'normal' | 'canvas' | 'editor'): void
+  /** true while the canvas or the editor view owns the right panel */
+  isRightViewOpen(): boolean
+  openEditorView(): void
+  closeEditorView(): void
+  toggleEditorExpand(): void
+  isEditorExpanded(): boolean
+  /** row 47 part 1: the project view shows a project's folder through a
+      pseudo session; opening or attaching a file first selects (or
+      creates) a real session in that project */
+  ensureSession(): void
+  /** row 47 part 6: the Explorer root row's folder menu and its actions
+      (main.ts owns the session's work folder) */
+  folderMenu(): FolderMenuItem[]
+  folderAction(action: FolderAction): void
+  /** row 59 part 2: the 'Choose folder' of a folder main refused (never
+      approved through the picker): the picker again, then a refresh */
+  chooseFolderAgain(): Promise<void>
+}
+
+/* ---------------- state ---------------- */
+
+interface Tab {
+  rel: string
+  name: string
+  kind: 'text' | 'image' | 'pdf' | 'notice' | 'diff'
+  lang: string
+  /** the text as last loaded from disk (text/pdf kinds) */
+  baseline: string
+  /** the live edits, kept while the tab is not the visible one */
+  draft?: string
+  dirty: boolean
+  dataUrl?: string
+  notice?: string
+  /** the checkpoint run id of the last save; the editor's Undo covers it */
+  lastRunId?: string | null
+  /** the agent changed the file on disk while this tab had unsaved edits */
+  conflict?: boolean
+  /** row 45 part 4: the diff text of a 'diff' tab (read-only, never
+      persisted: the diff is regenerated from git on every click) */
+  diffText?: string
+  /** row 49 part 10: the wrap choice the user made for THIS tab with the
+      hidden Alt+Z toggle; undefined = automatic (wrap on, off for a
+      minified file). Never persisted: tabs come back clean (row 43). */
+  wrapExplicit?: boolean
+}
+
+let hooks: ExplorerEditorHooks | null = null
+
+let tabs: Tab[] = []
+let activeRel: string | null = null
+/** the session id whose tabs are in memory (tabs persist per session) */
+let tabsLoadedFor: string | null = null
+let tabsLoading = false
+/** the load in flight, so a file click during it waits instead of being lost */
+let tabsLoadPromise: Promise<void> | null = null
+/** Review 1 F4 (QUESTIONS.md, drafts): the session the live `tabs` belong
+    to, and the tabs of the other sessions kept in memory for the life of
+    the app, unsaved drafts included - a session switch must not drop
+    unsaved edits without the dirty-tab confirm. Never written to disk:
+    after a restart the persisted rel paths reopen clean. */
+let tabsOwner: string | null = null
+const otherSessionTabs = new Map<string, { tabs: Tab[]; activeRel: string | null }>()
+
+// tree state
+let treeFolder: string | null = null
+let expandedDirs = new Set<string>()
+const dirEntries = new Map<string, import('../../shared/contracts/types').ExplorerEntry[]>()
+let gitChanges = new Map<string, import('../../shared/contracts/types').GitChange>()
+let agentChanges = new Map<string, import('../../shared/contracts/types').GitChangeStatus>()
+let treeError: string | null = null
+/** row 59 part 2: the tree's error is main's refusal of a folder it never
+    approved; the tree then offers Choose folder (the picker) */
+let treeNeedsFolder = false
+
+// find bar state
+let highlightTimer: number | null = null
+let pendingCloseRel: string | null = null
+let ctxRel: string | null = null
+
+/** VS Code's default tab size; the row says "Tab inserts spaces"
+    without fixing a count (recorded in the run's QUESTIONS.md). */
+const EDITOR_TAB_SPACES = 4
+
+/** Row 45 part 10: the folders the tree starts with expanded (root + these
+    source folders one level, so files are visible without clicking). The
+    generated folders (EXPLORER_DIM_FOLDERS) are never auto-expanded. */
+const SOURCE_FOLDERS: ReadonlySet<string> = new Set([
+  // review 1 F8: the list the run's QUESTIONS.md names (the row's "src,
+  // public, tests, app, lib, components..."), not only its first six
+  'src', 'lib', 'app', 'test', 'tests', 'spec', 'specs', 'public', 'components',
+  'pages', 'routes', 'server', 'client', 'scripts', 'docs',
+])
+
+/** Row 45 part 10: the expansion state per work folder, kept for the life
+    of the app (switching sessions and back restores it). Not persisted to
+    disk: the tree re-derives its defaults on a restart (recorded in the
+    run's QUESTIONS.md). */
+const treeExpandMemory = new Map<string, Set<string>>()
+
+function loadTreeExpandMemory(workFolder: string): void {
+  const mem = treeExpandMemory.get(workFolder)
+  expandedDirs = mem ? new Set(mem) : new Set()
+}
+
+function rememberExpandChange(rel: string, expanded: boolean): void {
+  if (treeFolder === null) return
+  let mem = treeExpandMemory.get(treeFolder)
+  if (!mem) {
+    mem = new Set()
+    treeExpandMemory.set(treeFolder, mem)
+  }
+  if (expanded) mem.add(rel)
+  else mem.delete(rel)
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string): T | null =>
+  document.querySelector(sel) as T | null
+
+function basename(rel: string): string {
+  const i = rel.lastIndexOf('/')
+  return i >= 0 ? rel.slice(i + 1) : rel
+}
+
+function parentDir(rel: string): string {
+  const i = rel.lastIndexOf('/')
+  return i > 0 ? rel.slice(0, i) : ''
+}
+
+function emptyHint(text: string): HTMLElement {
+  const el = document.createElement('div')
+  el.className = 'empty-hint'
+  el.textContent = text
+  return el
+}
+
+/** row 50: the editor section is on screen (main.ts lays it out) */
+function editorShown(): boolean {
+  const sec = document.querySelector<HTMLElement>('#editorSection')
+  return !!sec && sec.style.display !== 'none' && sec.style.display !== ''
+}
+
+function activeTab(): Tab | null {
+  return tabs.find((t) => t.rel === activeRel) ?? null
+}
+
+/** The change of a path with the row 45 flags (untracked/conflicted): git
+    wins, the agent's checkpoints fill the gaps (part 6: "even outside
+    git") as a plain status change - an agent edit reads M. */
+function changeFor(rel: string): import('../../shared/contracts/types').GitChange | null {
+  const g = gitChanges.get(rel)
+  if (g) return g
+  const a = agentChanges.get(rel)
+  return a ? { path: rel, status: a } : null
+}
+
+/** A folder shows the dot when something below it changed (part 6). */
+function folderHasChanges(rel: string): boolean {
+  const prefix = `${rel}/`
+  for (const p of gitChanges.keys()) if (p.startsWith(prefix)) return true
+  for (const p of agentChanges.keys()) if (p.startsWith(prefix)) return true
+  return false
+}
+
+/** Row 45 part 10 (owner addition): the colour variable of the MOST SEVERE
+    change below a folder - the dot takes that colour, like VS Code. Null
+    when nothing below changed. */
+function folderGlyphColor(rel: string): string | null {
+  const prefix = `${rel}/`
+  let bestSev = 0
+  let bestColor: string | null = null
+  const consider = (c: import('../../shared/contracts/types').GitChange): void => {
+    if (!c.path.startsWith(prefix)) return
+    const sev = treeStatusSeverity(c)
+    if (sev > bestSev) {
+      bestSev = sev
+      bestColor = treeStatusGlyph(c).colorVar
+    }
+  }
+  for (const c of gitChanges.values()) consider(c)
+  for (const [path, status] of agentChanges.entries()) consider({ path, status })
+  return bestColor
+}
+
+function collectRunIds(s: ExplorerSession): string[] {
+  const ids: string[] = []
+  for (const m of s.messages ?? []) {
+    if (m && m.kind === 'run' && typeof m.agentRunId === 'string' && m.agentRunId !== '') ids.push(m.agentRunId)
+  }
+  return ids
+}
+
+/* ---------------- init ---------------- */
+
+export function initExplorerEditor(h: ExplorerEditorHooks): void {
+  hooks = h
+  wireExplorerSection()
+  wireEditorSection()
+  wireContextMenu()
+  wireDirtyConfirm()
+}
+
+function wireExplorerSection(): void {
+  $('#btnExplorerRefresh')?.addEventListener('click', () => { void refreshExplorer() })
+  // row 47 part 6: the root row's menu and the empty state's Choose folder
+  $('#btnExplorerChoose')?.addEventListener('click', () => { hooks?.folderAction('change') })
+  $('#btnExplorerRootMenu')?.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    const menu = $('#explorerFolderMenu')
+    if (menu?.classList.contains('open')) hideFolderMenu()
+    else showFolderMenu(ev.currentTarget as HTMLElement)
+  })
+  $('#explorerFolderMenu')?.addEventListener('click', (ev) => {
+    const item = (ev.target as HTMLElement).closest('[data-folder-action]') as HTMLButtonElement | null
+    if (!item || item.disabled) return
+    const action = item.dataset.folderAction as FolderAction
+    hideFolderMenu()
+    hooks?.folderAction(action)
+  })
+  const tree = $('#explorerTree')
+  tree?.addEventListener('click', (ev) => {
+    const row = (ev.target as HTMLElement).closest('.etree-row') as HTMLElement | null
+    if (!row?.dataset.rel) return
+    const rel = row.dataset.rel
+    const kind = row.dataset.kind
+    if (kind === 'dir') void toggleExpand(rel)
+    else void openEditorFile(rel)
+  })
+  // part 4: the context menu's "Add to context" item
+  tree?.addEventListener('contextmenu', (ev) => {
+    const row = (ev.target as HTMLElement).closest('.etree-row') as HTMLElement | null
+    if (row) onTreeContextMenu(ev, row)
+  })
+}
+
+function wireEditorSection(): void {
+  const strip = $('#editorTabs')
+  strip?.addEventListener('click', (ev) => {
+    const btn = (ev.target as HTMLElement).closest('.etab') as HTMLElement | null
+    const rel = btn?.dataset.rel
+    if (!btn || !rel) return
+    if ((ev.target as HTMLElement).closest('.etab-x, .etab-dot')) {
+      // row 49 part 12: the x AND the dirty dot are the close affordances
+      // (the dot shows in place of the x on a dirty tab); dirty tabs still
+      // confirm like before
+      requestCloseTab(rel)
+      return
+    }
+    if (rel !== activeRel) activateTab(rel)
+  })
+  // the row: middle-click closes a tab (dirty tabs confirm like the x)
+  strip?.addEventListener('auxclick', (ev) => {
+    if (ev.button !== 1) return
+    const btn = (ev.target as HTMLElement).closest('.etab') as HTMLElement | null
+    const rel = btn?.dataset.rel
+    if (!btn || !rel) return
+    ev.preventDefault()
+    requestCloseTab(rel)
+  })
+  $('#btnEditorAttach')?.addEventListener('click', () => {
+    const tab = activeTab()
+    if (tab) attachRelToContext(tab.rel)
+  })
+  // row 49 part 10: the Wrap button is gone (wrap is automatic, the hidden
+  // Alt+Z toggle stays in the textarea's keydown)
+  $('#btnEditorUndo')?.addEventListener('click', () => { void undoActiveSave() })
+  $('#btnEditorExpand')?.addEventListener('click', () => { hooks?.toggleEditorExpand() })
+  $('#btnEditorClose')?.addEventListener('click', () => { closeEditorViewSafe() })
+  $('#btnConflictReload')?.addEventListener('click', () => { void resolveConflict('reload') })
+  $('#btnConflictKeep')?.addEventListener('click', () => { void resolveConflict('keep') })
+  const findInput = $<HTMLInputElement>('#editorFindInput')
+  findInput?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      findInFile(ev.shiftKey ? -1 : 1)
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      toggleFindBar(false)
+    }
+  })
+  $('#btnFindPrev')?.addEventListener('click', () => { findInFile(-1) })
+  $('#btnFindNext')?.addEventListener('click', () => { findInFile(1) })
+}
+
+function wireContextMenu(): void {
+  const menu = $('#explorerCtxMenu')
+  $('#btnCtxAddToContext')?.addEventListener('click', () => {
+    const rel = ctxRel
+    hideContextMenu()
+    if (rel) attachRelToContext(rel)
+  })
+  // the menu closes on the next click elsewhere, scroll or Escape
+  document.addEventListener('click', (ev) => {
+    const folderMenu = $('#explorerFolderMenu')
+    if (!folderMenu?.contains(ev.target as HTMLElement)) hideFolderMenu()
+    if (menu?.contains(ev.target as HTMLElement)) return
+    hideContextMenu()
+  })
+  window.addEventListener('scroll', () => { hideContextMenu(); hideFolderMenu() }, true)
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { hideContextMenu(); hideFolderMenu() }
+  })
+}
+
+function wireDirtyConfirm(): void {
+  $('#btnDirtyKeep')?.addEventListener('click', () => {
+    pendingCloseRel = null
+    $('#editorDirtyModal')?.classList.remove('open')
+  })
+  $('#btnDirtyDiscard')?.addEventListener('click', () => {
+    const rel = pendingCloseRel
+    pendingCloseRel = null
+    $('#editorDirtyModal')?.classList.remove('open')
+    if (rel) closeTab(rel)
+  })
+  $('#editorDirtyModal')?.addEventListener('click', (ev) => {
+    if (ev.target === $('#editorDirtyModal')) {
+      pendingCloseRel = null
+      $('#editorDirtyModal')?.classList.remove('open')
+    }
+  })
+}
+
+/* ---------------- session sync (renderAll / switchSession) ---------------- */
+
+/** The explorer section's own visibility rule: shown when the session
+    has a work folder and no right-panel view is open. Row 45 part 10:
+    while it shows, the section takes the panel's free height and the
+    tree scrolls on its own (the panel stops being the scroller). */
+export function explorerSyncSection(): void {
+  if (!hooks) return
+  const sec = $('#explorerSection')
+  if (!sec) return
+  const s = hooks.getSession()
+  // row 47 part 6: the Explorer shows whenever no right-panel view is open;
+  // without a work folder it carries the empty state (Choose folder), the
+  // 'Work folder' section it replaces is gone
+  const hasFolder = !!s?.workFolder
+  const show = !!s && !hooks.isRightViewOpen()
+  sec.style.display = show ? '' : 'none'
+  renderFolderRoot()
+  const panel = $('#rightPanel')
+  if (!panel) return
+  if (show && hasFolder) {
+    panel.style.display = 'flex'
+    panel.style.flexDirection = 'column'
+    sec.style.flex = '1'
+    // row 45 part 4/10: the SCM panel stacks below the Explorer in the same
+    // flex column - the section keeps a usable minimum so the tree never
+    // collapses to nothing when SCM, Files and Work folder crowd the panel
+    // (the panel itself scrolls); the tree keeps its own scroll above it
+    sec.style.minHeight = '140px'
+    sec.style.display = 'flex'
+    sec.style.flexDirection = 'column'
+    const tree = $('#explorerTree')
+    if (tree) {
+      tree.style.flex = '1'
+      tree.style.minHeight = '0'
+      tree.style.overflowY = 'auto'
+    }
+  } else {
+    panel.style.display = ''
+    panel.style.flexDirection = ''
+    sec.style.flex = ''
+    sec.style.minHeight = ''
+    sec.style.flexDirection = ''
+    if (show) sec.style.display = ''
+    const tree = $('#explorerTree')
+    if (tree) {
+      tree.style.flex = ''
+      tree.style.minHeight = ''
+      tree.style.overflowY = ''
+    }
+  }
+}
+
+/** Row 47 part 6: the root row (folder icon, folder name, the full path in
+    the title, the folder menu) with a folder; the empty state (Choose
+    folder) without one. */
+function renderFolderRoot(): void {
+  const s = hooks?.getSession() ?? null
+  const root = $('#explorerRoot')
+  const empty = $('#explorerEmpty')
+  const tree = $('#explorerTree')
+  const folder = s?.workFolder ?? null
+  if (root) {
+    root.style.display = folder ? '' : 'none'
+    root.title = folder ?? ''
+    const name = $('#explorerRootName')
+    if (name) name.textContent = folder ? (basename(folder.replace(/[\\/]+$/, '')) || folder) : ''
+    const ico = $('#explorerRootIco')
+    if (ico && !ico.firstChild) ico.innerHTML = fileIconSvg(folderIcon(true), 14)
+  }
+  if (empty) {
+    empty.style.display = folder ? 'none' : 'flex'
+    // the project view always has its project's folder; a session inside a
+    // project keeps the project's folder, so the button never shows there
+    const choose = $<HTMLButtonElement>('#btnExplorerChoose')
+    if (choose) choose.disabled = !!hooks?.folderMenu().find((i) => i.action === 'change')?.disabled
+  }
+  if (tree) tree.style.display = folder ? '' : 'none'
+}
+
+function showFolderMenu(anchor: HTMLElement): void {
+  const menu = $('#explorerFolderMenu')
+  if (!menu || !hooks) return
+  for (const item of hooks.folderMenu()) {
+    const btn = menu.querySelector(`[data-folder-action="${item.action}"]`) as HTMLButtonElement | null
+    if (!btn) continue
+    btn.disabled = item.disabled
+    btn.title = item.title
+    btn.style.opacity = item.disabled ? '.45' : ''
+    btn.style.cursor = item.disabled ? 'default' : ''
+  }
+  const r = anchor.getBoundingClientRect()
+  menu.style.left = `${Math.max(4, Math.min(r.right - 190, window.innerWidth - 200))}px`
+  menu.style.top = `${Math.max(4, Math.min(r.bottom + 4, window.innerHeight - 120))}px`
+  menu.classList.add('open')
+  $('#btnExplorerRootMenu')?.setAttribute('aria-expanded', 'true')
+}
+
+function hideFolderMenu(): void {
+  $('#explorerFolderMenu')?.classList.remove('open')
+  $('#btnExplorerRootMenu')?.setAttribute('aria-expanded', 'false')
+}
+
+/** True while the shown session is the project view's pseudo session. */
+function isProjectView(s: ExplorerSession | null | undefined): boolean {
+  return !!s && parseProjectViewSessionId(s.id) !== null
+}
+
+export function explorerSyncSession(): void {
+  if (!hooks) return
+  const s = hooks.getSession()
+  explorerSyncSection()
+  if (!s || !s.workFolder) {
+    // review 1 F4: the leaving session's tabs stay in memory; nothing of
+    // them shows for a session without a work folder
+    stashLiveTabs()
+    tabsLoadedFor = null
+    treeFolder = null
+    expandedDirs.clear()
+    dirEntries.clear()
+    gitChanges = new Map()
+    agentChanges = new Map()
+    treeError = null
+    treeNeedsFolder = false
+    renderTree()
+    return
+  }
+  if (treeFolder !== s.workFolder) {
+    treeFolder = s.workFolder
+    // row 45 part 10: the expansion state is remembered per work folder;
+    // the first visit starts from the defaults refreshExplorer applies
+    loadTreeExpandMemory(s.workFolder)
+    dirEntries.clear()
+    gitChanges = new Map()
+    agentChanges = new Map()
+    treeError = null
+    treeNeedsFolder = false
+    tabsLoadedFor = null
+    renderTree()
+    void refreshExplorer()
+  }
+  if (tabsLoadedFor !== s.id && !tabsLoading) {
+    tabsLoadPromise = loadTabsForSession(s)
+  }
+}
+
+/** After an agent run finished (done/error): the row's "auto-refresh
+    after an agent run that changed files (the checkpoint list says
+    which)". Only the current session's editor reacts; another
+    session's tree refreshes when it becomes current. */
+export async function explorerAfterRun(sessionId: string, runId: string, runFolder: string | null = null): Promise<void> {
+  if (!hooks) return
+  const s = hooks.getSession()
+  // row 47 integration: the project view on the run's folder re-reads its
+  // tree (git letters, run marks); it has no tabs to reload
+  const target = afterRunTarget(s, { sessionId, workFolder: runFolder })
+  if (target === 'tree') {
+    await refreshExplorer()
+    return
+  }
+  if (!s || target !== 'session' || !s.workFolder) return
+  // review 1 F3: only THIS run's checkpoint says which open files the
+  // agent just changed; the session's colours (git + every earlier run)
+  // would flag a dirty tab the run never touched with a false conflict
+  let changes: import('../../shared/contracts/types').GitChange[]
+  try {
+    changes = (await api.explorer.runChanges({ sessionId: s.id, runIds: [runId] })).changes
+  } catch {
+    return
+  }
+  if (changes.length === 0) return // the run changed no tracked file
+  const changedNow = new Set(changes.map((c) => c.path))
+  // the tree re-reads git and every run's checkpoint (refreshExplorer)
+  await refreshExplorer()
+  if (hooks.getSession()?.id !== s.id) return
+  // open tabs on changed files: reload the clean ones, conflict bar on
+  // the dirty ones (part 3)
+  let touched = false
+  for (const tab of tabs) {
+    if (!changedNow.has(tab.rel)) continue
+    touched = true
+    if (tab.dirty) tab.conflict = true
+    else await reloadTabFromDisk(tab)
+  }
+  if (touched) {
+    renderTabs()
+    renderEditorBody()
+    renderConflictBar()
+  }
+  // row 50 (owner addition 2): the editor opens when the agent edited a
+  // file - the run's first changed file that still exists, unless the
+  // editor already shows one of the changed files (the reload above
+  // refreshed it). A run that only deleted files opens nothing.
+  const active = activeTab()
+  if (active && changedNow.has(active.rel) && editorShown()) return
+  const toOpen = changes.find((c) => c.status !== 'deleted')
+  if (toOpen && hooks.getSession()?.id === s.id) await openEditorFile(toOpen.path)
+}
+
+/* ---------------- the tree ---------------- */
+
+async function refreshExplorer(): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  const sid = s.id
+  await h.flushPersist()
+  if (h.getSession()?.id !== sid) return
+  let rootRes: { entries: import('../../shared/contracts/types').ExplorerEntry[]; error: string | null; needsFolder?: boolean }
+  let git: { available: boolean; changes: import('../../shared/contracts/types').GitChange[] } | null
+  let runRes: { changes: import('../../shared/contracts/types').GitChange[] }
+  try {
+    ;[rootRes, git, runRes] = await Promise.all([
+      api.explorer.list({ sessionId: sid, rel: '' }),
+      api.explorer.gitStatus({ sessionId: sid }),
+      api.explorer.runChanges({ sessionId: sid, runIds: collectRunIds(s), marks: true }),
+    ])
+  } catch {
+    return
+  }
+  if (h.getSession()?.id !== sid || treeFolder !== s.workFolder) return
+  treeError = rootRes.error
+  treeNeedsFolder = rootRes.needsFolder === true
+  gitChanges = new Map((git?.available ? git.changes : []).map((c) => [c.path, c]))
+  // row 47 part 3 (b): in a git repository git is the only source of the
+  // letters; the checkpoint marks apply only outside git (main returns none
+  // for a repository too, this is the renderer's half of the same rule)
+  agentChanges = git?.available ? new Map() : new Map(runRes.changes.map((c) => [c.path, c.status]))
+  dirEntries.set('', rootRes.entries)
+  // row 45 part 10: the first visit to a work folder expands the root's
+  // source folders one level (generated folders stay collapsed and dimmed)
+  if (!treeExpandMemory.has(s.workFolder)) {
+    const defaults = new Set<string>()
+    for (const e of rootRes.entries) {
+      if (e.kind === 'dir' && !e.dimmed && SOURCE_FOLDERS.has(e.name)) defaults.add(e.rel)
+    }
+    treeExpandMemory.set(s.workFolder, defaults)
+    for (const d of defaults) expandedDirs.add(d)
+  }
+  // re-list every expanded folder (one level each, lazily listed before)
+  const rels = [...expandedDirs].filter((r) => r !== '')
+  await Promise.all(rels.map(async (r) => {
+    try {
+      const res = await api.explorer.list({ sessionId: sid, rel: r })
+      if (h.getSession()?.id !== sid) return
+      if (res.error === null) dirEntries.set(r, res.entries)
+      else dirEntries.delete(r)
+    } catch {
+      dirEntries.delete(r)
+    }
+  }))
+  if (h.getSession()?.id !== sid) return
+  renderTree()
+}
+
+async function toggleExpand(rel: string): Promise<void> {
+  if (expandedDirs.has(rel)) {
+    expandedDirs.delete(rel)
+    rememberExpandChange(rel, false)
+    renderTree()
+    return
+  }
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  expandedDirs.add(rel)
+  rememberExpandChange(rel, true)
+  try {
+    const res = await api.explorer.list({ sessionId: s.id, rel })
+    if (h.getSession()?.id !== s.id) return
+    if (res.error === null) {
+      dirEntries.set(rel, res.entries)
+    } else {
+      expandedDirs.delete(rel)
+      h.toast(res.error, '!')
+    }
+  } catch {
+    expandedDirs.delete(rel)
+  }
+  renderTree()
+}
+
+/** The deleted files git (or an agent move) reports for a folder: no
+    longer on disk, so the listing merges them in, struck through until
+    the next refresh (the row's rule). */
+function deletedEntriesFor(rel: string): Array<{ name: string; rel: string }> {
+  const listed = new Set((dirEntries.get(rel) ?? []).map((e) => e.rel))
+  const out: Array<{ name: string; rel: string }> = []
+  const seen = new Set<string>()
+  const entries: Array<{ path: string; status: import('../../shared/contracts/types').GitChangeStatus }> = [
+    ...[...gitChanges.values()].map((c) => ({ path: c.path, status: c.status })),
+    ...[...agentChanges.entries()].map(([path, status]) => ({ path, status })),
+  ]
+  for (const { path, status } of entries) {
+    if (status !== 'deleted') continue
+    if (seen.has(path)) continue
+    if (parentDir(path) !== rel) continue
+    if (listed.has(path)) continue
+    seen.add(path)
+    out.push({ name: basename(path), rel: path })
+  }
+  return out
+}
+
+function renderTree(): void {
+  const box = $('#explorerTree')
+  if (!box) return
+  box.textContent = ''
+  const s = hooks?.getSession()
+  if (!s?.workFolder) return
+  if (treeError) {
+    box.appendChild(emptyHint(treeError))
+    // row 59 part 2: a folder main never approved: the way out is the picker
+    // (the empty state's button, same classes)
+    if (treeNeedsFolder) {
+      const btn = document.createElement('button')
+      btn.className = 'act primary'
+      btn.id = 'btnExplorerRechoose'
+      btn.type = 'button'
+      btn.style.cssText = 'padding:3px 9px;font-size:10.5px;margin-top:8px;'
+      btn.textContent = 'Choose folder'
+      btn.addEventListener('click', () => {
+        void (async () => {
+          await hooks?.chooseFolderAgain()
+          await refreshExplorer()
+        })()
+      })
+      box.appendChild(btn)
+    }
+    return
+  }
+  if (!dirEntries.has('')) {
+    box.appendChild(emptyHint('Loading...'))
+    return
+  }
+  appendEntries(box, '', 0)
+}
+
+function appendEntries(box: HTMLElement, rel: string, depth: number): void {
+  for (const entry of dirEntries.get(rel) ?? []) {
+    box.appendChild(treeRow(entry.name, entry.rel, entry.kind, !!entry.dimmed, depth, changeFor(entry.rel), false))
+    if (entry.kind === 'dir' && expandedDirs.has(entry.rel)) {
+      appendEntries(box, entry.rel, depth + 1)
+    }
+  }
+  for (const del of deletedEntriesFor(rel)) {
+    box.appendChild(treeRow(del.name, del.rel, 'deleted', false, depth, { path: del.rel, status: 'deleted' }, true))
+  }
+}
+
+function treeRow(
+  name: string,
+  rel: string,
+  kind: 'dir' | 'file' | 'symlink' | 'deleted',
+  dimmed: boolean,
+  depth: number,
+  change: import('../../shared/contracts/types').GitChange | null,
+  deleted: boolean,
+): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'etree-row'
+  if (dimmed) row.classList.add('etree-dim')
+  row.style.paddingLeft = `${4 + depth * 12}px`
+  row.dataset.rel = rel
+  row.dataset.kind = kind
+  row.title = rel
+  // the chevron (folders only; symlinked folders are never expandable)
+  const chev = document.createElement('span')
+  chev.className = 'etree-chev'
+  if (kind === 'dir') chev.innerHTML = treeChevronSvg(expandedDirs.has(rel))
+  row.appendChild(chev)
+  const ico = document.createElement('span')
+  ico.className = 'etree-ico'
+  ico.innerHTML = kind === 'dir'
+    ? fileIconSvg(folderIcon(expandedDirs.has(rel)))
+    : fileIconSvg(fileIcon(name))
+  row.appendChild(ico)
+  const nameEl = document.createElement('span')
+  nameEl.className = 'etree-name'
+  nameEl.textContent = name
+  let glyphEl: HTMLElement | null = null
+  if (change) {
+    // part 6: modified --warn, added/untracked --ok, deleted --bad;
+    // a rename colours like a modification
+    nameEl.dataset.git = change.status
+    const colorVar = change.status === 'deleted' ? '--bad' : change.status === 'added' ? '--ok' : '--warn'
+    nameEl.style.color = `var(${colorVar})`
+    // row 45 part 10 (owner addition): the VS Code-style status letter,
+    // right-aligned on the row (M/U/A/D/R/C with their own colours)
+    const glyph = treeStatusGlyph(change)
+    if (glyph.letter) {
+      glyphEl = document.createElement('span')
+      glyphEl.className = 'etree-glyph'
+      glyphEl.textContent = glyph.letter
+      glyphEl.style.color = `var(${glyph.colorVar})`
+    }
+  }
+  if (deleted) nameEl.classList.add('etree-deleted-name')
+  row.appendChild(nameEl)
+  if (glyphEl) row.appendChild(glyphEl)
+  if (kind === 'dir' && folderHasChanges(rel)) {
+    const dot = document.createElement('span')
+    dot.className = 'etree-dot'
+    dot.title = 'Changed files below'
+    // row 45 part 10 (owner addition): the dot takes the colour of the
+    // most severe child below, like VS Code
+    const sev = folderGlyphColor(rel)
+    if (sev) dot.style.background = `var(${sev})`
+    row.appendChild(dot)
+  }
+  return row
+}
+
+/* ---------------- the context menu (part 4) ---------------- */
+
+function onTreeContextMenu(ev: MouseEvent, row: HTMLElement): void {
+  if (row.dataset.kind === 'dir') return // the item attaches a file
+  ev.preventDefault()
+  ctxRel = row.dataset.rel ?? null
+  const menu = $('#explorerCtxMenu')
+  if (!menu || !ctxRel) return
+  menu.style.left = `${Math.max(4, Math.min(ev.clientX, window.innerWidth - 200))}px`
+  menu.style.top = `${Math.max(4, Math.min(ev.clientY, window.innerHeight - 60))}px`
+  menu.classList.add('open')
+}
+
+function hideContextMenu(): void {
+  $('#explorerCtxMenu')?.classList.remove('open')
+  ctxRel = null
+}
+
+/** Part 4: attach the file to the composer's session exactly as
+    '+ Add' does (main.ts owns the file list through the hook). */
+function attachRelToContext(rel: string): void {
+  const h = hooks
+  if (!h) return
+  // row 47 part 1: attaching from the project view selects a real session
+  if (isProjectView(h.getSession())) h.ensureSession()
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  const base = s.workFolder.replace(/\/+$/, '')
+  h.attachFiles([`${base}/${rel}`])
+}
+
+/* ---------------- tabs (part 2) ---------------- */
+
+function persistTabs(): void {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s) return
+  // row 45 part 4: the SCM diff tabs are transient (the diff is regenerated
+  // from git on every click), so they are never persisted
+  s.editorTabs = tabs.filter((t) => t.kind !== 'diff').map((t) => t.rel)
+  s.editorActive = activeTab()?.kind === 'diff' ? null : activeRel
+  h.schedulePersist()
+}
+
+/** Row 45 part 4: opens (or replaces) the read-only diff tab of one changed
+    file. The SCM panel (sourceControl.ts) calls it after fetching the diff
+    text through the 'scm:diff' channel; the body renders it with
+    highlight.ts's diff tokens (lang 'diff': dm/dp). */
+export async function openScmDiff(key: string, name: string, rel: string, mode: 'staged' | 'unstaged' | 'untracked'): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  if (tabsLoadedFor !== s.id) {
+    if (tabsLoading) return
+    tabsLoadPromise = loadTabsForSession(s)
+    await tabsLoadPromise
+    if (h.getSession()?.id !== s.id) return
+  }
+  let res: import('../../shared/contracts/types').ScmResult
+  try {
+    res = await api.scm.diff({ sessionId: s.id, rel, mode })
+  } catch {
+    h.toast('The diff could not be read.', '!')
+    return
+  }
+  if (!res.ok || typeof res.output !== 'string') {
+    h.toast(res.error ?? 'The diff could not be read.', '!')
+    return
+  }
+  let tab = tabs.find((t) => t.rel === key)
+  if (!tab) {
+    tab = { rel: key, name, kind: 'diff', lang: 'diff', baseline: '', dirty: false, diffText: res.output }
+    tabs.push(tab)
+  } else {
+    tab.diffText = res.output
+  }
+  h.openEditorView()
+  activateTab(key)
+}
+
+/** Row 48 part 9a: opens (or replaces) the read-only diff tab of one file a
+    run changed. The 'Files changed' block calls it; the diff text comes from
+    the 'agent:run-diff' channel (the pre-run backup vs the current file);
+    the body renders it with highlight.ts's diff tokens (lang 'diff'). The
+    tab is transient like the SCM diff tabs (never persisted). */
+export async function openRunDiff(runId: string, rel: string): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  if (tabsLoadedFor !== s.id) {
+    if (tabsLoading) return
+    tabsLoadPromise = loadTabsForSession(s)
+    await tabsLoadPromise
+    if (h.getSession()?.id !== s.id) return
+  }
+  const key = `run:${runId}:${rel}`
+  let res: { ok: boolean; diff: string | null; error?: string }
+  try {
+    res = await api.agent.runDiff({ runId, sessionId: s.id, rel })
+  } catch {
+    h.toast('The diff could not be read.', '!')
+    return
+  }
+  if (!res.ok) {
+    h.toast(res.error ?? 'The diff could not be read.', '!')
+    return
+  }
+  let tab = tabs.find((t) => t.rel === key)
+  if (!tab) {
+    tab = { rel: key, name: basename(rel), kind: 'diff', lang: 'diff', baseline: '', dirty: false, diffText: res.diff ?? '' }
+    tabs.push(tab)
+  } else {
+    tab.diffText = res.diff ?? ''
+  }
+  h.openEditorView()
+  activateTab(key)
+}
+
+/** Row 45 part 4: refreshes the tree after a stage/unstage/commit so the
+    git colouring follows the index. */
+export function refreshExplorerTree(): void {
+  void refreshExplorer()
+}
+
+function tabFromRead(rel: string, res: import('../../shared/contracts/types').ExplorerReadResult): Tab {
+  const base: Tab = { rel, name: basename(rel), kind: 'text', lang: '', baseline: '', dirty: false }
+  if (res.kind === 'text') return { ...base, baseline: res.text, lang: res.lang }
+  if (res.kind === 'image') return { ...base, kind: 'image', dataUrl: res.dataUrl }
+  if (res.kind === 'pdf') return { ...base, kind: 'pdf', baseline: res.text }
+  return { ...base, kind: 'notice', notice: res.message }
+}
+
+/** Keeps the live tabs (the visible textarea's text included) in memory
+    under the session they belong to, and empties the live set. */
+function stashLiveTabs(): void {
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const current = activeTab()
+  if (ta && current && current.kind === 'text') {
+    current.draft = ta.value
+    current.dirty = current.draft !== current.baseline
+  }
+  if (tabsOwner !== null && tabs.length > 0) otherSessionTabs.set(tabsOwner, { tabs, activeRel })
+  else if (tabsOwner !== null) otherSessionTabs.delete(tabsOwner)
+  tabs = []
+  activeRel = null
+  tabsOwner = null
+  renderAllEditorParts()
+}
+
+function renderAllEditorParts(): void {
+  renderTabs()
+  renderEditorBody()
+  renderEditorToolbar()
+  renderConflictBar()
+  renderGeneratedBar()
+}
+
+async function loadTabsForSession(s: ExplorerSession): Promise<void> {
+  const h = hooks
+  if (!h) return
+  tabsLoading = true
+  if (tabsOwner !== s.id) stashLiveTabs()
+  tabs = []
+  activeRel = null
+  tabsLoadedFor = s.id
+  tabsOwner = s.id
+  try {
+    // review 1 F4: tabs kept in memory come back as they were (drafts
+    // included); the clean ones re-read the disk, which may have changed
+    // while the session was in the background
+    const kept = otherSessionTabs.get(s.id)
+    if (kept) {
+      otherSessionTabs.delete(s.id)
+      tabs = kept.tabs
+      activeRel = kept.activeRel
+      for (const tab of tabs) {
+        if (!tab.dirty) await reloadTabFromDisk(tab)
+      }
+      if (h.getSession()?.id !== s.id) return
+      renderAllEditorParts()
+      return
+    }
+    const rels = Array.isArray(s.editorTabs)
+      ? s.editorTabs.filter((r): r is string => typeof r === 'string' && r !== '')
+      : []
+    activeRel = typeof s.editorActive === 'string' && rels.includes(s.editorActive)
+      ? s.editorActive
+      : (rels.length ? rels[0] : null)
+    const loaded: Tab[] = []
+    for (const rel of rels) {
+      try {
+        const res = await api.explorer.read({ sessionId: s.id, rel })
+        if (res.kind === 'error') continue // the file is gone: the tab drops
+        loaded.push(tabFromRead(rel, res))
+      } catch {
+        // a read that threw drops the tab like a missing file
+      }
+    }
+    loaded.sort((a, b) => rels.indexOf(a.rel) - rels.indexOf(b.rel))
+    tabs = loaded
+    if (h.getSession()?.id !== s.id) return
+    // the tabs persisted with the session come back with it; the view
+    // opens at the next file the user opens (a session switch never covers
+    // the chat with the editor by itself)
+    renderAllEditorParts()
+  } finally {
+    tabsLoading = false
+  }
+}
+
+export async function openEditorFile(rel: string): Promise<void> {
+  const h = hooks
+  if (!h) return
+  // row 47 part 1: a file opened from the project view opens in a real
+  // session of the project (its newest, or a new one)
+  if (isProjectView(h.getSession())) h.ensureSession()
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  // review 1 F4: a click while the session's tabs are being restored
+  // waits for them (it was dropped before)
+  if (tabsLoading && tabsLoadPromise) await tabsLoadPromise
+  if (h.getSession()?.id !== s.id) return
+  if (tabsLoadedFor !== s.id) {
+    if (tabsLoading) return
+    tabsLoadPromise = loadTabsForSession(s)
+    await tabsLoadPromise
+  }
+  let tab = tabs.find((t) => t.rel === rel)
+  if (!tab) {
+    let res: import('../../shared/contracts/types').ExplorerReadResult
+    try {
+      res = await api.explorer.read({ sessionId: s.id, rel })
+    } catch {
+      h.toast('The file could not be read.', '!')
+      return
+    }
+    if (res.kind === 'error') {
+      h.toast(res.message, '!')
+      return
+    }
+    tab = tabFromRead(rel, res)
+    tabs.push(tab)
+    persistTabs()
+  }
+  h.openEditorView()
+  activateTab(rel)
+}
+
+/** Keeps the live textarea's value in the tab being left, then moves
+    the activation to `rel`. */
+function activateTab(rel: string): void {
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const current = activeTab()
+  if (ta && current && current.kind === 'text') {
+    current.draft = ta.value
+    current.dirty = current.draft !== current.baseline
+  }
+  activeRel = rel
+  persistTabs()
+  renderTabs()
+  renderEditorBody()
+  renderEditorToolbar()
+  renderConflictBar()
+  renderGeneratedBar()
+}
+
+function requestCloseTab(rel: string): void {
+  const tab = tabs.find((t) => t.rel === rel)
+  if (!tab) return
+  if (tab.dirty) {
+    // the row: a confirm when closing a dirty tab
+    pendingCloseRel = rel
+    const text = $('#editorDirtyText')
+    if (text) text.textContent = `"${tab.name}" has unsaved changes. Closing it discards them.`
+    $('#editorDirtyModal')?.classList.add('open')
+    return
+  }
+  closeTab(rel)
+}
+
+function closeTab(rel: string): void {
+  const idx = tabs.findIndex((t) => t.rel === rel)
+  if (idx < 0) return
+  tabs.splice(idx, 1)
+  if (activeRel === rel) {
+    activeRel = tabs.length ? tabs[Math.min(idx, tabs.length - 1)].rel : null
+  }
+  persistTabs()
+  if (!tabs.length) {
+    closeEditorViewSafe()
+    return
+  }
+  renderTabs()
+  renderEditorBody()
+  renderEditorToolbar()
+  renderConflictBar()
+  renderGeneratedBar()
+}
+
+function closeEditorViewSafe(): void {
+  // the tabs stay persisted with the session; only the view closes
+  hooks?.closeEditorView()
+}
+
+function renderTabs(): void {
+  // row 49 part 12: the tabs live in #editorTabList inside the strip (the
+  // strip keeps the action buttons at its right end); flat VS Code-style
+  // tabs - icon + name, the active one on the editor background with a thin
+  // accent top line, x on hover / active, the dirty dot under the same rule
+  // (the .etab CSS in index.html)
+  const list = $('#editorTabList')
+  if (!list) return
+  list.textContent = ''
+  for (const tab of tabs) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = `etab${tab.rel === activeRel ? ' active' : ''}${tab.dirty ? ' dirty' : ''}`
+    btn.dataset.rel = tab.rel
+    btn.title = tab.rel
+    const ico = document.createElement('span')
+    ico.className = 'etab-ico'
+    ico.innerHTML = fileIconSvg(fileIcon(tab.name), 14)
+    const nameEl = document.createElement('span')
+    nameEl.className = 'etab-name'
+    nameEl.textContent = tab.name
+    const dot = document.createElement('span')
+    dot.className = 'etab-dot'
+    dot.title = 'Unsaved changes'
+    const x = document.createElement('span')
+    x.className = 'etab-x'
+    x.textContent = '\u00d7'
+    x.title = 'Close'
+    btn.append(ico, nameEl, dot, x)
+    list.appendChild(btn)
+  }
+  renderBreadcrumb()
+}
+
+/** row 49 part 12: the breadcrumb under the strip - the active tab's path
+    with ' > ' separators (src > layouts > Base.astro), muted; hidden with no
+    tab. The file name appears once in the strip and once here. */
+function renderBreadcrumb(): void {
+  const bc = $('#editorBreadcrumb')
+  if (!bc) return
+  const tab = activeTab()
+  if (!tab) {
+    bc.style.display = 'none'
+    bc.textContent = ''
+    return
+  }
+  bc.style.display = ''
+  bc.textContent = tab.rel.split('/').join(' > ')
+}
+
+function renderEditorToolbar(): void {
+  const tab = activeTab()
+  const attach = $<HTMLButtonElement>('#btnEditorAttach')
+  if (attach) attach.disabled = !tab
+  const undo = $<HTMLButtonElement>('#btnEditorUndo')
+  if (undo) undo.style.display = tab?.lastRunId ? '' : 'none'
+  // row 49 parts 10/12: the title line and the Wrap toggle are gone; the
+  // breadcrumb under the strip follows the active tab
+  renderBreadcrumb()
+}
+
+/** row 49 part 10: the wrap state of the editor. Automatic by default:
+    wrap ON, OFF only for a minified file (any line over ~2000 characters -
+    the row's own rule); the legacy session flag editorWrap === false (row 45
+    part 2) still honours an explicit OFF. The hidden Alt+Z toggle sets an
+    explicit choice for the current tab (wrapExplicit), in memory only. */
+function isMinifiedContent(content: string): boolean {
+  return content.split('\n').some((line) => line.length > 2000)
+}
+
+function isWrapOn(): boolean {
+  const tab = activeTab()
+  if (tab?.wrapExplicit !== undefined) return tab.wrapExplicit
+  const legacy = hooks?.getSession()?.editorWrap
+  if (legacy === false) return false
+  return !isMinifiedContent(tab?.draft ?? tab?.baseline ?? '')
+}
+
+function toggleWrap(): void {
+  // row 49 part 10: the hidden Alt+Z toggle - an explicit per-tab choice,
+  // never persisted (tabs come back clean)
+  const tab = activeTab()
+  if (!tab) return
+  tab.wrapExplicit = !isWrapOn()
+  renderEditorBody()
+}
+
+/** Row 45 part 3: the generated-file notice bar. Shown for a text tab whose
+    path lives under a build-output folder or whose content is minified;
+    editing stays allowed (the notice never blocks the editor). */
+function renderGeneratedBar(): void {
+  const bar = $('#editorGenerated')
+  if (!bar) return
+  const tab = activeTab()
+  const show = !!tab && tab.kind === 'text' && shouldShowGeneratedNotice(tab.rel, tab.draft ?? tab.baseline)
+  bar.style.display = show ? '' : 'none'
+}
+
+function renderConflictBar(): void {
+  const bar = $('#editorConflict')
+  if (!bar) return
+  bar.style.display = activeTab()?.conflict ? '' : 'none'
+}
+
+/* ---------------- the editor body ---------------- */
+
+function renderEditorBody(): void {
+  const body = $('#editorBody')
+  if (!body) return
+  body.textContent = ''
+  const tab = activeTab()
+  if (!tab) {
+    body.appendChild(emptyHint('No file open.'))
+    return
+  }
+  if (tab.kind === 'text') {
+    buildTextEditor(body, tab)
+    return
+  }
+  if (tab.kind === 'diff') {
+    // row 45 part 4: the read-only diff view, highlighted with the
+    // highlight.ts diff tokens (lang 'diff': '-' lines dm, '+' lines dp)
+    const box = document.createElement('div')
+    box.className = 'codebox'
+    box.id = 'editorDiffBox'
+    box.style.cssText = 'margin:0;flex:1;min-height:0;max-height:none;border-radius:0;'
+    renderCodeTokens(box, tab.diffText ?? '', 'diff')
+    body.appendChild(box)
+    return
+  }
+  const wrap = document.createElement('div')
+  wrap.style.cssText = 'padding:12px 16px;overflow:auto;flex:1;min-height:0;'
+  if (tab.kind === 'image') {
+    // part 2: images open read-only, the existing preview's rendering
+    const img = document.createElement('img')
+    img.className = 'preview-img'
+    img.src = tab.dataUrl ?? ''
+    img.alt = `Preview of ${tab.name}`
+    wrap.appendChild(img)
+  } else if (tab.kind === 'pdf') {
+    const hint = document.createElement('div')
+    hint.className = 'empty-hint'
+    hint.textContent = 'PDF - read-only text preview.'
+    hint.style.marginBottom = '8px'
+    const box = document.createElement('div')
+    box.className = 'codebox'
+    box.style.cssText = 'margin:0;max-height:none;'
+    box.textContent = tab.baseline
+    wrap.append(hint, box)
+  } else {
+    // binaries and files over 2 MB: a short notice, never the bytes
+    wrap.appendChild(emptyHint(tab.notice ?? 'This file cannot be previewed.'))
+  }
+  body.appendChild(wrap)
+}
+
+function buildTextEditor(body: HTMLElement, tab: Tab): void {
+  const wrap = document.createElement('div')
+  wrap.className = 'eeditor'
+  // row 45 part 2: with wrap on, both layers wrap at the editor width
+  const wrapOn = isWrapOn()
+  if (wrapOn) wrap.classList.add('ewrap')
+  const gutter = document.createElement('div')
+  gutter.className = 'egutter'
+  const gutterInner = document.createElement('div')
+  gutterInner.className = 'egutter-inner'
+  gutterInner.id = 'editorGutterInner'
+  gutter.appendChild(gutterInner)
+  const scroll = document.createElement('div')
+  scroll.className = 'escroll'
+  // the highlighted pre keeps the .codebox class so highlight.ts's
+  // frozen token colours (.codebox [data-t=...]) apply to it
+  const pre = document.createElement('pre')
+  pre.className = 'codebox epre'
+  pre.id = 'editorPre'
+  pre.setAttribute('aria-hidden', 'true')
+  const ta = document.createElement('textarea')
+  ta.id = 'editorTa'
+  ta.className = 'eta'
+  ta.spellcheck = false
+  ta.setAttribute('wrap', wrapOn ? 'soft' : 'off')
+  ta.setAttribute('aria-label', `Editor for ${tab.name}`)
+  scroll.append(pre, ta)
+  wrap.append(gutter, scroll)
+  body.appendChild(wrap)
+
+  const value = tab.draft ?? tab.baseline
+  ta.value = value
+  renderCodeTokens(pre, value, tab.lang)
+  updateGutter(value)
+  syncEditorScroll()
+  // review 1 F4: the textarea's scrollbars change its content box (and with
+  // wrap on, where lines break) - a resize re-measures the layer insets and
+  // the wrapped gutter
+  editorResizeObs?.disconnect()
+  editorResizeObs = new ResizeObserver(() => {
+    if (!ta.isConnected) { editorResizeObs?.disconnect(); return }
+    if (isWrapOn()) updateGutter(ta.value)
+    syncEditorScroll()
+  })
+  editorResizeObs.observe(ta)
+
+  ta.addEventListener('input', () => {
+    tab.draft = ta.value
+    tab.dirty = ta.value !== tab.baseline
+    renderTabs()
+    scheduleHighlight()
+  })
+  ta.addEventListener('scroll', syncEditorScroll)
+  ta.addEventListener('keydown', (ev) => {
+    // row 45 part 2: Alt+Z toggles the word wrap (VS Code's shortcut)
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault()
+      toggleWrap()
+      return
+    }
+    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      // the row: Tab inserts spaces (VS Code's default tab size)
+      ev.preventDefault()
+      ta.setRangeText(' '.repeat(EDITOR_TAB_SPACES), ta.selectionStart, ta.selectionEnd, 'end')
+      tab.draft = ta.value
+      tab.dirty = ta.value !== tab.baseline
+      renderTabs()
+      scheduleHighlight()
+      return
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+      const k = ev.key.toLowerCase()
+      if (k === 's') {
+        ev.preventDefault()
+        void saveActiveTab()
+        return
+      }
+      if (k === 'f') {
+        ev.preventDefault()
+        toggleFindBar(true)
+        return
+      }
+    }
+    if (ev.key === 'Escape' && isFindBarOpen()) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      toggleFindBar(false)
+    }
+  })
+}
+
+let editorResizeObs: ResizeObserver | null = null
+
+function syncEditorScroll(): void {
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const pre = $('#editorPre')
+  const gutterInner = $('#editorGutterInner')
+  if (!ta) return
+  if (pre) {
+    // review 1 F4: the highlight layer (overflow hidden) has no scrollbars,
+    // the textarea has them: pad the layer by the textarea's scrollbar sizes
+    // so both lay their text out in the SAME content box - with wrap on the
+    // lines break at the same column, and at the end of a scroll both can
+    // reach the same last line (the .epre/.eta padding is 12px)
+    const sbW = Math.max(0, ta.offsetWidth - ta.clientWidth)
+    const sbH = Math.max(0, ta.offsetHeight - ta.clientHeight)
+    // a text ending in a newline gives the textarea one more (empty) line
+    // box the <pre> does not draw: that line's height goes into the padding
+    // too, or the layer stops one line short at the end of a scroll
+    const tail = ta.value.endsWith('\n') ? (parseFloat(getComputedStyle(ta).lineHeight) || 0) : 0
+    const pr = `${12 + sbW}px`
+    const pb = `${12 + sbH + tail}px`
+    if (pre.style.paddingRight !== pr) pre.style.paddingRight = pr
+    if (pre.style.paddingBottom !== pb) pre.style.paddingBottom = pb
+    pre.scrollTop = ta.scrollTop
+    pre.scrollLeft = ta.scrollLeft
+  }
+  if (gutterInner) gutterInner.style.transform = `translateY(${-ta.scrollTop}px)`
+}
+
+function scheduleHighlight(): void {
+  if (highlightTimer !== null) window.clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => {
+    highlightTimer = null
+    const tab = activeTab()
+    const pre = $('#editorPre')
+    const ta = $<HTMLTextAreaElement>('#editorTa')
+    if (!tab || tab.kind !== 'text' || !pre || !ta) return
+    renderCodeTokens(pre, ta.value, tab.lang)
+    updateGutter(ta.value)
+    syncEditorScroll()
+    renderGeneratedBar()
+  }, 120)
+}
+
+function updateGutter(value: string): void {
+  const gutterInner = $('#editorGutterInner')
+  if (!gutterInner) return
+  const lines = value.split('\n')
+  // row 45 part 1 (VS Code): a file ending in a newline does not add a
+  // phantom empty line to the gutter - 'a\n' is one line, 'a\n\n' is two
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  if (!isWrapOn()) {
+    const nums: string[] = []
+    for (let i = 1; i <= lines.length; i++) nums.push(String(i))
+    gutterInner.textContent = nums.join('\n')
+    return
+  }
+  // row 45 part 2: with wrap on, one number per LOGICAL line, each div as
+  // tall as the visual lines its text takes (the number stays on the
+  // logical line it counts, like VS Code's wrapped gutter). Review 1 F4:
+  // the heights are MEASURED in a hidden mirror that lays the lines out like
+  // the textarea (same font, width, pre-wrap + break-word) - a character
+  // count misses the word breaks and the numbers drifted off their lines
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const heights = ta ? measureWrappedLineHeights(ta, lines) : null
+  gutterInner.textContent = ''
+  lines.forEach((_line, i) => {
+    const div = document.createElement('div')
+    div.textContent = String(i + 1)
+    if (heights) div.style.height = `${heights[i]}px`
+    gutterInner.appendChild(div)
+  })
+}
+
+/** Review 1 F4: the rendered height of every logical line when the
+    textarea wraps: a hidden mirror with the textarea's font, line height,
+    tab size and content width (its client width minus the 12px padding on
+    each side), one block per line. Null when the textarea is not laid out
+    (hidden): the ResizeObserver re-runs the gutter once it is. */
+function measureWrappedLineHeights(ta: HTMLTextAreaElement, lines: string[]): number[] | null {
+  const width = ta.clientWidth - 24
+  if (width <= 0) return null
+  const cs = getComputedStyle(ta)
+  const mirror = document.createElement('div')
+  mirror.setAttribute('aria-hidden', 'true')
+  mirror.style.cssText = `position:absolute;left:-100000px;top:0;visibility:hidden;width:${width}px;` +
+    `font-family:${cs.fontFamily};font-size:${cs.fontSize};font-weight:${cs.fontWeight};line-height:${cs.lineHeight};` +
+    `letter-spacing:${cs.letterSpacing};tab-size:${cs.tabSize};white-space:pre-wrap;overflow-wrap:break-word;word-break:${cs.wordBreak};`
+  for (const line of lines) {
+    const d = document.createElement('div')
+    // an empty line still takes one line box
+    d.textContent = line === '' ? ' ' : line
+    mirror.appendChild(d)
+  }
+  document.body.appendChild(mirror)
+  const out: number[] = []
+  for (const d of mirror.children) out.push((d as HTMLElement).getBoundingClientRect().height)
+  mirror.remove()
+  return out
+}
+
+/* ---------------- save + undo (part 3) ---------------- */
+
+async function saveActiveTab(): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  const tab = activeTab()
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  if (!s || !tab || tab.kind !== 'text' || !ta) return
+  const content = ta.value
+  let res: import('../../shared/contracts/types').ExplorerSaveResult
+  try {
+    res = await api.explorer.save({ sessionId: s.id, rel: tab.rel, content })
+  } catch {
+    h.toast('The save failed.', '!')
+    return
+  }
+  if (!res.ok) {
+    h.toast(res.error ?? 'The save failed.', '!')
+    return
+  }
+  tab.baseline = content
+  // review 1 F7: text typed while the save was on its way is not saved:
+  // the tab stays dirty with it
+  const live = activeRel === tab.rel ? $<HTMLTextAreaElement>('#editorTa')?.value : tab.draft
+  tab.dirty = typeof live === 'string' && live !== content
+  tab.draft = tab.dirty ? live : undefined
+  tab.lastRunId = res.runId ?? null
+  tab.conflict = false
+  h.toast(`${tab.name} saved`)
+  h.schedulePersist()
+  renderTabs()
+  renderEditorToolbar()
+  renderConflictBar()
+  void refreshExplorer() // the git colouring may have changed
+}
+
+/** The editor's Undo affordance: the save recorded a checkpoint
+    (part 3), so the session's existing undo (agent:undo) covers it. */
+async function undoActiveSave(): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  const tab = activeTab()
+  if (!s || !tab?.lastRunId) return
+  let res: import('../../shared/contracts/agent').UndoResult
+  try {
+    res = await api.agent.undo({ runId: tab.lastRunId, sessionId: s.id })
+  } catch {
+    h.toast('Could not undo the save.', '!')
+    return
+  }
+  if (!res.ok) {
+    h.toast(res.error ?? 'Could not undo the save.', '!')
+    return
+  }
+  h.toast(res.restored > 0
+    ? `Undid ${res.restored} change${res.restored === 1 ? '' : 's'}`
+    : 'Nothing to undo')
+  tab.lastRunId = null
+  await reloadTabFromDisk(tab)
+  renderTabs()
+  renderEditorBody()
+  renderEditorToolbar()
+  renderConflictBar()
+  void refreshExplorer()
+}
+
+async function reloadTabFromDisk(tab: Tab): Promise<void> {
+  const h = hooks
+  if (!h) return
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  try {
+    const res = await api.explorer.read({ sessionId: s.id, rel: tab.rel })
+    if (h.getSession()?.id !== s.id) return
+    if (res.kind === 'error') {
+      tab.kind = 'notice'
+      tab.notice = res.message
+      tab.dirty = false
+      tab.draft = undefined
+      tab.conflict = false
+      return
+    }
+    const fresh = tabFromRead(tab.rel, res)
+    tab.kind = fresh.kind
+    tab.lang = fresh.lang
+    tab.baseline = fresh.baseline
+    tab.dataUrl = fresh.dataUrl
+    tab.notice = fresh.notice
+    tab.draft = undefined
+    tab.dirty = false
+    tab.conflict = false
+  } catch {
+    // a failed reload keeps the tab as it is; the next refresh retries
+  }
+}
+
+/** The conflict bar's two buttons (part 3): Reload takes the disk
+    version (the unsaved edits go), Keep mine keeps the editor's
+    content and its dirty state. */
+async function resolveConflict(choice: 'reload' | 'keep'): Promise<void> {
+  const tab = activeTab()
+  if (!tab?.conflict) return
+  if (choice === 'reload') {
+    await reloadTabFromDisk(tab)
+  } else {
+    tab.conflict = false
+  }
+  renderTabs()
+  renderEditorBody()
+  renderConflictBar()
+}
+
+/* ---------------- find in file (part 2) ---------------- */
+
+function isFindBarOpen(): boolean {
+  const bar = $('#editorFind')
+  return !!bar && bar.style.display !== 'none'
+}
+
+function toggleFindBar(open: boolean): void {
+  const bar = $('#editorFind')
+  if (!bar) return
+  bar.style.display = open ? '' : 'none'
+  if (!open) {
+    const count = $('#editorFindCount')
+    if (count) count.textContent = ''
+    $<HTMLTextAreaElement>('#editorTa')?.focus()
+    return
+  }
+  const input = $<HTMLInputElement>('#editorFindInput')
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  if (input && ta) {
+    const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd)
+    if (sel && !sel.includes('\n')) input.value = sel
+    input.focus()
+    input.select()
+  }
+}
+
+function findInFile(dir: 1 | -1): void {
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const input = $<HTMLInputElement>('#editorFindInput')
+  const count = $('#editorFindCount')
+  if (!ta || !input) return
+  const q = input.value
+  if (!q) {
+    if (count) count.textContent = ''
+    return
+  }
+  const value = ta.value
+  const matches = value.split(q).length - 1
+  let idx: number
+  if (dir === 1) {
+    idx = value.indexOf(q, ta.selectionEnd)
+    if (idx === -1) idx = value.indexOf(q) // wrap around
+  } else {
+    idx = value.lastIndexOf(q, Math.max(0, ta.selectionStart - 1))
+    if (idx === -1) idx = value.lastIndexOf(q)
+  }
+  if (count) {
+    count.textContent = matches === 0 ? 'No matches' : `${matches} match${matches === 1 ? '' : 'es'}`
+  }
+  if (idx === -1) return
+  ta.focus()
+  ta.setSelectionRange(idx, idx + q.length)
+  // scroll the match towards the middle of the view
+  const line = value.slice(0, idx).split('\n').length - 1
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 17
+  ta.scrollTop = Math.max(0, line * lh - ta.clientHeight / 2)
+  syncEditorScroll()
+}

@@ -1,0 +1,13 @@
+/* workspace: public API (the only module other domains import) */
+export { cur, projectViewId, nid, state, projects, activeProjectId, newSession, bumpUidPast, setActiveProjectId, setProjects, takeUid, currentSessionProject, currentSessionProjectRoot } from './internal/state'
+export type { Session } from './internal/state'
+export { ensureMeta, metaCache, saveTextFile } from './internal/files'
+export { persistBody } from './internal/persist'
+export { explorerSyncSection, explorerAfterRun, openEditorFile, openRunDiff, explorerSyncSession, initExplorerEditor, type ExplorerSession } from '../../explorerEditor'
+export { scmSyncSection, initSourceControl } from '../../sourceControl'
+export { attachPathsToSession, chooseFolderAgain, folderLockedToProject, pickWorkFolder, closeWorkFolder, revealWorkFolder } from './internal/folder'
+export { maybeExtractCurrent, maybeSaveRemembered } from './internal/memory'
+export { switchSession, syncNewSessionButton } from './internal/sessions'
+export { renderSessions } from './internal/sidebar'
+export { renderHeader, resetFolderCount } from './internal/header'
+export { renderProjectView, explorerSession, ensureSessionForProjectView } from './internal/projectView'

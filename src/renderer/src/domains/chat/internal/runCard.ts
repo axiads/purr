@@ -1,0 +1,414 @@
+/* chat: the run card (steps, timers, answer, KPIs, tables, artifacts, files
+   changed, confirm) */
+import type { RunMsg } from './types'
+import { esc, api, schedulePersist, basename, dirname, toast, LOGO_SVG } from '../../../shell'
+import { localVramGb } from '../../providers'
+import { runMetaStats } from '../../../../../shared/uxBatch4a'
+import { renderStreamingInto, renderRichInto } from '../../../richRender'
+import { renderCodeTokens } from '../../../highlight'
+import { setConfirmAnswer } from '../../../agentView'
+import { fileIconSvg, fileIcon } from '../../../fileIcons'
+import { openEditorFile, openRunDiff } from '../../workspace'
+import { stopRun, undoRunChanges } from './runActions'
+import { visiblePlanSteps, stepInner, progressOf, renderActivitySection, retryRun, markRunInactive } from './runActivity'
+import { renderMessages } from './messages'
+import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
+/** Row 56 part 2: the cards on screen follow the connection - the memory
+    figure is added once a local engine is known (a card rendered before the
+    first probe) and removed for a remote one. Called on every footer render
+    (engine:rendered); speed and tokens stay per run. */
+export function syncRunMetaVram(): void {
+  const gb = localVramGb()
+  document.querySelectorAll<HTMLElement>('#messages .run-card .run-meta').forEach((meta) => {
+    const b = meta.querySelector('b[data-role="vram"]')
+    if (gb === null) {
+      b?.parentElement?.remove()
+      return
+    }
+    if (b) return
+    const span = document.createElement('span')
+    const nb = document.createElement('b')
+    nb.setAttribute('data-role', 'vram')
+    nb.textContent = gb.toFixed(1)
+    span.append(nb, ' GB')
+    meta.appendChild(span)
+  })
+}
+
+export function renderRun(m: RunMsg): HTMLElement {
+  const card = document.createElement('div')
+  card.className = 'run-card'
+  card.dataset.msgId = m.id
+  const top = document.createElement('div')
+  top.className = 'run-top'
+  // row 56 part 1: the prompt lives in the user bubble only; the card header
+  // carries the purr mark + 'purr' label (the agent messages' .agent-mark),
+  // the stats on the right. Part 2: the memory figure only for a local
+  // engine on this machine (runMetaStats drops it for a remote connection).
+  const stats = runMetaStats({ speed: m.speed, tokens: m.tokens, vramGb: localVramGb() })
+  top.innerHTML = `
+    <span class="agent-mark run-mark">${LOGO_SVG}<span>purr</span></span>
+    <span class="run-meta mono">
+      ${stats.map((st) => `<span><b data-role="${st.role}">${esc(st.value)}</b> ${esc(st.unit)}</span>`).join('')}
+    </span>`
+  if (m.status === 'running') {
+    const stop = document.createElement('button')
+    stop.className = 'link-stop'
+    stop.textContent = 'Stop'
+    stop.addEventListener('click', () => stopRun(m))
+    top.appendChild(stop)
+  }
+  card.appendChild(top)
+
+  // row 48 part 8: the horizontal stepper is for the model's PLAN steps only
+  // (update_plan, at most ~6, one line, ellipsis); tool calls are NOT stepper
+  // items - they live in the activity list below. The blank rows the loop
+  // creates for tool calls carry no plan label and are skipped; no 'Step N'
+  // label is created anywhere (agentView.findStep).
+  const planSteps = visiblePlanSteps(m)
+  if (planSteps.length > 0) {
+    const stepper = document.createElement('div')
+    stepper.className = 'stepper'
+    planSteps.forEach((st, i) => {
+      if (i > 0) {
+        const line = document.createElement('div')
+        line.className = 's-line' + (planSteps[i - 1].state === 'done' ? ' done' : '')
+        stepper.appendChild(line)
+      }
+      const el = document.createElement('div')
+      el.className = 's-step ' + st.state
+      el.innerHTML = stepInner(st)
+      // row 50 audit: a narrow chat column ellipsizes the label; the full
+      // label stays reachable on hover
+      el.title = st.label
+      stepper.appendChild(el)
+    })
+    card.appendChild(stepper)
+  }
+
+  const bar = document.createElement('div')
+  bar.className = 'run-bar'
+  const fill = document.createElement('div')
+  fill.style.width = (m.status === 'done' ? 100 : progressOf(m)) + '%'
+  bar.appendChild(fill)
+  card.appendChild(bar)
+
+  const detail = document.createElement('div')
+  detail.className = 'run-detail'
+  const active = m.steps.find((s) => s.state === 'active')
+  const lastDone = [...m.steps].reverse().find((s) => s.state === 'done')
+  detail.textContent = active ? active.detail : (lastDone ? lastDone.detail : '')
+  card.appendChild(detail)
+  // row 11 review (plan §7): every web_search query the run sent stays on
+  // the card (`web_search: "<query>"`), so the user sees what left the
+  // machine; same .run-detail style, .run-search only marks the line
+  ;(m.searches ?? []).forEach((q) => {
+    const line = document.createElement('div')
+    line.className = 'run-detail run-search'
+    line.textContent = q
+    card.appendChild(line)
+  })
+
+  // row 48 part 8: the activity area - a collapsed summary line ('Read 6,
+  // edited 4, ran 7 commands, 12.3 s' + chevron); expanded, one row per tool
+  // call (icon by family, human label with the main argument, duration, red
+  // on failures, click shows the observation). While the run works, the
+  // summary shows the current call ('Editing Navbar.astro...').
+  const act = renderActivitySection(m)
+  if (act) card.appendChild(act)
+
+  m.notes.forEach((n) => {
+    const note = document.createElement('div')
+    note.className = 'run-note'
+    note.textContent = 'Instruction: ' + n
+    card.appendChild(note)
+  })
+
+  // row 26 (§4.3): an MCP tool ran and the run ended; undo does not cover
+  // MCP effects, and the card says so
+  if (m.mcpRan === true && m.status !== 'running') {
+    const note = document.createElement('div')
+    note.className = 'run-note'
+    note.textContent = 'MCP tools ran: undo does not cover their effects.'
+    card.appendChild(note)
+  }
+
+  // agent run (M3): answer text, guard/transport error note, destructive-action confirm
+  if (m.answer) {
+    const ans = document.createElement('div')
+    ans.className = 'agent-text agent-answer'
+    // row 42 part 24: the answer is rendered like a chat answer - while the
+    // run streams, renderStreamingInto (the closed fenced blocks + the plain
+    // tail + the caret); when the run is done, renderRichInto (paragraphs,
+    // lists, headings, inline code, fenced code with highlight.ts, tables).
+    // Both build the DOM with createElement/textContent only; model text
+    // never becomes innerHTML (plan §2.1).
+    if (m.status === 'running') renderStreamingInto(ans, m.answer)
+    else renderRichInto(ans, m.answer)
+    card.appendChild(ans)
+  }
+  // row 48 part 9c: the banner belongs to RUN-ENDING errors only - a
+  // recovered tool error lives on its activity row, never here. m.error is
+  // set only for a fatal error or a stopped run's note (agentView fold).
+  if (m.error) {
+    const err = document.createElement('div')
+    err.className = 'run-note'
+    err.textContent = m.error
+    card.appendChild(err)
+    // row 48 part 4/5: the interrupted or inactive run offers Retry, which
+    // resends the request (the raw failing reply stays on its activity row)
+    if (m.interrupted === true || m.confirmAnswer === 'inactive') {
+      const row = document.createElement('div')
+      row.className = 'run-intervene'
+      const retry = document.createElement('button')
+      retry.className = 'act'
+      retry.textContent = 'Retry'
+      retry.addEventListener('click', () => retryRun(m))
+      row.appendChild(retry)
+      card.appendChild(row)
+    }
+  }
+  // row 48 part 4: the Approve/Reject click re-renders at once (the buttons
+  // disable and say 'Approved - running...' / 'Rejected'); the invoke
+  // resolves with whether the confirm was applied - when it was not, the
+  // card ends as stopped with 'This run is no longer active' and a Retry
+  // button that resends the request
+  if (m.confirm && m.status === 'running' && m.agentRunId) {
+    const box = document.createElement('div')
+    box.className = 'summary-box'
+    box.style.marginTop = '8px'
+    // row 42 part 7: the preview is tokenized through highlight's diff
+    // scanner ('-' lines --bad on --bad-soft, '+' lines --ok on
+    // --accent-soft, headers muted) and built with textContent only (the
+    // row-04 rule: no innerHTML); a preview without diff markers keeps the
+    // plain rendering byte for byte
+    const head = document.createElement('b')
+    head.textContent = `Approval needed - ${m.confirm.callName}`
+    box.appendChild(head)
+    const pre = document.createElement('div')
+    pre.className = 'codebox'
+    pre.style.margin = '6px 0 0'
+    renderCodeTokens(pre, m.confirm.preview, 'diff')
+    box.appendChild(pre)
+    const row = document.createElement('div')
+    row.className = 'run-intervene'
+    const answered = m.confirmAnswer
+    const mkConfirmBtn = (label: string, primary: boolean, answer: 'approved' | 'rejected'): HTMLElement => {
+      const b = document.createElement('button')
+      b.className = 'act' + (primary ? ' primary' : '')
+      b.textContent = answered === answer
+        ? (answer === 'approved' ? 'Approved - running...' : 'Rejected')
+        : label
+      if (answered) b.disabled = true
+      b.addEventListener('click', () => {
+        if (!m.agentRunId || m.confirmAnswer) return
+        const runId = m.agentRunId
+        m.confirmAnswer = answer
+        setConfirmAnswer(runId, answer)
+        // the card re-renders at once, before the invoke answers
+        renderMessages()
+        void api.agent.confirm(runId, answer === 'approved').then((applied) => {
+          if (applied) {
+            // the loop carries on: the confirm box gives way to the tool
+            // result arriving through the activity list
+            // the box stays answered ('Approved - running...') until the
+            // call's outcome arrives (agentView step_end, review R4)
+            schedulePersist()
+          } else {
+            markRunInactive(m)
+          }
+        })
+      })
+      return b
+    }
+    row.appendChild(mkConfirmBtn('Approve', true, 'approved'))
+    row.appendChild(mkConfirmBtn('Reject', false, 'rejected'))
+    box.appendChild(row)
+    card.appendChild(box)
+  }
+
+  // M4: real run data from agent events - KPI grid, tables, artifacts and the
+  // quick actions, all rendered with the frozen component classes.
+  if (m.kpis && m.kpis.length > 0) {
+    const grid = document.createElement('div')
+    grid.className = 'kpis'
+    grid.style.marginTop = '10px'
+    m.kpis.forEach((k) => {
+      const el = document.createElement('div')
+      el.className = 'kpi'
+      el.innerHTML = `<div class="k-lab">${esc(k.label)}</div><div class="k-val">${esc(k.value)}</div>${k.sub ? `<div class="k-sub">${esc(k.sub)}</div>` : ''}`
+      grid.appendChild(el)
+    })
+    card.appendChild(grid)
+  }
+  if (m.tables && m.tables.length > 0) {
+    const body = document.createElement('div')
+    body.className = 'result-body'
+    body.style.marginTop = '10px'
+    m.tables.forEach((t) => {
+      const h = document.createElement('h4')
+      h.textContent = t.title
+      body.appendChild(h)
+      const table = document.createElement('table')
+      table.className = 'data'
+      const numericCol = (c: number): boolean =>
+        t.rows.length > 0 && t.rows.every((r) => (r[c] ?? '').trim() !== '' && Number.isFinite(Number((r[c] ?? '').trim())))
+      const thead = document.createElement('thead')
+      thead.innerHTML = `<tr>${t.columns.map((c, i) => `<th${numericCol(i) ? ' style="text-align:right"' : ''}>${esc(c)}</th>`).join('')}</tr>`
+      table.appendChild(thead)
+      const tbody = document.createElement('tbody')
+      t.rows.forEach((r) => {
+        const tr = document.createElement('tr')
+        r.forEach((cell, i) => {
+          const td = document.createElement('td')
+          td.textContent = cell
+          if (numericCol(i)) td.className = 'num'
+          tr.appendChild(td)
+        })
+        tbody.appendChild(tr)
+      })
+      table.appendChild(tbody)
+      body.appendChild(table)
+    })
+    card.appendChild(body)
+  }
+  if (m.artifacts && m.artifacts.length > 0) {
+    const box = document.createElement('div')
+    box.className = 'summary-box'
+    box.style.marginTop = '10px'
+    box.innerHTML = `<b>Artifacts written by the run</b><ul>${m.artifacts
+      .map((a) => `<li><span class="mono">${esc(basename(a.path))}</span> - ${esc(a.fileKind.toUpperCase())} - ${esc(dirname(a.path))}</li>`)
+      .join('')}</ul>`
+    card.appendChild(box)
+  }
+  // row 48 part 9a: the 'Files changed' block, built by main from the run's
+  // checkpoints (never from model text): one row per file (row 43 icon, path,
+  // +/- lines, new/deleted/moved tag); a click opens the diff in an editor
+  // tab, the second action opens the file; 'Undo changes' sits on the block
+  if (m.filesChanged && m.filesChanged.length > 0 && m.status !== 'running') {
+    const box = document.createElement('div')
+    box.className = 'summary-box'
+    box.style.marginTop = '10px'
+    const headRow = document.createElement('div')
+    headRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;'
+    const head = document.createElement('b')
+    head.textContent = 'Files changed'
+    headRow.appendChild(head)
+    if (m.canUndo === true && m.undone !== true) {
+      const undoBtn = document.createElement('button')
+      undoBtn.className = 'act'
+      undoBtn.style.cssText = 'padding:3px 9px;font-size:10.5px;'
+      undoBtn.textContent = 'Undo changes'
+      undoBtn.addEventListener('click', () => {
+        undoBtn.disabled = true
+        void undoRunChanges(m).then((ok) => { if (!ok) undoBtn.disabled = false })
+      })
+      headRow.appendChild(undoBtn)
+    }
+    box.appendChild(headRow)
+    const list = document.createElement('div')
+    list.style.cssText = 'display:flex;flex-direction:column;gap:2px;margin-top:6px;'
+    m.filesChanged.forEach((fc) => {
+      const row = document.createElement('div')
+      row.className = 'act etab'
+      row.style.cssText = 'max-width:none;cursor:pointer;'
+      row.title = `${fc.path} - click to open the diff`
+      const ico = document.createElement('span')
+      ico.className = 'etab-ico'
+      ico.innerHTML = fileIconSvg(fileIcon(fc.path), 14)
+      const nameEl = document.createElement('span')
+      nameEl.className = 'etab-name mono'
+      nameEl.style.cssText = 'flex:1;min-width:0;'
+      nameEl.textContent = fc.path
+      const counts = document.createElement('span')
+      counts.className = 'mono'
+      counts.style.cssText = 'font-size:9.5px;flex:none;white-space:nowrap;'
+      const plus = document.createElement('span')
+      plus.style.color = 'var(--ok)'
+      plus.textContent = `+${fc.added}`
+      const minus = document.createElement('span')
+      minus.style.color = 'var(--bad)'
+      minus.textContent = ` -${fc.removed}`
+      counts.append(plus, minus)
+      row.append(ico, nameEl, counts)
+      if (fc.tag) {
+        const tag = document.createElement('span')
+        tag.className = 'mono'
+        tag.style.cssText = 'font-size:9.5px;color:var(--text-3);flex:none;'
+        tag.textContent = fc.tag
+        row.appendChild(tag)
+      }
+      // the second action: open the file itself in an editor tab
+      const openBtn = document.createElement('button')
+      openBtn.type = 'button'
+      openBtn.className = 'icon-btn'
+      openBtn.style.cssText = 'width:22px;height:22px;flex:none;'
+      openBtn.title = 'Open the file'
+      openBtn.setAttribute('aria-label', `Open ${fc.path}`)
+      openBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>'
+      openBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation()
+        void openEditorFile(fc.path)
+      })
+      row.appendChild(openBtn)
+      row.addEventListener('click', () => {
+        // the diff opens in an editor tab (row 48 part 9a); a run without an
+        // id (older persisted runs) cannot offer it
+        if (!m.agentRunId) {
+          toast('The diff is not available for this run.', '!')
+          return
+        }
+        void openRunDiff(m.agentRunId ?? '', fc.path)
+      })
+      list.appendChild(row)
+    })
+    box.appendChild(list)
+    card.appendChild(box)
+  }
+  // row 10 (§4.4): the .result-actions row also renders when the run can be
+  // undone (done, stopped AND error cards alike, §4.5 item 3) and is not
+  // undone yet; the export buttons keep their tables/artifacts condition
+  const hasRunData = (m.tables && m.tables.length > 0) || (m.artifacts && m.artifacts.length > 0)
+  // review row 48 (S3): when the 'Files changed' block is shown it carries the
+  // run's Undo changes button; the actions row keeps it only for runs whose
+  // changes have no block (a shell-only run, old persisted runs)
+  const hasFilesBlock = !!m.filesChanged && m.filesChanged.length > 0
+  const canUndo = m.status !== 'running' && m.canUndo === true && m.undone !== true && !hasFilesBlock
+  // row 48 part 1/7: the 'Switch to Code mode' button is gone with the mode
+  // selector (row 42 part 1C's mode-hints went with it)
+  if (m.status !== 'running' && (hasRunData || canUndo)) {
+    const actions = document.createElement('div')
+    actions.className = 'result-actions'
+    actions.style.marginTop = '8px'
+    const mkAct = (label: string, primary: boolean, fn: () => void) => {
+      const b = document.createElement('button')
+      b.className = 'act' + (primary ? ' primary' : '')
+      b.textContent = label
+      b.addEventListener('click', fn)
+      return b
+    }
+    if (hasRunData) {
+      actions.appendChild(mkAct('Export CSV', true, () => { void exportRunCsv(m) }))
+      actions.appendChild(mkAct('Export PDF', false, () => { void exportRunPdf(m) }))
+      actions.appendChild(mkAct('Save to folder', false, () => { void saveRunToFolder(m) }))
+    }
+    if (canUndo) {
+      const undoBtn = mkAct('Undo changes', false, () => {
+        // the click disables the button until the undo answers. On success
+        // undoRunChanges re-renders the card (undone=true, the button is
+        // gone); on a refusal it returns false and we re-enable this button
+        // so a transient refusal ("wait for the run", a dropped IPC call)
+        // can be retried instead of leaving it dead.
+        undoBtn.disabled = true
+        void undoRunChanges(m).then((ok) => { if (!ok) undoBtn.disabled = false })
+      })
+      actions.appendChild(undoBtn)
+    }
+    card.appendChild(actions)
+  }
+
+  // row 48 part 10: the GUIDE box is gone from the run card. Steering lives
+  // in the main composer: while the run is active the send button becomes
+  // 'Steer' and Enter delivers the text as a user note at the next turn.
+  return card
+}

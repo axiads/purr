@@ -1,0 +1,10 @@
+/* chat: public API (the only module other domains import) */
+export type { Msg, TextMsg } from './internal/types'
+export { syncPermUI } from './internal/permMode'
+export { syncThinkUI, renderReasonMenu } from './internal/reasoning'
+export { renderMessages } from './internal/messages'
+export { renderActiveFiles } from './internal/attachments'
+export { updateSendState } from './internal/composer'
+export { renderProcesses, startProcessesPoll } from './internal/processes'
+export { scheduleComposerMeter } from './internal/meter'
+export { setStopUi } from './internal/stream'

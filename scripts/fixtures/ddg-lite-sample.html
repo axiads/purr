@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Row 11 fixture (continuity design §5.2 / §10.1 C18): a short
+     SYNTHETIC page with the structure DuckDuckGo HTML Lite had when
+     checked on 2026-12-14: each result is an anchor
+     <a rel="nofollow" href="<url>" class='result-link'>title</a> followed,
+     in document order, by a <td class='result-snippet'>...</td> whose text
+     carries <b> highlights and entities such as &#x27;. It also carries
+     the cases parseDuckDuckGoLite must refuse: an internal duckduckgo.com
+     link, a duplicate URL and anchors without the result-link class.
+     Not a real DuckDuckGo page: no request is ever made against the real
+     network with it. -->
+<html>
+<head><meta charset="utf-8"><title>duckduckgo lite synthetic sample</title></head>
+<body>
+<table>
+<tr><td class="result-table">
+<a rel="nofollow" href="https://example.com/alpha" class='result-link'>Alpha <b>Result</b> One</a>
+</td></tr>
+<tr><td class='result-snippet'>The <b>alpha</b> snippet has an apostrophe: it&#x27;s quoted &amp;amp; safe.</td></tr>
+<tr><td class="result-table">
+<a rel="nofollow" href="https://duckduckgo.com/help" class='result-link'>Internal DuckDuckGo Link</a>
+</td></tr>
+<tr><td class='result-snippet'>This snippet must not appear: its link is internal.</td></tr>
+<tr><td class="result-table">
+<a rel="nofollow" href="https://example.com/beta" class="result-link">Beta &#x27;quoted&#x27; Title</a>
+</td></tr>
+<tr><td class='result-snippet'>Second snippet with entities: &lt;tag&gt; &amp; &quot;quote&quot; &#39;single&#39; &nbsp;nbsp.</td></tr>
+<tr><td class="result-table">
+<a rel="nofollow" href="https://example.com/alpha" class='result-link'>Alpha Duplicate</a>
+</td></tr>
+<tr><td class='result-snippet'>Duplicate of the first URL: skipped by the dedupe.</td></tr>
+<tr><td class="result-table">
+<a rel="nofollow" href="https://example.com/gamma" class='result-link'>Gamma Third</a>
+</td></tr>
+<tr><td class='result-snippet'>Third snippet, hex entity: the &#65;&#x42;&#x43; sequence.</td></tr>
+<tr><td class="result-table">
+<a href="https://plain.example/x">A plain link</a> and
+<a rel="nofollow" href="https://ads.example/y" class='result-ad'>An ad link</a>
+</td></tr>
+</table>
+</body>
+</html>

@@ -1,0 +1,1596 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<!-- row 24: frame-src purr-artifact: lets the canvas embed an artifact in a
+     sandboxed iframe on the private protocol main serves; the artifact's own
+     document carries its own no-network CSP from the response header -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws:; frame-src purr-artifact:">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Purr - local companion</title>
+<style>
+  :root{
+    --bg:#0B0C0E; --surface:#121418; --surface-2:#181B20; --surface-3:#1E2229;
+    --border:rgba(255,255,255,.07); --border-2:rgba(255,255,255,.12);
+    --text:#F3F4F6; --text-2:#8A93A2; --text-3:#5B6479;
+    --accent:#2DD4BF; --accent-ink:#06251F; --accent-soft:rgba(45,212,191,.13);
+    --warn:#E5A93C; --warn-soft:rgba(229,169,60,.12);
+    --bad:#E5484D; --bad-soft:rgba(229,72,77,.12);
+    --ok:#3ECF8E;
+    --shadow:0 10px 34px rgba(0,0,0,.45);
+    --shadow-sm:0 2px 10px rgba(0,0,0,.3);
+    --cw:980px;
+    --elev:#16191F; --elev-border:rgba(255,255,255,.08);
+    --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --w-left:288px; --w-right:280px;
+    color-scheme:dark;
+  }
+  html[data-theme="light"]{
+    --bg:#F6F7F8; --surface:#FFFFFF; --surface-2:#F0F1F3; --surface-3:#E6E8EB;
+    --border:rgba(16,20,26,.10); --border-2:rgba(16,20,26,.18);
+    --text:#14161A; --text-2:#5F6673; --text-3:#8A93A2;
+    --accent:#0E9384; --accent-ink:#FFFFFF; --accent-soft:rgba(14,147,132,.11);
+    --warn:#B57E1A; --warn-soft:rgba(181,126,16,.12);
+    --bad:#C4343A; --bad-soft:rgba(196,52,58,.10);
+    --ok:#1F9D66;
+    --shadow:0 10px 30px rgba(20,24,32,.12);
+    --shadow-sm:0 2px 8px rgba(20,24,32,.08);
+    --elev:#FBFBFC; --elev-border:rgba(16,20,26,.12);
+    color-scheme:light;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{
+    font-family:var(--sans); background:var(--bg); color:var(--text);
+    font-size:13.5px; line-height:1.55; overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font-family:inherit;cursor:pointer;color:inherit;background:none;border:none;}
+  input,textarea,select{font-family:inherit;font-size:inherit;color:inherit;}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px;}
+  .mono{font-family:var(--mono);font-variant-numeric:tabular-nums;}
+  ::selection{background:var(--accent-soft);}
+  *::-webkit-scrollbar{width:8px;height:8px;}
+  *::-webkit-scrollbar-thumb{background:var(--surface-3);border-radius:4px;}
+  *::-webkit-scrollbar-track{background:transparent;}
+  /* row 42 part 15: the default scrollbar corner (the white square where
+     the scrollbars of a scrollport meet) stays transparent app-wide */
+  *::-webkit-scrollbar-corner{background:transparent;}
+
+  /* ---------- shell ---------- */
+  #app{
+    display:grid; height:100vh;
+    grid-template-columns:var(--w-left) 1fr var(--w-right);
+    grid-template-rows:48px 1fr;
+    grid-template-areas:"top top top" "left center right";
+    transition:grid-template-columns .2s ease;
+  }
+  #app.left-off{--w-left:0px;} #app.right-off{--w-right:0px;}
+  #app.left-off aside.left,#app.right-off aside.right{border:none;overflow:hidden;}
+
+  /* ---------- topbar ---------- */
+  header{
+    grid-area:top; display:flex; align-items:center; gap:10px; flex-shrink:0;
+    padding:0 14px; background:var(--bg); border-bottom:1px solid var(--border);
+  }
+  .head-title{display:flex;align-items:baseline;gap:10px;min-width:0;}
+  #sessionTitle{font-size:13px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #ctxChip{font-size:10.5px;color:var(--text-3);white-space:nowrap;}
+  .spacer{flex:1;}
+  .icon-btn{
+    width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    color:var(--text-3);transition:background .15s ease,color .15s ease;flex:none;
+  }
+  .icon-btn:hover{background:var(--surface-2);color:var(--text);}
+  .icon-btn svg{width:15px;height:15px;}
+
+  /* ---------- electron: frameless window ---------- */
+  header{-webkit-app-region:drag;}
+  header button{-webkit-app-region:no-drag;}
+  .win-sep{width:1px;height:18px;background:var(--border-2);margin:0 4px;flex:none;}
+  .icon-btn.win-close:hover{background:var(--bad-soft);color:var(--bad);}
+
+  /* ---------- left sidebar ---------- */
+  aside.left{
+    grid-area:left; background:var(--bg); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; min-width:0; overflow:hidden; position:relative;
+  }
+  .brand{display:flex;align-items:center;gap:10px;padding:14px 16px 12px;position:relative;}
+  .brand-mark{color:var(--text);display:flex;}
+  .brand-mark svg{width:26px;height:26px;display:block;}
+  .brand-row{display:flex;align-items:baseline;gap:8px;}
+  .brand-name{font-size:17px;font-weight:700;letter-spacing:-.02em;}
+  .brand-sub{font-size:11px;color:var(--text-2);opacity:.45;}
+  .new-btn{
+    margin:2px 12px 10px; display:flex; align-items:center; gap:8px;
+    padding:7px 10px; border-radius:8px; border:1px solid var(--border);
+    background:var(--surface); font-size:12.5px; font-weight:550; color:var(--text-2);
+    transition:background .15s ease,color .15s ease,border-color .15s ease;
+  }
+  .new-btn:hover{background:var(--surface-2);color:var(--text);border-color:var(--border-2);}
+  .new-btn kbd{
+    margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--text-3);
+    border:1px solid var(--border);border-radius:4px;padding:1px 5px;background:var(--surface-2);
+  }
+  /* row 49 part 14: the New session label never wraps - one line, the project
+     name truncated with an ellipsis, the full label in the title attribute
+     (syncNewSessionButton in main.ts) */
+  #btnNewSessionLabel{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #sessionList{flex:1;overflow-y:auto;padding:0 8px;}
+  .session-item{
+    width:100%;display:flex;align-items:center;gap:8px;text-align:left;
+    padding:7px 10px;border-radius:8px;margin-bottom:2px;position:relative;
+    transition:background .15s ease;
+  }
+  .session-item:hover{background:var(--surface);}
+  /* row 49 part 11: the active session row keeps its highlight background,
+     but the vertical accent bar at its left edge is gone */
+  .session-item.active{background:var(--surface-2);}
+  .session-item .s-name{
+    flex:1;min-width:0;font-size:12.5px;color:var(--text-2);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .session-item.active .s-name{color:var(--text);font-weight:550;}
+  .session-item .s-del{
+    display:none;color:var(--text-3);font-size:13px;line-height:1;padding:2px 4px;border-radius:4px;
+  }
+  .session-item:hover .s-del{display:block;}
+  .session-item .s-del:hover{color:var(--bad);background:var(--bad-soft);}
+  /* projects (row 02): collapsible sidebar groups. Structural class only;
+     it reuses the frozen tokens (--text-3, --border, --mono) and the .s-del
+     button pattern: hidden until the row is hovered, red on hover. */
+  .s-group-head{
+    display:flex;align-items:center;gap:7px;padding:6px 10px;margin-top:6px;margin-bottom:4px;
+    font-size:10.5px;font-weight:600;color:var(--text-3);border-radius:6px;
+    cursor:pointer;user-select:none;transition:background .15s ease;position:relative;
+  }
+  .s-group-head:hover{background:var(--surface);}
+  /* row 49 part 11: the selected project header loses its accent bar; a
+     tinted background (var(--accent-soft)) with --accent text/icon takes it,
+     the same radius as the session rows. The glyph draws currentColor, so it
+     tints with the text. */
+  .s-group-head.active{background:var(--accent-soft);color:var(--accent);border-radius:8px;}
+  .s-group-head.active:hover{background:var(--accent-soft);}
+  .s-group-head .s-chev{display:flex;flex:none;transition:transform .15s ease;}
+  .s-group-head .s-chev svg{width:10px;height:10px;}
+  .s-group-head.collapsed .s-chev{transform:rotate(-90deg);}
+  /* row 46 part 4: the group icon (folder glyph / chat bubble from
+     fileIcons.ts); structural only - the glyph draws its own colour from
+     the frozen variables inside the SVG */
+  .s-group-head .s-group-ico{display:flex;flex:none;}
+  .s-group-head .s-group-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  /* row 56 part 12: the group header text is the session rows' size (12.5px)
+     and keeps its semibold muted look; the glyph matches at 16px; the count
+     badge is unchanged */
+  .s-group-head .s-group-name{font-size:12.5px;}
+  .s-group-head .s-group-ico svg{width:16px;height:16px;}
+  .s-group-head .s-group-count{font-family:var(--mono);font-size:9.5px;opacity:.7;}
+  .s-group-head .s-group-add,.s-group-head .s-group-del{
+    display:none;color:var(--text-3);font-size:13px;line-height:1;padding:2px 4px;border-radius:4px;
+  }
+  .s-group-head:hover .s-group-add,.s-group-head:hover .s-group-del{display:block;}
+  .s-group-head .s-group-add:hover{color:var(--accent);background:var(--accent-soft);}
+  .s-group-head .s-group-del:hover{color:var(--bad);background:var(--bad-soft);}
+  .side-bottom{padding:10px 12px 12px;border-top:1px solid var(--border);position:relative;}
+  .pill{
+    width:100%;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;
+    border:1px solid var(--border);background:var(--surface);font-size:11.5px;color:var(--text-2);
+    transition:border-color .15s ease,background .15s ease;
+  }
+  .pill:hover{border-color:var(--border-2);background:var(--surface-2);}
+  .pill .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none;}
+  .dot.off{background:var(--bad);} .dot.wait{background:var(--warn);animation:pulse 1s infinite;}
+  .dot.run{background:var(--accent);animation:pulse 1s infinite;}
+  @keyframes pulse{50%{opacity:.35;}}
+  .pill .p-label{flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .pill .p-label b{color:var(--text);font-weight:600;}
+  .pill svg{width:11px;height:11px;color:var(--text-3);}
+
+  /* telemetry popover */
+  .pop{
+    position:absolute;left:12px;right:12px;bottom:56px;z-index:30;
+    background:var(--elev);border:1px solid var(--elev-border);border-radius:12px;
+    box-shadow:var(--shadow);padding:12px;display:none;
+  }
+  .pop.open{display:block;animation:popIn .15s ease;}
+  @keyframes popIn{from{opacity:0;transform:translateY(4px);}}
+  /* row 42 part 17: the settings popover became the larger modal (the setup
+     wizard's .modal-back/.modal pattern, at body level): a left list of
+     sections and the selected section on the right, scrolling on its own.
+     The old popover geometry (rows 31/32: anchored under the sidebar head,
+     capped against aside.left) belonged to the popover surface and is gone
+     with it; the modal is a fixed overlay at any window width. */
+  #settingsPop .modal{width:min(900px,100%);max-height:84vh;}
+  /* row 42 part 14: ONE opaque header (surface background, bottom border)
+     with ONE close button - scrolled content never shows through it */
+  #settingsPop .set-modal-head{
+    display:flex;align-items:center;background:var(--surface);
+    border-bottom:1px solid var(--border);border-radius:14px 14px 0 0;
+    padding:0 12px 0 18px;flex:none;
+  }
+  #settingsPop .set-modal-head h3{flex:1;min-width:0;}
+  #settingsPop .set-modal-body{display:flex;flex:1;min-height:0;}
+  #settingsPop .set-modal-nav{
+    width:148px;flex:none;border-right:1px solid var(--border);padding:8px;
+    display:flex;flex-direction:column;gap:2px;overflow-y:auto;overscroll-behavior:contain;
+  }
+  /* row 50 audit: 12px above the first row (it sat 2px under the header) */
+  #settingsPop .set-modal-main{flex:1;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 18px 12px;}
+  #settingsPop .set-section{display:block;}
+  /* row 42 part 16: every checkbox row keeps the box and the label on one
+     line; the text wraps beside the box (like the confirmations row). */
+  #settingsPop .set-row.chk{flex-wrap:nowrap;align-items:flex-start;}
+  #settingsPop .set-row.chk input[type="checkbox"]{margin-top:3px;flex:none;}
+  #settingsPop .set-row.chk>span{flex:1;min-width:0;}
+  /* row 31: wrap so the preset chips and the endpoint form wrap inside the
+     wider popover instead of overflowing it */
+  /* row 21 (plan §7): the setup modal reuses the same frozen rows/inputs as
+     the settings popover, so the selectors cover both surfaces; no new
+     classes, colors or fonts are introduced. */
+  /* #connWizardModal: row 49 part 5 - the connection wizard reuses the same
+     form classes, so the same scoped rules cover it */
+  #settingsPop .set-row,#setupModal .set-row,#connWizardModal .set-row{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;}
+  #settingsPop .set-input,#setupModal .set-input,#connWizardModal .set-input{
+    flex:1;min-width:0;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;
+    padding:5px 8px;font-size:11.5px;color:var(--text);outline:none;
+  }
+  #settingsPop .set-input:focus,#setupModal .set-input:focus,#connWizardModal .set-input:focus{border-color:var(--border-2);}
+  #settingsPop .set-select,#setupModal .set-select{
+    background:var(--surface-2);border:1px solid var(--border);border-radius:8px;
+    padding:5px 6px;font-size:11px;color:var(--text);flex:none;
+  }
+  #settingsPop .ep-row,#setupModal .ep-row{display:flex;align-items:center;gap:8px;padding:5px 2px;}
+  #settingsPop .ep-row .ep-dot,#setupModal .ep-row .ep-dot{width:6px;height:6px;border-radius:50%;background:var(--bad);flex:none;}
+  #settingsPop .ep-row .ep-dot.on,#setupModal .ep-row .ep-dot.on{background:var(--ok);}
+  #settingsPop .ep-row .ep-name,#setupModal .ep-row .ep-name{font-size:11.5px;color:var(--text-2);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #settingsPop .ep-row .ep-del{color:var(--text-3);font-size:12px;padding:2px 5px;border-radius:4px;}
+  #settingsPop .ep-row .ep-del:hover{color:var(--bad);background:var(--bad-soft);}
+  .pop-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
+  .pop-head span{font-size:11px;font-weight:600;color:var(--text-2);letter-spacing:.02em;}
+  .pop-row{margin-bottom:10px;}
+  .pop-row:last-child{margin-bottom:0;}
+  .pop-lab{display:flex;justify-content:space-between;font-size:10px;color:var(--text-3);margin-bottom:4px;}
+  .pop-lab .v{color:var(--text-2);}
+  select#modelSelect{
+    width:100%;padding:6px 8px;border-radius:8px;border:1px solid var(--border);
+    background:var(--surface-2);font-size:11.5px;color:var(--text);
+  }
+  #modelMeta{font-size:10px;color:var(--text-3);margin-top:4px;}
+  .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;}
+  .track>div{height:100%;background:var(--accent);border-radius:2px;transition:width .35s ease;}
+  .track>div.warnfill{background:var(--warn);}
+  .vram-segs{display:flex;gap:2px;height:10px;}
+  .vseg{flex:1;border-radius:2px;background:var(--surface-3);}
+  .vseg.on{background:var(--accent);}
+  .speed-row{display:flex;align-items:baseline;justify-content:space-between;}
+  .speed-big{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:18px;font-weight:600;color:var(--text);}
+  .speed-big small{font-size:10px;color:var(--text-3);font-weight:400;}
+  .spark{width:100%;height:28px;display:block;margin-top:4px;}
+  .btn-reconnect{
+    width:100%;padding:6px;border-radius:8px;border:1px solid var(--border);
+    background:var(--surface-2);font-size:11.5px;color:var(--text-2);
+  }
+  .btn-reconnect:hover{color:var(--text);border-color:var(--border-2);}
+  .sb-row{display:flex;gap:6px;align-items:center;}
+  .sb-row .pill{flex:1;min-width:0;}
+  /* row 50 audit: a long provider/model name ellipsizes inside the pill
+     instead of pushing the reasoning button out of the sidebar */
+  .sb-row .dd,.sb-row .icon-btn{flex:none;}
+  .dd{position:relative;}
+  .dd-btn{
+    display:flex;align-items:center;gap:7px;padding:5px 9px;border-radius:8px;
+    border:1px solid var(--border);background:var(--surface-2);font-size:11px;color:var(--text-2);
+    transition:border-color .15s ease,color .15s ease;
+  }
+  .dd-btn:hover{color:var(--text);border-color:var(--border-2);}
+  .dd-btn svg{width:12px;height:12px;}
+  .dd-btn .dd-ico{display:flex;color:var(--accent);}
+  .dd-btn .dd-ico svg{width:13px;height:13px;}
+  /* row 42 part 3: Bypass is shown in --warn with the word Bypass in the
+     label, so it is never on by mistake (syncPermUI sets data-perm) */
+  /* row 56 parts 3 and 5: the composer permission pill and the sidebar
+     reasoning trigger are fine controls like the context ring row - no
+     outline, a small icon + the label in muted text, a smaller caret; the
+     same height as the ring row (16px line + 3px padding). Bypass keeps
+     only its icon and label in --warn on a faint --warn-soft background. */
+  #permMode .dd-btn,#btnReason{border-color:transparent;background:transparent;color:var(--text-3);padding:3px 6px;gap:5px;font-size:11px;line-height:16px;}
+  #permMode .dd-btn:hover,#btnReason:hover{color:var(--text-2);background:var(--surface-2);border-color:transparent;}
+  #permMode .dd-btn .dd-ico,#btnReason .dd-ico{color:inherit;}
+  #permMode .dd-btn .dd-ico svg,#btnReason .dd-ico svg{width:12px;height:12px;}
+  #permMode .dd-btn > svg,#btnReason > svg{width:9px;height:9px;}
+  #permMode .dd-btn:focus-visible,#btnReason:focus-visible{outline:1px solid var(--border-2);outline-offset:1px;}
+  #permMode[data-perm="bypass"] .dd-btn{color:var(--warn);background:var(--warn-soft);border-color:transparent;}
+  .dd-menu{
+    position:absolute;bottom:calc(100% + 6px);left:0;min-width:252px;z-index:30;
+    background:var(--elev);border:1px solid var(--elev-border);border-radius:12px;
+    box-shadow:var(--shadow);padding:5px;
+    opacity:0;transform:translateY(4px);pointer-events:none;
+    transition:opacity .12s ease,transform .12s ease;
+  }
+  .dd-menu.open{opacity:1;transform:none;pointer-events:auto;}
+  .mm-item{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;padding:7px 9px;border-radius:8px;transition:background .12s ease;}
+  .mm-item:hover{background:var(--surface-2);}
+  .mm-item.active{background:var(--accent-soft);}
+  .mm-ico{color:var(--accent);display:flex;margin-top:2px;flex:none;}
+  .mm-ico svg{width:14px;height:14px;}
+  .mm-t{font-size:12px;font-weight:600;color:var(--text);display:block;}
+  .mm-d{font-size:10.5px;color:var(--text-3);display:block;}
+  .m-item{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;padding:7px 9px;border-radius:8px;transition:background .12s ease;}
+  .m-item:hover{background:var(--surface-2);}
+  .m-item.active{background:var(--accent-soft);}
+  .m-top{display:flex;align-items:center;gap:8px;}
+  .m-name{font-size:12px;font-weight:600;color:var(--text);flex:1;}
+  .m-check{color:var(--accent);display:none;}
+  .m-item.active .m-check{display:flex;}
+  .m-check svg{width:12px;height:12px;}
+  .m-meta{display:flex;gap:6px;align-items:center;}
+  .m-badge{font-family:var(--mono);font-size:9px;font-weight:600;color:var(--text-2);background:var(--surface-3);border-radius:4px;padding:2px 5px;}
+  .m-vram{font-family:var(--mono);font-size:10px;color:var(--text-3);}
+
+  /* ---------- center ---------- */
+  /* min-height:0 pe coloana (grid item) si pe flex child-uri: randul 1fr al grid-ului
+     nu se poate extinde cu continutul mesajelor, asa ca #messages face scroll intern,
+     iar composer-ul ramane ancorat jos. overflow-y:auto exista doar pe zona de mesaje. */
+  main{grid-area:center;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);}
+  /* row 47 part 4: main holds the editor, the split divider and the chat
+     column side by side (main.ts applySplitLayout switches the axis to a
+     column below 1100px); the chat column keeps the old main layout */
+  main{flex-direction:row;}
+  /* row 49 part 13: the chat column is a size container - the composer bar
+     queries it and goes compact under ~440px so its controls never overflow
+     the frame */
+  #chatColumn{flex:1 1 0;display:flex;flex-direction:column;min-width:0;min-height:0;container-type:inline-size;}
+  /* row 42 part 2: the chat column never gets overflow-x - the stepper
+     wraps (below) and wide content scrolls inside its own scrollers */
+  #messages{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:28px 24px 16px;}
+  .msg{max-width:var(--cw);margin:0 auto 26px;}
+  .msg.user{display:flex;justify-content:flex-end;}
+  .bubble-user{
+    background:var(--surface-2);border-radius:12px;padding:9px 13px;max-width:72%;
+    white-space:pre-wrap;font-size:13.5px;
+  }
+  .agent-mark{display:flex;align-items:center;gap:7px;margin-bottom:6px;color:var(--accent);}
+  .agent-mark svg{width:13px;height:13px;}
+  .agent-mark span{font-size:10px;color:var(--text-3);font-family:var(--mono);}
+  .agent-text p{margin-bottom:9px;max-width:74ch;}
+  .agent-text p:last-child{margin-bottom:0;}
+  /* row 56 part 11: a list is its own block - the paragraph after it starts
+     at the same 9px a paragraph keeps, never glued to the last bullet */
+  .agent-text ul,.agent-text ol,#canvasBody ul,#canvasBody ol{margin-bottom:9px;}
+  .agent-text ul:last-child,.agent-text ol:last-child,#canvasBody ul:last-child,#canvasBody ol:last-child{margin-bottom:0;}
+  /* row 36: markdown extras - element selectors scoped to the message text
+     container and the canvas markdown preview (#canvasBody, the same
+     renderer), existing variables only (frozen visual language: no new class,
+     no new color); the sizes are steps of the scale already in use. */
+  .agent-text h1,.agent-text h2,.agent-text h3,.agent-text h4,.agent-text h5,.agent-text h6,#canvasBody h1,#canvasBody h2,#canvasBody h3,#canvasBody h4,#canvasBody h5,#canvasBody h6{
+    color:var(--text);font-weight:600;line-height:1.35;margin:12px 0 6px;max-width:74ch;
+  }
+  .agent-text h1,#canvasBody h1{font-size:17px;}
+  .agent-text h2,#canvasBody h2{font-size:15px;}
+  .agent-text h3,#canvasBody h3{font-size:14px;}
+  .agent-text h4,#canvasBody h4{font-size:13.5px;}
+  .agent-text h5,#canvasBody h5{font-size:13px;}
+  .agent-text h6,#canvasBody h6{font-size:12.5px;}
+  .agent-text h1:first-child,.agent-text h2:first-child,.agent-text h3:first-child,#canvasBody h1:first-child,#canvasBody h2:first-child,#canvasBody h3:first-child,
+  .agent-text h4:first-child,.agent-text h5:first-child,.agent-text h6:first-child,#canvasBody h4:first-child,#canvasBody h5:first-child,#canvasBody h6:first-child{margin-top:0;}
+  .agent-text hr,#canvasBody hr{border:none;border-top:1px solid var(--border);margin:12px 0;}
+  .agent-text blockquote,#canvasBody blockquote{border-left:2px solid var(--border-2);color:var(--text-2);margin:9px 0;padding:2px 12px;}
+  .agent-text blockquote p,#canvasBody blockquote p{margin-bottom:5px;}
+  .agent-text blockquote p:last-child,#canvasBody blockquote p:last-child{margin-bottom:0;}
+  .agent-text code[data-math],#canvasBody code[data-math]{font-family:var(--mono);font-size:12px;background:var(--surface-2);color:var(--text);border-radius:6px;padding:1px 5px;}
+  .agent-text code[data-math="block"],#canvasBody code[data-math="block"]{display:block;padding:8px 10px;margin:9px 0;white-space:pre-wrap;max-width:74ch;}
+  /* row 47 part 2: chat links in the existing accent colour, underline on hover */
+  .agent-text a,#canvasBody a{color:var(--accent);text-decoration:none;cursor:pointer;overflow-wrap:anywhere;}
+  .agent-text a:hover,#canvasBody a:hover{text-decoration:underline;}
+  .caret{display:inline-block;width:6px;height:13px;background:var(--accent);vertical-align:-2px;animation:blink .9s infinite;border-radius:1px;}
+  @keyframes blink{50%{opacity:0;}}
+
+  /* run stepper */
+  .run-card{max-width:var(--cw);margin:0 auto;}
+  .run-top{display:flex;align-items:center;gap:10px;margin-bottom:8px;}
+  /* row 56 part 1: the card header carries the purr mark + label (the
+     agent messages' .agent-mark), not the prompt; the stats stay right */
+  .run-top .agent-mark{margin-bottom:0;}
+  .run-title{font-size:12.5px;font-weight:600;}
+  .run-meta{margin-left:auto;font-size:10.5px;color:var(--text-3);display:flex;gap:12px;}
+  .run-meta b{color:var(--text-2);font-weight:500;}
+  .link-stop{font-size:11px;color:var(--text-3);padding:2px 6px;border-radius:5px;transition:color .15s ease;}
+  .link-stop:hover{color:var(--bad);background:var(--bad-soft);}
+  /* row 48 part 8 (review F2): the plan stepper is ONE line - at most six
+     steps (visiblePlanSteps), labels cut with an ellipsis, no scrollbar */
+  .stepper{display:flex;align-items:flex-start;gap:7px;margin-bottom:7px;flex-wrap:nowrap;overflow:hidden;}
+  .s-step{display:flex;flex-direction:column;gap:2px;flex:0 1 auto;min-width:0;}
+  .s-row{display:flex;align-items:center;gap:6px;min-width:0;}
+  .s-dot{width:7px;height:7px;border-radius:50%;background:var(--surface-3);flex:none;transition:background .15s ease;}
+  .s-mark{display:flex;align-items:center;color:var(--accent);}
+  .s-mark svg{width:9px;height:9px;}
+  .s-step.active .s-dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);animation:pulse 1.1s infinite;}
+  .s-step.stopped .s-dot{background:var(--bad);}
+  .s-label{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;}
+  .s-step.active .s-label,.s-step.done .s-label{color:var(--text-2);}
+  .s-dur{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:9.5px;color:var(--text-3);margin-left:13px;}
+  .s-line{flex:1;height:1px;background:var(--border);min-width:8px;margin-top:3px;}
+  .s-line.done{background:var(--accent-soft);}
+  .run-bar{height:2px;background:var(--surface-2);border-radius:1px;overflow:hidden;margin-bottom:6px;}
+  .run-bar>div{height:100%;background:var(--accent);width:0;transition:width .3s ease;}
+  .run-detail{font-size:10.5px;color:var(--text-3);font-family:var(--mono);}
+  .run-note{
+    margin-top:7px;font-size:11px;color:var(--warn);background:var(--warn-soft);
+    border-radius:7px;padding:5px 9px;
+  }
+  .run-intervene{display:flex;gap:7px;margin-top:8px;}
+  .run-intervene input{
+    flex:1;background:transparent;border:1px solid var(--border);border-radius:8px;
+    padding:5px 10px;font-size:11.5px;color:var(--text);
+  }
+  .run-intervene input::placeholder{color:var(--text-3);}
+  .run-intervene input:focus{border-color:var(--accent);outline:none;}
+  .run-intervene button{
+    font-size:10.5px;font-weight:600;color:var(--accent);padding:5px 10px;border-radius:8px;
+    border:1px solid var(--accent-soft);transition:background .15s ease;
+  }
+  .run-intervene button:hover{background:var(--accent-soft);}
+
+  /* result */
+  .result-card{max-width:var(--cw);margin:0 auto;}
+  .result-head{display:flex;align-items:center;gap:8px;margin-bottom:12px;}
+  .result-head svg{width:13px;height:13px;color:var(--accent);flex:none;}
+  .result-head .r-title{font-size:13px;font-weight:600;}
+  .result-body{margin-bottom:12px;}
+  .result-body h4{font-size:12px;font-weight:600;color:var(--text-2);margin-bottom:8px;}
+  table.data{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px;}
+  table.data th{
+    text-align:left;font-family:var(--mono);font-size:10px;font-weight:500;color:var(--text-3);
+    padding:6px 10px;border-bottom:1px solid var(--border);
+  }
+  table.data td{padding:8px 10px;border-bottom:1px solid var(--border);color:var(--text-2);}
+  table.data tbody tr{transition:background .15s ease;}
+  table.data tbody tr:hover{background:var(--surface);}
+  table.data tr.total td{border-bottom:none;color:var(--text);font-weight:600;}
+  td.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;}
+  .st{display:inline-flex;align-items:center;font-size:10.5px;font-weight:550;padding:2px 8px;border-radius:999px;
+     background:color-mix(in srgb,currentColor 13%,transparent);}
+  .st.ok{color:var(--ok);} .st.warn{color:var(--warn);} .st.bad{color:var(--bad);}
+  .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px;}
+  .kpi{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 12px;}
+  .kpi .k-lab{font-size:10.5px;color:var(--text-3);margin-bottom:2px;}
+  .kpi .k-val{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:15px;font-weight:600;color:var(--text);}
+  .kpi .k-sub{font-size:10px;color:var(--text-2);margin-top:1px;}
+  .summary-box{
+    background:var(--surface);border:1px solid var(--border);border-radius:10px;
+    padding:11px 14px;margin-bottom:12px;
+  }
+  .summary-box ul{margin-left:16px;}
+  .summary-box li{margin-bottom:5px;font-size:12.5px;color:var(--text-2);}
+  .summary-box li b{color:var(--text);font-weight:600;}
+  .summary-box summary{cursor:pointer;font-size:12.5px;color:var(--text-2);}
+  .reasoning-body{margin-top:8px;font-size:12px;line-height:1.5;color:var(--text-2);white-space:pre-wrap;}
+  .icon-btn:disabled,.dd-btn:disabled{opacity:.45;cursor:default;}
+  .artifact{
+    display:flex;gap:14px;align-items:center;background:var(--surface);
+    border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px;
+  }
+  .artifact svg{flex:none;border-radius:7px;}
+  .artifact .a-meta{font-size:11.5px;color:var(--text-3);}
+  .artifact .a-meta b{color:var(--text);display:block;font-size:12.5px;margin-bottom:2px;}
+  .codebox{
+    font-family:var(--mono);font-size:11px;background:var(--surface);border:1px solid var(--border);
+    border-radius:10px;padding:12px;white-space:pre-wrap;color:var(--text-2);
+    max-height:260px;overflow:auto;margin-bottom:12px;
+  }
+  /* row 35: syntax-highlighting tokens - attribute selectors under .codebox,
+     the frozen palette only (no new class, no new color). */
+  .codebox [data-t="k"]{color:var(--accent);}
+  .codebox [data-t="s"]{color:var(--ok);}
+  .codebox [data-t="n"]{color:var(--warn);}
+  .codebox [data-t="c"]{color:var(--text-3);font-style:italic;}
+  .codebox [data-t="f"]{color:var(--text);font-weight:600;}
+  .codebox [data-t="t"]{color:var(--text);}
+  .codebox [data-t="p"]{color:var(--text-3);}
+  .codebox [data-t="x"]{color:var(--text-2);}
+  /* row 42 part 7: the diff kinds - '-' lines in --bad on --bad-soft,
+     '+' lines in --ok on --accent-soft (checked before launch: there is no
+     --err and no --ok-soft; no new variable is added). Headers and hunks
+     keep the muted 'c' kind. */
+  .codebox [data-t="dm"]{color:var(--bad);background:var(--bad-soft);}
+  .codebox [data-t="dp"]{color:var(--ok);background:var(--accent-soft);}
+  .result-actions{display:flex;gap:6px;flex-wrap:wrap;}
+  .act{
+    font-size:11.5px;font-weight:550;color:var(--text-2);padding:6px 11px;border-radius:8px;
+    border:1px solid var(--border);background:var(--surface);
+    transition:color .15s ease,border-color .15s ease,background .15s ease;
+  }
+  .act:hover{color:var(--text);border-color:var(--border-2);background:var(--surface-2);}
+  .act.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;}
+  .act.primary:hover{filter:brightness(1.08);background:var(--accent);}
+  .act:disabled{opacity:.45;cursor:default;}
+
+  /* composer */
+  .composer-zone{padding:10px 24px 18px;flex-shrink:0;}
+  /* row 42 part 5: the suggestion chips above the composer are gone
+     entirely (with their code); the empty-session state keeps its text */
+  .composer{
+    max-width:var(--cw);margin:0 auto;border-radius:14px;border:1px solid var(--border-2);
+    background:color-mix(in srgb,var(--surface) 82%,transparent);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    box-shadow:var(--shadow);transition:border-color .15s ease;
+  }
+  .composer:focus-within{border-color:var(--accent);}
+  #composerInput{
+    display:block;width:100%;border:none;background:none;resize:none;outline:none;
+    padding:12px 14px 4px;min-height:44px;max-height:160px;font-size:13.5px;
+  }
+  #composerInput::placeholder{color:var(--text-3);}
+  /* row 49 part 13: the composer always fits its column - the controls wrap
+     inside the frame instead of overflowing it when the chat is docked narrow */
+  .composer-bar{display:flex;align-items:center;gap:8px;padding:7px 9px;flex-wrap:wrap;}
+  /* row 47 part 4: the half-width chat keeps the dropdown labels on one line */
+  .composer-bar .dd-btn{white-space:nowrap;}
+  /* row 49 part 13: under ~440px the permission control goes icon-only (the
+     label span is the only span inside its button); the mode control belongs
+     to row 48 part 1 and is left alone */
+  @container (max-width:440px){
+    .composer-bar{gap:5px;padding:6px 7px;}
+    #permDDSlot .dd-btn{padding:5px 6px;}
+    #permDDSlot .dd-btn span:not(.dd-ico){display:none;}
+  }
+  select#modeSelect{
+    background:var(--surface-2);border:1px solid var(--border);border-radius:8px;
+    font-size:11px;color:var(--text-2);padding:5px 7px;max-width:150px;
+  }
+  /* row 42 part 6: the ring replaces the ctx text; the span keeps its id
+     (runtime selectors) and carries the title/aria-label with the exact
+     numbers; row 56 part 7: the numbers live in data-tip (the app tooltip) */
+  /* row 56 part 15: the ring is a button - pointer cursor, its numbers in
+     the app tooltip, a click opens the context popover (#ctxPop) */
+  #composerCtx{display:flex;align-items:center;cursor:pointer;padding:2px;border-radius:50%;}
+  #btnSend{
+    width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--accent-ink);
+    display:flex;align-items:center;justify-content:center;transition:filter .15s ease,opacity .15s ease;
+  }
+  #btnSend svg{width:14px;height:14px;}
+  #btnSend:hover{filter:brightness(1.1);}
+  #btnSend:disabled{background:var(--surface-3);color:var(--text-3);cursor:default;filter:none;}
+
+  /* ---------- right panel ---------- */
+  aside.right{
+    grid-area:right;background:var(--bg);border-left:1px solid var(--border);
+    overflow-y:auto;min-width:0;
+  }
+  .r-section{padding:14px 16px;}
+  .r-section+.r-section{border-top:1px solid var(--border);}
+  .r-title{font-size:11px;font-weight:600;color:var(--text-3);margin-bottom:9px;letter-spacing:.01em;}
+  .file-item{
+    display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;cursor:pointer;
+    transition:background .15s ease;
+  }
+  .file-item:hover{background:var(--surface);}
+  .ftype{
+    font-family:var(--mono);font-size:9px;font-weight:600;color:var(--text-2);
+    background:var(--surface-3);border-radius:4px;padding:3px 5px;min-width:30px;text-align:center;flex:none;
+  }
+  .file-item .f-info{min-width:0;flex:1;}
+  .file-item .f-name{font-size:12px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .file-item .f-meta{font-size:10px;color:var(--text-3);font-family:var(--mono);}
+  .file-item .f-btn{color:var(--text-3);font-size:12px;padding:2px 4px;border-radius:4px;display:none;}
+  .file-item:hover .f-btn{display:block;}
+  .file-item .f-btn:hover{color:var(--text);background:var(--surface-3);}
+  .file-item .f-btn.del:hover{color:var(--bad);background:var(--bad-soft);}
+  .empty-hint{font-size:11.5px;color:var(--text-3);}
+  .cap-list{list-style:none;}
+  .cap-list li{display:flex;gap:9px;padding:7px 0;font-size:12px;color:var(--text-2);border-bottom:1px solid var(--border);}
+  .cap-list li:last-child{border-bottom:none;}
+  .cap-list .cap-dot{width:4px;height:4px;border-radius:50%;background:var(--accent);flex:none;margin-top:7px;}
+  .cap-list b{color:var(--text);font-weight:600;}
+
+  /* ---------- modals / toasts ---------- */
+  .modal-back{
+    position:fixed;inset:0;background:rgba(5,6,8,.6);backdrop-filter:blur(3px);
+    display:none;align-items:center;justify-content:center;z-index:50;padding:20px;
+  }
+  .modal-back.open{display:flex;}
+  .modal{
+    background:var(--surface);border:1px solid var(--border-2);border-radius:14px;
+    box-shadow:var(--shadow);width:min(540px,100%);max-height:80vh;display:flex;flex-direction:column;
+  }
+  .modal h3{font-size:14px;font-weight:650;padding:15px 18px 10px;}
+  .modal .m-body{overflow-y:auto;padding:0 18px 12px;}
+  .modal .m-foot{padding:11px 18px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;}
+  .btn-primary{
+    background:var(--accent);color:var(--accent-ink);border:none;border-radius:8px;
+    padding:7px 15px;font-weight:600;font-size:12.5px;
+  }
+  .btn-primary:hover{filter:brightness(1.08);}
+  .btn-ghost{
+    background:transparent;border:1px solid var(--border);border-radius:8px;
+    padding:7px 15px;font-size:12.5px;color:var(--text-2);
+  }
+  .btn-ghost:hover{color:var(--text);border-color:var(--border-2);}
+  #previewContent{max-height:46vh;overflow-y:auto;}
+  .preview-img{border-radius:9px;border:1px solid var(--border);width:100%;display:block;}
+  #toasts{position:fixed;bottom:18px;right:18px;z-index:90;display:flex;flex-direction:column;gap:8px;}
+  .toast{
+    background:var(--surface);border:1px solid var(--border-2);color:var(--text);
+    border-radius:10px;padding:9px 13px;font-size:12px;box-shadow:var(--shadow);
+    display:flex;align-items:center;gap:9px;max-width:340px;animation:toastIn .18s ease;
+  }
+  @keyframes toastIn{from{transform:translateY(6px);opacity:0;}}
+  .toast .t-ico{color:var(--accent);}
+
+  /* ---------- responsive ---------- */
+  @media (max-width:1150px){
+    #app{grid-template-columns:var(--w-left) 1fr 0px;grid-template-areas:"top top" "left center";}
+    aside.right{
+      position:fixed;right:0;top:48px;bottom:0;width:280px;z-index:40;
+      transform:translateX(100%);transition:transform .2s ease;box-shadow:var(--shadow);
+      border-left:1px solid var(--border);background:var(--bg);
+    }
+    aside.right.open{transform:translateX(0);}
+  }
+  @media (max-width:780px){
+    #app{grid-template-columns:1fr;grid-template-areas:"top" "center";}
+    aside.left{
+      position:fixed;left:0;top:48px;bottom:0;width:288px;z-index:40;
+      transform:translateX(-100%);transition:transform .2s ease;box-shadow:var(--shadow);
+      border-right:1px solid var(--border);background:var(--bg);
+    }
+    aside.left.open{transform:translateX(0);}
+    .bubble-user{max-width:88%;}
+    #ctxChip{display:none;}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none !important;transition:none !important;}
+  }
+  /* row 49 part 8: the sidebar is always visible at normal window widths;
+     the menu button only makes sense below the narrow breakpoint, where the
+     sidebar is a drawer and the button is the only way to open it */
+  @media (min-width:781px){
+    #btnLeftToggle{display:none;}
+  }
+
+  /* ---------- row 43 (explorer-editor): tree, tab strip, editor ----------
+     Structural classes only (the row 42 precedent): every colour is an
+     existing frozen token, no new color/theme/font. The editor's pre
+     keeps the .codebox class so highlight.ts's token colours apply; the
+     rules below re-shape it without touching the palette. */
+  .etree-row{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;cursor:pointer;font-size:12.5px;color:var(--text);}
+  .etree-row:hover{background:var(--surface);}
+  .etree-dim{opacity:.55;}
+  .etree-chev{width:10px;height:10px;display:flex;align-items:center;justify-content:center;color:var(--text-3);flex:none;}
+  /* row 56 part 10: every Explorer row icon is one 16px box (VS Code
+     size), folders and files alike, centred on the name's line */
+  .etree-ico{display:flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;}
+  .etree-ico svg{width:16px;height:16px;display:block;}
+  .etree-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+  .etree-deleted-name{text-decoration:line-through;}
+  .etree-dot{width:6px;height:6px;border-radius:50%;background:var(--warn);flex:none;margin-left:auto;}
+  /* row 45 part 10 (owner addition): the VS Code-style status letter, right-aligned */
+  .etree-glyph{font-family:var(--mono);font-size:10px;flex:none;margin-left:auto;padding-left:4px;}
+  /* row 49 part 12: flat VS Code-style tabs. The strip holds the tab list
+     (scrolls horizontally when crowded) and the actions at its right end;
+     the active tab is the editor background with a thin accent line on its
+     top edge and normal text colour, inactive tabs muted on the strip
+     background. Structural classes only (the row 43 precedent), frozen
+     tokens. The strip spans the section's padding so the tabs sit flush. */
+  #editorSection{padding-top:0;}
+  .etab-strip{display:flex;align-items:stretch;gap:0;padding:0;margin:0 -16px;border-bottom:1px solid var(--border);}
+  .etab-list{display:flex;align-items:stretch;overflow-x:auto;overflow-y:hidden;flex:1;min-width:0;scrollbar-width:none;}
+  .etab-list::-webkit-scrollbar{height:0px;}
+  .etab{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:10.5px;max-width:180px;flex:none;border:none;border-top:1px solid transparent;border-radius:0;background:transparent;color:var(--text-3);white-space:nowrap;}
+  .etab:hover{color:var(--text-2);}
+  .etab.active{background:var(--surface);color:var(--text);border-top-color:var(--accent);}
+  .etab-ico{display:flex;align-items:center;flex:none;}
+  /* row 56 part 10: the same glyphs in tabs and chips, 14px */
+  .etab-ico svg{width:14px;height:14px;}
+  .etab-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  /* the close x shows on hover and on the active tab; a dirty tab shows its
+     dot instead of the x under the same rule (clicking the dot asks too) */
+  .etab-dot{width:6px;height:6px;border-radius:50%;background:var(--warn);flex:none;display:none;}
+  .etab-x{color:var(--text-3);font-size:13px;line-height:1;padding:0 2px;border-radius:4px;flex:none;display:none;}
+  .etab:hover .etab-x,.etab.active .etab-x{display:block;}
+  /* row 50 audit: the dot means unsaved changes, so only a dirty tab shows
+     it (it showed on every active tab, a clean file looked unsaved) */
+  .etab.dirty .etab-dot{display:block;}
+  .etab.dirty:hover .etab-x,.etab.dirty.active .etab-x{display:none;}
+  .etab-x:hover{color:var(--text);background:var(--surface-3);}
+  .etab-actions{display:flex;align-items:center;gap:4px;flex:none;padding:2px 10px 2px 6px;}
+  /* row 49 part 12: the one-line breadcrumb under the strip ('src > layouts >
+     Base.astro', muted), in place of the removed title line */
+  .ebreadcrumb{padding:6px 0 0;font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .econflict{display:flex;align-items:center;gap:8px;padding:7px 16px;border-top:1px solid var(--border);background:var(--warn-soft);color:var(--warn);font-size:11px;}
+  .efind{display:flex;align-items:center;gap:6px;padding:7px 16px;border-top:1px solid var(--border);}
+  .efind input{flex:1;min-width:0;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:11.5px;padding:5px 8px;font-family:var(--mono);}
+  .efind input:focus{border-color:var(--border-2);outline:none;}
+  .efind-count{font-family:var(--mono);font-size:10px;color:var(--text-3);flex:none;}
+  .eeditor{position:relative;flex:1;display:flex;min-height:0;border-top:1px solid var(--border);}
+  .egutter{flex:none;width:46px;overflow:hidden;background:var(--surface);border-right:1px solid var(--border);}
+  .egutter-inner{font-family:var(--mono);font-size:11px;line-height:1.55;color:var(--text-3);text-align:right;padding:12px 7px 12px 0;white-space:pre;}
+  .escroll{position:relative;flex:1;min-width:0;min-height:0;}
+  /* the two layers share every metric: same font, line-height, padding,
+     box; the textarea is the transparent input layer over the pre */
+  .epre,.eta{position:absolute;inset:0;margin:0;border:none;border-radius:0;font-family:var(--mono);font-size:11px;line-height:1.55;white-space:pre;tab-size:4;padding:12px;box-sizing:border-box;}
+  .epre{overflow:hidden;color:var(--text-2);background:var(--surface);pointer-events:none;max-height:none;margin-bottom:0;}
+  .eta{overflow:auto;color:transparent;caret-color:var(--text);background:transparent;resize:none;outline:none;z-index:2;}
+  .eta::selection{background:var(--accent-soft);}
+  /* row 45 (ux-batch-2): the editor wrap (part 2), the generated-file
+     notice (part 3), the source-control rows (part 4) and the artifacts
+     rows (part 7). Structural classes only, reusing the frozen tokens
+     (the row 43 precedent). */
+  .ewrap .epre,.ewrap .eta{white-space:pre-wrap;overflow-wrap:break-word;}
+  .egen{display:flex;align-items:center;gap:8px;padding:6px 16px;border-top:1px solid var(--border);background:var(--surface-2);color:var(--text-3);font-size:11px;}
+  .arow{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:12px;color:var(--text);background:transparent;border:none;text-align:left;}
+  .arow:hover{background:var(--surface);}
+  .arow.active{background:var(--accent-soft);}
+  .arow .a-ico{display:flex;align-items:center;flex:none;}
+  .arow .a-ico svg{width:14px;height:14px;}
+  .arow .a-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .arow .a-meta{font-family:var(--mono);font-size:10px;color:var(--text-3);flex:none;}
+  .scm-head{display:flex;align-items:center;gap:6px;min-width:0;}
+  .scm-branch{font-family:var(--mono);font-size:11px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+  .scm-ab{font-family:var(--mono);font-size:10px;color:var(--text-3);padding:2px 0 6px;}
+  .scm-group{font-size:10px;font-weight:600;color:var(--text-3);padding:7px 6px 3px;display:flex;align-items:center;gap:6px;}
+  .scm-group .scm-gact{margin-left:auto;}
+  .scm-row{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;cursor:pointer;font-size:12px;color:var(--text);}
+  .scm-row:hover{background:var(--surface);}
+  .scm-letter{font-family:var(--mono);font-size:10px;font-weight:700;flex:none;width:13px;text-align:center;}
+  .scm-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .scm-act{flex:none;width:18px;height:18px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:12px;line-height:1;color:var(--text-3);background:transparent;border:none;cursor:pointer;padding:0;}
+  .scm-act:hover{color:var(--text);background:var(--surface-3);}
+  .scm-msg{width:100%;box-sizing:border-box;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:11.5px;padding:6px 8px;resize:vertical;min-height:44px;font-family:inherit;}
+  .scm-msg:focus{border-color:var(--border-2);outline:none;}
+  .wf-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;cursor:pointer;font-size:12px;color:var(--text);}
+  .wf-row:hover{background:var(--surface);}
+  .wf-row .wf-ico{display:flex;align-items:center;flex:none;color:var(--accent);}
+  .wf-row .wf-ico svg{width:14px;height:14px;}
+  .wf-row .wf-path{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:11px;color:var(--text-2);}
+
+  /* ---------- row 49: connections wizard, help texts, trash buttons ----------
+     Structural classes only (the row 42/43 precedent): every colour is an
+     existing frozen token, no new color/theme/font. */
+  /* part 5: the wizard's big choice tiles */
+  .cw-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .cw-tile{display:flex;align-items:center;gap:10px;padding:13px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);text-align:left;transition:border-color .15s ease,background .15s ease;min-width:0;}
+  .cw-tile:hover{border-color:var(--border-2);background:var(--surface-2);}
+  .cw-tile .cw-ico{display:flex;color:var(--accent);flex:none;}
+  .cw-tile .cw-ico svg{width:20px;height:20px;}
+  .cw-tile .cw-name{font-size:12.5px;font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .cw-tile .cw-running{font-size:10.5px;color:var(--ok);}
+  /* part 5: the test answer line under the fields */
+  .cw-test-line{font-size:11.5px;color:var(--text-2);min-height:18px;}
+  .cw-test-line.ok{color:var(--ok);}
+  .cw-test-line.bad{color:var(--bad);}
+  /* part 4: the trash icon button (the existing icon-button style, muted,
+     --bad on hover) */
+  .trash-btn{color:var(--text-3);}
+  .trash-btn:hover{color:var(--bad);background:var(--bad-soft);}
+  /* part 6: the one-line muted help text under a label, and its '?' example
+     tooltip */
+  .set-help{font-size:10.5px;color:var(--text-3);margin:1px 0 3px;}
+  .help-q{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;border-radius:50%;border:1px solid var(--border-2);font-size:9px;line-height:1;color:var(--text-3);cursor:default;margin-left:5px;vertical-align:-2px;}
+  /* row 56 part 7: the app tooltip (shell/tooltip.ts), portalled to body,
+     driven by data-tip; native titles never show on Linux/Wayland */
+  #appTip{position:fixed;left:0;top:0;z-index:95;max-width:280px;padding:5px 8px;border-radius:6px;
+    background:var(--surface);border:1px solid var(--border-2);color:var(--text-2);box-shadow:var(--shadow-sm);
+    font-family:var(--sans);font-size:12px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none;}
+  #appTip[hidden]{display:none;}
+  /* part 1: the model picker's offline actions */
+  .picker-actions{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;}
+  .picker-offline{font-size:11px;color:var(--text-3);margin-top:6px;}
+</style>
+</head>
+<body>
+<div id="app">
+
+  <header>
+    <button class="icon-btn" id="btnLeftToggle" aria-label="Toggle sessions panel" title="Sessions panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+    </button>
+    <div class="head-title">
+      <span id="sessionTitle">New session</span>
+      <!-- row 47 part 6: the folder path is a button (change the folder);
+           renderHeader fills #ctxFolder and the rest of the chip -->
+      <span id="ctxChip" class="mono"><button type="button" id="ctxFolder" class="mono" title="Change the work folder" style="font:inherit;color:inherit;padding:0;cursor:pointer;"></button><span id="ctxRest"></span></span>
+    </div>
+    <div class="spacer"></div>
+    <!-- row 67: the update pill, left of the theme toggle; shown only when a
+         newer release exists, the check is on and the version is not
+         skipped (updateView.ts). Existing .act class and theme variables. -->
+    <button class="act" id="btnUpdatePill" type="button" aria-haspopup="dialog" style="display:none;color:var(--accent);background:var(--accent-soft);border-color:transparent;border-radius:999px;padding:3px 10px;font-size:11px;flex:none;"></button>
+    <button class="icon-btn" id="btnTheme" aria-label="Toggle theme" title="Toggle theme">
+      <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8z"/></svg>
+      <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7-1.7"/></svg>
+    </button>
+    <button class="icon-btn" id="btnRightToggle" aria-label="Toggle files panel" title="Files panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
+    </button>
+    <span class="win-sep" aria-hidden="true"></span>
+    <button class="icon-btn" id="btnMinimize" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14"/></svg>
+    </button>
+    <button class="icon-btn" id="btnMaximize" aria-label="Maximize / restore" title="Maximize / restore">
+      <svg id="icoMax" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/></svg>
+      <svg id="icoRestore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><rect x="4.5" y="7.5" width="12" height="12" rx="2"/><path d="M8 7.5v-2a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2"/></svg>
+    </button>
+    <button class="icon-btn win-close" id="btnCloseWin" aria-label="Close" title="Close">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+
+  <aside class="left" id="leftPanel">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <path fill-rule="evenodd" d="M12 5.2c-1.2 0-2.3.2-3.3.5L4.9 3.4l-.7 4.9c-1.3 1.5-2.1 3.4-2.1 5.5 0 4.6 4.4 8.2 9.9 8.2s9.9-3.6 9.9-8.2c0-2.1-.8-4-2.1-5.5l-.7-4.9-3.8 2.3c-1-.3-2.1-.5-3.3-.5Z M8.8 11.4a1.2 1.2 0 0 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z M15.2 11.4a1.2 1.2 0 0 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z M10.8 15.6h2.4L12 17.4z" fill="currentColor"/>
+          <path fill-rule="evenodd" d="M6.2 12.6a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0Z M7.3 12.6a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0Z M12.6 12.6a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0Z M13.7 12.6a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0Z" fill="var(--accent)"/>
+          <path d="M11.2 12h1.6v1h-1.6z" fill="var(--accent)"/>
+        </svg>
+      </span>
+      <span class="brand-row">
+        <span class="brand-name">purr</span>
+        <!-- row 42 part 9: filled at load from app.getVersion() through the
+             preload (api.app.version()); no hardcoded version lives here -->
+        <span class="brand-sub mono" id="brandVersion"></span>
+      </span>
+      <span style="flex:1"></span>
+      <button class="icon-btn" id="btnSettings" aria-label="Settings" title="Settings" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M19.1 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.68 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.03 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"/></svg>
+      </button>
+    </div>
+    <!-- row 42 part 17: the settings popover moved to body level as the
+         larger modal (#settingsPop keeps its id); see the markup next to
+         #setupModal -->
+    <button class="new-btn" id="btnNewSession">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+      <!-- row 42 part 8: the label names the active project ("New session
+           in purr-website"); syncNewSessionButton in main.ts keeps it current -->
+      <span id="btnNewSessionLabel">New session</span> <kbd>&#8984;N</kbd>
+    </button>
+    <button class="new-btn" id="btnNewProject">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      New project
+    </button>
+    <div id="sessionList"></div>
+    <div class="side-bottom">
+      <div class="pop" id="telemetryPop" role="dialog" aria-label="Local engine telemetry">
+        <div class="pop-head">
+          <span>Local engine telemetry</span>
+          <button class="icon-btn" id="btnPopClose" aria-label="Close telemetry" style="width:22px;height:22px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px;"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="pop-row pop-lab"><span>server</span><span class="v" id="engineState">Ollama · online</span></div>
+        <!-- row 49 part 7: for a REMOTE connection the panel shows what the
+             server itself reports (under 'Server', with its address) instead
+             of the local hardware readings; renderEngine toggles both blocks -->
+        <div class="pop-row" id="serverBlock" style="display:none;">
+          <div class="pop-lab"><span>server address</span><span class="v mono" id="serverAddr"></span></div>
+          <div id="serverFields"></div>
+        </div>
+        <div class="pop-row">
+          <div class="pop-lab"><span>active model</span></div>
+          <div id="modelMeta" class="mono" style="font-size:10px;color:var(--text-2);"></div>
+        </div>
+        <div id="hwBlock">
+          <div class="pop-row">
+            <div class="pop-lab"><span>VRAM</span><span class="v mono" id="vramText"></span></div>
+            <div class="vram-segs" id="vramBar" aria-hidden="true"></div>
+          </div>
+          <div class="pop-row">
+            <div class="pop-lab"><span>KV cache</span><span class="v mono" id="kvText"></span></div>
+            <div class="track"><div class="warnfill" id="kvFill"></div></div>
+          </div>
+        </div>
+        <div class="pop-row">
+          <div class="speed-row">
+            <span class="speed-big"><span id="speedText">0</span> <small>tok/s</small></span>
+            <span class="pop-lab" style="margin:0;"><span>TTFT</span> <span class="v mono" id="ttftText">-</span></span>
+          </div>
+          <svg class="spark" id="sparkSvg" viewBox="0 0 200 28" preserveAspectRatio="none" aria-hidden="true">
+            <polyline id="sparkLine" fill="none" stroke="var(--accent)" stroke-width="1.4" points=""/>
+          </svg>
+        </div>
+        <button class="btn-reconnect" id="btnReconnect">Retry connection</button>
+      </div>
+      <div class="pop" id="modelPop" role="dialog" aria-label="Models">
+        <div class="pop-head">
+          <span>Models</span>
+          <button class="icon-btn" id="btnModelPopClose" aria-label="Close model list" style="width:22px;height:22px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px;"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div id="modelList"></div>
+      </div>
+      <div class="sb-row">
+        <button class="pill" id="modelPill" aria-haspopup="true" aria-expanded="false">
+          <span class="dot" id="engineDot"></span>
+          <span class="p-label" id="modelPillText"><b>-</b> · Local</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg>
+        </button>
+        <!-- row 45 part 8: the reasoning level dropdown lives here now (the
+             composer bar keeps only attach + mode): one control, the brain
+             icon + the level; Off = thinking off (the old toggle is gone) -->
+        <div class="dd" id="reasonDD">
+          <button class="dd-btn" id="btnReason" aria-haspopup="true" aria-expanded="false" aria-label="Reasoning level" title="Reasoning level">
+            <span class="dd-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5c-1-1.7-3.4-2-4.9-.7-1 .9-1.3 2.3-.8 3.5-1.4.7-2.1 2.2-1.7 3.7.2.9.8 1.7 1.6 2.1-.5 1.3 0 2.8 1.2 3.6.9.6 2 .7 3 .2.5.9 1.5 1.4 2.6 1.2"/><path d="M12 5c1-1.7 3.4-2 4.9-.7 1 .9 1.3 2.3.8 3.5 1.4.7 2.1 2.2 1.7 3.7-.2.9-.8 1.7-1.6 2.1.5 1.3 0 2.8-1.2 3.6-.9.6-2 .7-3 .2-.5.9-1.5 1.4-2.6 1.2"/><path d="M12 5v14"/></svg></span>
+            <span id="reasonBtnLabel">Auto</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg>
+          </button>
+          <div class="dd-menu" id="reasonMenu" role="menu"></div>
+        </div>
+        <button class="icon-btn" id="btnTelemetry" aria-label="Local engine telemetry" title="Local engine telemetry">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <!-- row 47 part 1: the project view - a project selected with no session
+         shown (its name, its folder, New session); main.ts shows it in
+         place of the chat column. Frozen classes only. -->
+    <div id="projectView" style="display:none;flex:1;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;">
+      <span id="projectViewIco" style="display:flex;"></span>
+      <div id="projectViewName" style="font-size:17px;font-weight:600;color:var(--text);"></div>
+      <div id="projectViewPath" class="mono" style="font-size:11px;color:var(--text-3);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+      <div id="projectViewCount" class="empty-hint"></div>
+      <button class="act primary" id="btnProjectViewNew" type="button">New session</button>
+    </div>
+    <!-- row 43 (explorer-editor) part 2: the internal editor - the right
+         panel's third view (like the canvas: a tab strip + a body that
+         fills it), reusing the row 34 (A2) expand/collapse. Frozen
+         classes only: .r-section/.r-title, .icon-btn, .act, .codebox,
+         .empty-hint, .preview-img; the row 43 structural classes
+         (.etab*, .e*) are defined in the row 43 CSS block below and
+         reuse the frozen tokens. Hidden until a file is opened. -->
+    <!-- row 47 part 4: the editor lives in the main area, beside the chat
+         (VS Code style: the editor left, the chat right), about half each;
+         the maximise button gives it the whole area and restores the split -->
+    <div class="r-section" id="editorSection" style="display:none;min-width:0;min-height:0;">
+      <!-- row 49 part 12: the separate title line is gone; the file name
+           appears once, in the flat tab strip, with the path as a one-line
+           breadcrumb under it. The actions (attach, undo, maximise, close)
+           sit at the right end of the strip. The Wrap button is gone too
+           (row 49 part 10: wrap is automatic, Alt+Z is the hidden toggle). -->
+      <div class="etab-strip" id="editorTabs">
+        <!-- part 2: the tab strip (file name, dirty dot, close x; the row's
+             middle-click closes too); rendered by explorerEditor.ts into
+             #editorTabList -->
+        <div class="etab-list" id="editorTabList"></div>
+        <span class="etab-actions">
+          <!-- part 4: the editor tab's "Add to context" button -->
+          <button class="icon-btn" id="btnEditorAttach" aria-label="Add to context" title="Add to context" style="width:22px;height:22px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          </button>
+          <!-- part 3: the save recorded a checkpoint, so this undoes it
+               through the session's existing undo (agent:undo) -->
+          <button class="icon-btn" id="btnEditorUndo" aria-label="Undo this save" title="Undo this save" style="width:22px;height:22px;display:none;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+          </button>
+          <button class="icon-btn" id="btnEditorExpand" aria-label="Expand editor" title="Expand editor" style="width:22px;height:22px;">
+            <svg id="icoEditorExpand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 3h6v6"/><path d="M15 9l6-6"/><path d="M9 21H3v-6"/><path d="M3 21l6-6"/></svg>
+            <svg id="icoEditorCollapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><path d="M4 14h6v6"/><path d="M14 10 3 21"/><path d="M20 10h-6V4"/><path d="M20 4 10 14"/></svg>
+          </button>
+          <button class="icon-btn" id="btnEditorClose" aria-label="Close editor" title="Close editor" style="width:22px;height:22px;">&times;</button>
+        </span>
+      </div>
+      <!-- row 49 part 12: the one-line breadcrumb of the active tab's path
+           ('src > layouts > Base.astro'), rendered by explorerEditor.ts -->
+      <div class="ebreadcrumb" id="editorBreadcrumb" style="display:none;"></div>
+      <!-- part 3: the conflict bar - the agent changed the file on disk
+           while this tab had unsaved edits -->
+      <div class="econflict" id="editorConflict" style="display:none;">
+        <span style="flex:1;min-width:0;">The file changed on disk.</span>
+        <button class="act" id="btnConflictReload" style="padding:3px 9px;font-size:10.5px;">Reload</button>
+        <button class="act" id="btnConflictKeep" style="padding:3px 9px;font-size:10.5px;">Keep mine</button>
+      </div>
+      <!-- row 45 part 3: the generated-file notice (build-output paths and
+           minified files); editing stays allowed -->
+      <div class="egen" id="editorGenerated" style="display:none;">Generated file - edit the source in src/ instead</div>
+      <!-- part 2: Ctrl/Cmd+F finds in the file -->
+      <div class="efind" id="editorFind" style="display:none;">
+        <input id="editorFindInput" type="text" placeholder="Find in file" aria-label="Find in file">
+        <span class="efind-count" id="editorFindCount"></span>
+        <button class="act" id="btnFindPrev" style="padding:3px 9px;font-size:10.5px;" title="Previous match (Shift+Enter)">Prev</button>
+        <button class="act" id="btnFindNext" style="padding:3px 9px;font-size:10.5px;" title="Next match (Enter)">Next</button>
+      </div>
+      <div id="editorBody"></div>
+    </div>
+
+    <!-- row 47 part 4: the draggable divider between the editor and the
+         chat; the ratio it lands on is persisted (settings.editorSplitRatio) -->
+    <div id="splitDivider" role="separator" aria-orientation="vertical" aria-label="Resize the editor and the chat" title="Drag to resize" style="display:none;flex:none;width:6px;cursor:col-resize;background:transparent;border-left:1px solid var(--border);"></div>
+    <div id="chatColumn">
+    <div id="messages" aria-live="polite"></div>
+    <div class="composer-zone">
+      <!-- row 42 part 5: the suggestion chips above the composer are gone
+           entirely (with their code and CSS); the empty-session state keeps
+           its existing text -->
+      <div class="composer">
+        <!-- row 47 part 5: the session's attached files as chips inside the
+             composer frame, above the input (the row 43 file icon, the name,
+             the muted size, the full path in the title, an x to remove);
+             rendered by renderActiveFiles in main.ts -->
+        <div id="composerFiles" style="display:none;flex-wrap:wrap;gap:6px;padding:10px 12px 0;"></div>
+        <textarea id="composerInput" rows="2" placeholder="Write a request... (Enter sends, Shift+Enter new line)" aria-label="Message composer"></textarea>
+        <div class="composer-bar">
+          <button class="icon-btn" id="btnAttach" title="Attach files" aria-label="Attach files">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <!-- row 48 part 1: the mode dropdown is gone entirely - every run
+               gets the union of all tools, the model chooses, and the
+               permission mode is the only gate. Row 48 part 10: while a run
+               is active this button stops it instead of steering. -->
+          <span style="flex:1;"></span>
+          <button class="link-stop" id="btnStopStream" style="display:none" aria-label="Stop generation">Stop</button>
+          <button class="link-stop" id="btnStopRun" style="display:none" aria-label="Stop the running task" title="Stop the running task">Stop</button>
+          <!-- row 42 part 3 / row 45 part 8: the session permission mode
+               dropdown (the row 34 component, createDropdown), mounted here
+               by main.ts, on the right next to the context ring -->
+          <span id="permDDSlot" style="display:contents;"></span>
+          <!-- row 42 part 6: the context ring next to the send button; the
+               fill is a stroke-dashoffset painted by updateComposerCtx, the
+               exact numbers live in the title and the aria-label -->
+          <button type="button" id="composerCtx" class="mono" aria-haspopup="dialog" aria-expanded="false" aria-label="Context usage">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="display:block;">
+              <circle cx="8" cy="8" r="6" fill="none" stroke="var(--surface-3)" stroke-width="2.5"></circle>
+              <circle id="composerCtxRingFill" cx="8" cy="8" r="6" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="37.70" stroke-dashoffset="37.70" transform="rotate(-90 8 8)"></circle>
+            </svg>
+          </button>
+          <button id="btnSend" disabled aria-label="Send message">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
+          </button>
+        </div>
+        <!-- row 56 part 14: the row 23 thin context bar under the composer is
+             gone; the ring next to send (row 42 part 6) is the one meter -->
+      </div>
+    </div>
+    </div>
+  </main>
+
+  <aside class="right" id="rightPanel">
+    <!-- row 24 (§2.3): the canvas view - the right panel's second view, toggled
+         by an artifact card's Open and by the Canvas .act in .r-title below.
+         Frozen classes only: .r-section/.r-title, .icon-btn, .act,
+         .result-actions, .codebox, .mono, .empty-hint. Hidden until opened. -->
+    <div class="r-section" id="canvasSection" style="display:none;">
+      <div class="r-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span id="canvasTitleText" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Canvas</span>
+        <span style="display:flex;align-items:center;gap:4px;flex:none;">
+          <button class="icon-btn" id="canvasPrevBtn" aria-label="Previous version" title="Previous version" style="width:22px;height:22px;">&lsaquo;</button>
+          <span id="canvasVersionLabel" class="mono" style="font-size:10px;color:var(--text-3);min-width:36px;text-align:center;"></span>
+          <button class="icon-btn" id="canvasNextBtn" aria-label="Next version" title="Next version" style="width:22px;height:22px;">&rsaquo;</button>
+          <!-- row 34 (A2): Expand lifts the canvas to a wide view over the chat
+               column and the right panel (the sidebar stays); Esc leaves. The
+               icon toggles like icoMax/icoRestore. -->
+          <button class="icon-btn" id="canvasExpandBtn" aria-label="Expand canvas" title="Expand canvas" style="width:22px;height:22px;">
+            <svg id="icoCanvasExpand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 3h6v6"/><path d="M15 9l6-6"/><path d="M9 21H3v-6"/><path d="M3 21l6-6"/></svg>
+            <svg id="icoCanvasCollapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><path d="M4 14h6v6"/><path d="M14 10 3 21"/><path d="M20 10h-6V4"/><path d="M20 4 10 14"/></svg>
+          </button>
+          <button class="icon-btn" id="canvasCloseBtn" aria-label="Close canvas" title="Close canvas" style="width:22px;height:22px;">&times;</button>
+        </span>
+      </div>
+      <div class="result-actions" style="margin-bottom:9px;flex-wrap:wrap;">
+        <button class="act" id="canvasCodeBtn" style="padding:3px 9px;font-size:10.5px;">Code</button>
+        <button class="act" id="canvasPreviewBtn" style="padding:3px 9px;font-size:10.5px;">Preview</button>
+        <button class="act" id="canvasCopyBtn" style="padding:3px 9px;font-size:10.5px;">Copy</button>
+        <button class="act" id="canvasDownloadBtn" style="padding:3px 9px;font-size:10.5px;">Download</button>
+        <button class="act" id="canvasSaveBtn" style="padding:3px 9px;font-size:10.5px;">Save to folder</button>
+      </div>
+      <!-- row 42 part 10: the session's artifacts list (name, kind,
+           version); a click opens the artifact in the canvas. Frozen
+           classes only: the .result-actions row with .act buttons,
+           rendered by renderArtifactsList in main.ts. -->
+      <div class="result-actions" id="canvasArtifacts" style="margin-bottom:9px;display:none;flex-direction:column;gap:2px;"></div>
+      <div id="canvasBody"></div>
+    </div>
+    <!-- row 42 part 10 (review 1 F2): the session's Artifacts list in the
+         right panel itself (name, kind, version); a click opens it in the
+         canvas. Shown only when the session has artifacts and the canvas
+         view is closed (the canvas view carries the same list above its
+         body). Frozen classes only: .r-section, .r-title, .result-actions. -->
+    <div class="r-section" id="artifactsSection" style="display:none;">
+      <!-- row 47 part 5: the Canvas button moved here from the removed
+           'Files in context' section -->
+      <div class="r-title" style="display:flex;align-items:center;justify-content:space-between;">
+        <span>Artifacts</span>
+        <button class="act" id="btnCanvasOpen" style="padding:3px 9px;font-size:10.5px;" title="Open the canvas view">Canvas</button>
+      </div>
+      <!-- row 45 part 7: one artifact per row (like the Explorer rows), not
+           chips: icon + truncated name + muted kind/version right -->
+      <div id="artifactsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+    </div>
+    <!-- row 48 part 6: the 'Processes' strip - the session's background
+         processes (start_process): command, uptime, the live log tail on
+         expand, Stop; a loopback URL in the output offers 'Open in browser'
+         and 'Preview'. Frozen classes only: .r-section/.r-title, .act,
+         .icon-btn, .codebox; rendered by renderProcesses in main.ts. -->
+    <div class="r-section" id="processesSection" style="display:none;">
+      <div class="r-title"><span>Processes</span></div>
+      <div id="processesList" style="display:flex;flex-direction:column;gap:2px;"></div>
+    </div>
+    <!-- row 43 (explorer-editor) part 1: the Explorer - the session's work
+         folder as a VS Code-like tree (lazy folders, dimmed generated
+         folders, git change colours). Shown only when the session has a
+         work folder (explorerSyncSection in explorerEditor.ts). Frozen
+         classes only: .r-section/.r-title, .icon-btn; the row 43
+         structural classes (.etree-*) reuse the frozen tokens. -->
+    <div class="r-section" id="explorerSection" style="display:none;">
+      <div class="r-title" style="display:flex;align-items:center;justify-content:space-between;">
+        <span>Explorer</span>
+        <button class="icon-btn" id="btnExplorerRefresh" aria-label="Refresh the explorer" title="Refresh" style="width:22px;height:22px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M20.5 3.5V9H15"/></svg>
+        </button>
+      </div>
+      <!-- row 47 part 6: the root row (folder icon, folder name, the full
+           path in the title, a menu: Change folder, Close folder, Reveal in
+           file manager) and, without a folder, the empty state -->
+      <div class="wf-row" id="explorerRoot" style="display:none;">
+        <span class="wf-ico" id="explorerRootIco"></span>
+        <span class="wf-path" id="explorerRootName"></span>
+        <button class="icon-btn" id="btnExplorerRootMenu" type="button" aria-label="Folder actions" title="Folder actions" aria-haspopup="true" aria-expanded="false" style="width:22px;height:22px;">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+        </button>
+      </div>
+      <div id="explorerEmpty" style="display:none;flex-direction:column;align-items:flex-start;gap:8px;">
+        <div class="empty-hint">No folder open.</div>
+        <button class="act primary" id="btnExplorerChoose" type="button" style="padding:3px 9px;font-size:10.5px;">Choose folder</button>
+      </div>
+      <div id="explorerTree"></div>
+    </div>
+    <!-- row 45 part 4: the source control panel - VS Code-like, beside the
+         Explorer: branch + ahead/behind, the changed files in three groups
+         (the row 43 colours), per-file stage/unstage, the commit message box
+         and the confirmed Push/Pull. Shown only when the work folder is a
+         git repository (sourceControl.ts). Frozen classes only: .r-section/
+         .r-title, .act, .icon-btn; the .scm-* structural classes reuse the
+         frozen tokens. -->
+    <div class="r-section" id="scmSection" style="display:none;">
+      <div class="r-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span class="scm-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:13px;height:13px;flex:none;color:var(--text-3);" aria-hidden="true"><circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="6" r="2.6"/><path d="M6 8.6v6.8"/><path d="M18 8.6a6 6 0 0 1-6 6h-2.5"/></svg>
+          <span class="scm-branch" id="scmBranch" title=""></span>
+        </span>
+        <span style="display:flex;align-items:center;gap:4px;flex:none;">
+          <button class="act" id="btnScmPush" style="padding:3px 9px;font-size:10.5px;" title="Push to the upstream branch">Push</button>
+          <button class="act" id="btnScmPull" style="padding:3px 9px;font-size:10.5px;" title="Pull from the upstream branch">Pull</button>
+          <button class="icon-btn" id="btnScmRefresh" aria-label="Refresh source control" title="Refresh" style="width:22px;height:22px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M20.5 3.5V9H15"/></svg>
+          </button>
+        </span>
+      </div>
+      <div class="scm-ab" id="scmAheadBehind"></div>
+      <div id="scmChanges"></div>
+      <textarea class="scm-msg" id="scmMessage" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea>
+      <div style="display:flex;gap:6px;margin-top:7px;flex-wrap:wrap;">
+        <button class="act primary" id="btnScmCommit" style="padding:3px 9px;font-size:10.5px;" title="Commit the staged changes">Commit</button>
+        <button class="act" id="btnScmStageAll" style="padding:3px 9px;font-size:10.5px;" title="Stage all changes">Stage all</button>
+        <button class="act" id="btnScmUnstageAll" style="padding:3px 9px;font-size:10.5px;" title="Unstage all changes">Unstage all</button>
+      </div>
+    </div>
+    <!-- row 45 part 5: the 'Current mode capabilities' section is gone
+         entirely. Row 47 parts 5/6: 'Files in context' became the chips
+         above the composer input and 'Work folder' moved to the Explorer
+         root row (and the top bar); both sections are gone. -->
+  </aside>
+  <!-- row 34 (A4): the right panel's drag handle on its left edge; the width
+       it lands on is persisted in settings (rightPanelWidth, min 280px, max
+       60% of the window). Hidden on narrow screens (the panel is a fixed
+       drawer there) and when the panel is off; the renderer positions it
+       against the panel's left edge. -->
+  <div id="rightDragHandle" aria-hidden="true" style="position:fixed;top:48px;bottom:0;width:6px;cursor:col-resize;z-index:41;display:none;"></div>
+  <!-- row 42 part 12 / row 49 part 14: the left sidebar's drag handle is
+       gone - the sidebar is a FIXED 288px width now (the --w-left variable);
+       below the narrow breakpoint it stays the drawer. -->
+</div>
+
+<div class="modal-back" id="previewModal" role="dialog" aria-modal="true" aria-label="File preview">
+  <div class="modal">
+    <h3 id="previewTitle">Preview</h3>
+    <div class="m-body"><div id="previewContent"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnPreviewClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- row 43 part 4: the explorer's context menu ("Add to context"); the
+     .dd-menu look, positioned at the click point with inline styles
+     (the row 34 precedent for the frozen visual language). -->
+<div class="dd-menu" id="explorerCtxMenu" role="menu" style="position:fixed;bottom:auto;left:0;top:0;min-width:170px;z-index:60;">
+  <button class="mm-item" id="btnCtxAddToContext" type="button" role="menuitem" style="font-size:12px;">
+    <span style="flex:1;">Add to context</span>
+  </button>
+</div>
+
+<!-- row 47 part 6: the Explorer root row's folder menu (the explorer
+     context menu's look and placement) -->
+<div class="dd-menu" id="explorerFolderMenu" role="menu" style="position:fixed;bottom:auto;left:0;top:0;min-width:190px;z-index:60;">
+  <button class="mm-item" id="btnFolderChange" data-folder-action="change" type="button" role="menuitem" style="font-size:12px;"><span style="flex:1;">Change folder</span></button>
+  <button class="mm-item" id="btnFolderClose" data-folder-action="close" type="button" role="menuitem" style="font-size:12px;"><span style="flex:1;">Close folder</span></button>
+  <button class="mm-item" id="btnFolderReveal" data-folder-action="reveal" type="button" role="menuitem" style="font-size:12px;"><span style="flex:1;">Reveal in file manager</span></button>
+</div>
+
+<!-- row 43 part 2: the confirm shown when closing a tab with unsaved
+     edits. Frozen classes only: .modal-back/.modal/.m-body/.m-foot,
+     .btn-ghost/.btn-primary, .empty-hint. -->
+<div class="modal-back" id="editorDirtyModal" role="dialog" aria-modal="true" aria-label="Discard unsaved changes">
+  <div class="modal" style="width:min(400px,100%);">
+    <h3>Discard unsaved changes?</h3>
+    <div class="m-body"><div class="empty-hint" id="editorDirtyText"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnDirtyKeep">Keep editing</button>
+      <button class="btn-primary" id="btnDirtyDiscard">Discard</button>
+    </div>
+  </div>
+</div>
+
+<!-- row 45 part 4: the Push/Pull confirm - the row's rule is that Push and
+     Pull run only on an explicit click, and this confirm shows the remote
+     and the branch they will use. Frozen classes only: .modal-back/.modal/
+     .m-body/.m-foot, .btn-ghost/.btn-primary, .empty-hint/.mono. -->
+<div class="modal-back" id="scmConfirmModal" role="dialog" aria-modal="true" aria-label="Confirm git push or pull">
+  <div class="modal" style="width:min(400px,100%);">
+    <h3 id="scmConfirmTitle">Push?</h3>
+    <div class="m-body"><div class="empty-hint mono" id="scmConfirmText"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnScmConfirmCancel">Cancel</button>
+      <button class="btn-primary" id="btnScmConfirmOk">Push</button>
+    </div>
+  </div>
+</div>
+
+<!-- row 21 (plan §7): the first-run wizard (three steps: Your machine,
+     Installing, Ready) and the Engines & models manager. Frozen classes
+     only: .modal-back/.modal/.m-body/.m-foot, .ep-row/.ep-dot/.m-badge,
+     .summary-box, .track, .codebox, .act, .set-row/.set-input/.set-select. -->
+<div class="modal-back" id="setupModal" role="dialog" aria-modal="true" aria-label="Setup">
+  <div class="modal">
+    <h3 id="setupTitle">Get started</h3>
+    <div class="m-body" id="setupBody"></div>
+    <div class="m-foot" id="setupFoot"></div>
+  </div>
+</div>
+
+<!-- row 42 part 17 (decis de Claude, de confirmat): the settings modal - the
+     setup wizard's .modal-back/.modal pattern, wider. A left list of sections
+     and the selected section on the right, scrolling on its own. Esc and the
+     close button close it; the gear button opens it. Every control keeps its
+     id and behaviour so the existing runtime checks keep working; parts 14-16
+     apply inside: one opaque header (surface background, bottom border) with
+     ONE close button, checkbox rows on one line, no horizontal overflow.
+     Row 46 part 1: 'General' becomes 'Connections' (endpoints + models merged
+     into it) and the separate Models section is gone. -->
+<div class="modal-back" id="settingsPop" role="dialog" aria-modal="true" aria-label="Settings">
+  <div class="modal">
+    <div class="set-modal-head">
+      <h3>Settings</h3>
+      <button class="icon-btn" id="btnSettingsPopClose" aria-label="Close settings" style="width:26px;height:26px;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px;"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="set-modal-body">
+      <div class="set-modal-nav" id="settingsNav" role="tablist" aria-label="Settings sections">
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="general" aria-selected="true"><span class="m-name">Connections</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="agent" aria-selected="false"><span class="m-name">Agent</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="memory" aria-selected="false"><span class="m-name">Memory</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="skills" aria-selected="false"><span class="m-name">Skills</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="mcp" aria-selected="false"><span class="m-name">MCP</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="engines" aria-selected="false"><span class="m-name">Engines</span></button>
+        <button class="m-item set-nav-item" type="button" role="tab" data-section="about" aria-selected="false"><span class="m-name">About</span></button>
+      </div>
+      <div class="set-modal-main" id="settingsMain">
+        <section class="set-section" data-section-panel="general">
+          <!-- row 46 part 1: the Connections section. One card per endpoint
+               (name, live status in words, type + key badges, full URL with a
+               copy button, Edit and Remove) and one per auto-detected provider
+               of the last probe; the models of a provider expand inline under
+               its card with the per-model editor. The container has NO
+               overflow of its own: the section scrolls as a whole, so the
+               scrollbar spans the whole content height. -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>connections</span></div>
+            <div id="settingsEndpoints"></div>
+            <div class="set-row">
+              <!-- row 49 part 5: '+ Add connection' opens the wizard modal
+                   (#connWizardModal); the row 46 inline form is gone -->
+              <button class="act" id="btnAddConnection" style="width:100%;">+ Add connection</button>
+            </div>
+          </div>
+          <!-- row 49 part 5: 'default model' leaves this page - the model is
+               chosen in the model picker (sidebar), which remembers the last
+               choice; the #setDefaultModelSlot dropdown is gone -->
+          <!-- row 15 (model controls design sec. 5/7): configs of models the last
+               probe did not list; the config survives the model's absence -->
+          <div class="pop-row">
+            <div class="pop-lab" id="settingsModelsAbsentLab" style="display:none;"><span>not detected</span></div>
+            <div id="settingsModelsAbsent"></div>
+          </div>
+          <div class="pop-row">
+            <div class="pop-lab"><span>system prompt</span></div>
+            <textarea class="set-input" id="setSystemPrompt" rows="3" maxlength="2000" style="width:100%;resize:vertical;" aria-label="System prompt" placeholder="How should purr reply? The JSON tool contract always stays in English."></textarea>
+            <div class="set-row">
+              <button class="act" id="presetDefault">Default</button>
+              <button class="act" id="presetConcise">Concise</button>
+              <button class="act" id="presetAnalyst">Strict Analyst</button>
+            </div>
+          </div>
+        </section>
+        <section class="set-section" data-section-panel="agent" style="display:none;">
+          <!-- row 49 part 6b: presets on top; the active one is highlighted,
+               'Custom' when the fields no longer match a preset -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>presets</span><span class="v" id="agentPresetState"></span></div>
+            <div class="set-row">
+              <button class="act" id="presetAgentRecommended">Recommended</button>
+              <button class="act" id="presetAgentCareful">Careful</button>
+              <button class="act" id="presetAgentFast">Fast and autonomous</button>
+            </div>
+          </div>
+          <!-- row 49 part 6d: ONE 'Max agent steps' field bound to
+               maxStepsCode (the budget every run uses after row 48); the old
+               #setMaxSteps input is gone, maxSteps stays in the type unused -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>max agent steps<span class="help-q" data-tip="Example: 20 for careful tasks, 60 for long autonomous runs." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+            <div class="set-help">how many actions the agent may take in one task before it stops</div>
+            <input class="set-input" id="setMaxStepsCode" type="number" min="1" max="100" step="1" style="width:100%;" aria-label="Max agent steps">
+          </div>
+          <!-- row 58 part 2 (replaces row 42's checkbox): THE permission
+               mode, global and remembered, the same three-way choice as the
+               composer pill and kept in sync with it; Bypass shows in the
+               warning colour -->
+          <div class="pop-row" id="setPermModeRow">
+            <div class="pop-lab"><span>permission mode<span class="help-q" data-tip="Example: Ask pauses before deleting or overwriting; Auto-accept edits applies file edits without asking; Bypass never asks." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+            <div class="set-help">applies to every session, new and existing, until you change it (also in the composer)</div>
+            <div class="set-row" role="radiogroup" aria-label="Permission mode">
+              <button class="act" id="setPermAsk" data-perm="ask" role="radio">Ask</button>
+              <button class="act" id="setPermAuto" data-perm="auto-accept" role="radio">Auto-accept edits</button>
+              <button class="act" id="setPermBypass" data-perm="bypass" role="radio">Bypass</button>
+            </div>
+          </div>
+          <!-- row 62 part 2: the 'Computer access' switch (off by default).
+               On, a session without a work folder runs the agent with the
+               home folder as its root; the protected folders (below) always
+               refuse, even in Bypass. -->
+          <div class="pop-row set-row chk">
+            <input type="checkbox" id="setComputerAccess" aria-label="Computer access (file tools and a shell rooted at the home folder for sessions without a work folder)">
+            <span style="font-size:11.5px;color:var(--text-2);">Computer access<span class="help-q" data-tip="Example: on, a session without a work folder can read, edit and write files under your home folder and run commands there." tabindex="0" role="img" aria-label="Example">?</span>
+              <span class="set-help" style="display:block;">sessions without a work folder get file tools and a shell rooted at your home folder; the protected folders stay off-limits</span>
+            </span>
+          </div>
+          <!-- row 62 part 2: the Protected folders list - paths the agent
+               never reads, writes or uses as a working folder, on top of the
+               platform defaults (~/.ssh, ~/.gnupg, browser profiles,
+               keyrings, purr's own data folder) -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>protected folders<span class="help-q" data-tip="Example: /home/user/Secrets. Never read, written or used as a working folder, in any permission mode." tabindex="0" role="img" aria-label="Example">?</span></span><span class="v" id="protectedCount"></span></div>
+            <div class="set-help">never read, written or used as a working folder, even in Bypass; the defaults (~/.ssh, ~/.gnupg, browser profiles, keyrings, purr's data) always apply</div>
+            <div id="settingsProtected" style="max-height:140px;overflow:auto;"></div>
+            <div class="set-row">
+              <input class="set-input" id="setProtectedPath" placeholder="absolute path, e.g. /home/user/Secrets" aria-label="Protected folder path" style="flex:1;min-width:120px;" autocomplete="off">
+              <button class="act" id="btnAddProtected" style="flex:none;">Add</button>
+            </div>
+          </div>
+          <!-- row 06 / row 11 (plan §5.2): the web-access gate and the
+               SearXNG-compatible search endpoint for web_search -->
+          <div class="pop-row set-row chk">
+            <input type="checkbox" id="setFetchUrls" aria-label="Allow web access (fetch_url, web_search)">
+            <span style="font-size:11.5px;color:var(--text-2);">Allow web access (fetch_url, web_search)<span class="help-q" data-tip="Example: off, the agent cannot open any web page or search." tabindex="0" role="img" aria-label="Example">?</span>
+              <span class="set-help" style="display:block;">lets the agent open web pages and search</span>
+            </span>
+          </div>
+          <div class="pop-row">
+            <div class="pop-lab"><span>search endpoint<span class="help-q" data-tip="Example: http://localhost:8888/search for your own SearXNG." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+            <div class="set-help">leave empty for DuckDuckGo; or your own SearXNG address</div>
+            <input class="set-input" id="setSearchEndpoint" placeholder="DuckDuckGo (default)" style="width:100%;" aria-label="Search endpoint" autocomplete="off">
+          </div>
+          <!-- row 63 (web-research): the optional GitHub token for
+               github_search. Main-only like the other keys (row 57/59):
+               the renderer sends a NEW value once or asks to remove it,
+               and main answers with the hasGithubToken flag instead -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>GitHub token (optional)<span class="help-q" data-tip="Example: a token raises the GitHub search limit; code search needs one." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+            <div class="set-help">for github_search; without it GitHub allows 10 searches per minute and code search stays off</div>
+            <div class="set-row">
+              <input class="set-input" id="setGithubToken" type="password" placeholder="GitHub token (optional)" style="flex:1;min-width:0;" aria-label="GitHub token" autocomplete="off" value="">
+              <button class="act" id="setGithubTokenSave" style="flex:none;">Save</button>
+              <button class="act" id="setGithubTokenClear" style="flex:none;" aria-label="Remove the stored GitHub token">Remove</button>
+            </div>
+          </div>
+          <!-- row 49 part 6c: the technical fields (reserve, divisor) under an
+               'Advanced' disclosure, collapsed by default -->
+          <div class="pop-row">
+            <button class="act" id="btnAgentAdvanced" aria-expanded="false" style="width:100%;text-align:left;">Advanced</button>
+          </div>
+          <div id="agentAdvancedBody" style="display:none;">
+            <div class="pop-row">
+              <div class="pop-lab"><span>context reserve (tokens)<span class="help-q" data-tip="Example: 1024 keeps room for a long answer; 2048 for very long ones." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+              <div class="set-help">tokens kept free for the model's answer; raise it if answers get cut off</div>
+              <input class="set-input" id="setReserve" type="number" min="0" max="65536" step="64" style="width:100%;" aria-label="Context reserve tokens">
+            </div>
+            <div class="pop-row">
+              <div class="pop-lab"><span>token estimate divisor<span class="help-q" data-tip="Example: 2 for many non-Latin characters, 4 for English." tabindex="0" role="img" aria-label="Example">?</span></span></div>
+              <div class="set-help">how purr guesses tokens from characters; leave 4 unless your language uses many non-Latin characters</div>
+              <input class="set-input" id="setDivisor" type="number" min="1" max="64" step="1" style="width:100%;" aria-label="Token estimate divisor">
+            </div>
+          </div>
+        </section>
+        <section class="set-section" data-section-panel="memory" style="display:none;">
+          <div class="pop-row">
+            <div class="pop-lab"><span>memory</span><span class="v" id="memCount"></span></div>
+            <div class="set-row">
+              <button class="act" id="memFilterAll">All</button>
+              <button class="act" id="memFilterGlobal">Global</button>
+              <button class="act" id="memFilterProject">Project</button>
+            </div>
+            <div id="settingsMemory" style="max-height:270px;overflow:auto;margin-top:6px;"></div>
+          </div>
+        </section>
+        <section class="set-section" data-section-panel="skills" style="display:none;">
+          <!-- row 25 (plan §3): the skills block. One .ep-row per discovered
+               skill (name, description, source badge, scope badge, enable
+               checkbox, Open folder, Remove for the global ones), invalid
+               skills listed with their reason (§6). Row 46 part 3:
+               'Import skill folder' becomes 'Add skill' - the dropdown
+               component (src/renderer/src/dropdown.ts) mounted by
+               settingsView.ts in #addSkillSlot as a menu with the three
+               options - plus the From URL and Create new blocks below.
+               Same frozen classes as the memory block. -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>skills</span><span class="v" id="skillCount"></span></div>
+            <div id="settingsSkills" style="max-height:270px;overflow:auto;"></div>
+            <div class="set-row">
+              <span id="addSkillSlot" style="display:flex;"></span>
+            </div>
+            <!-- row 46 part 3: From URL - the https URL the user typed, fetched
+                 on the user's click; the preview step shows the SKILL.md text
+                 and the file list before anything is written -->
+            <div class="set-row" id="skillUrlBlock" style="display:none;">
+              <input class="set-input" id="setSkillUrl" placeholder="https:// URL to a SKILL.md, a GitHub folder or a .zip" aria-label="Skill URL" style="flex:1;min-width:160px;" autocomplete="off">
+              <button class="act" id="btnSkillUrlFetch" style="flex:none;">Fetch</button>
+            </div>
+            <div id="skillUrlPreview" style="display:none;"></div>
+            <div class="set-row" id="skillUrlActions" style="display:none;">
+              <button class="act" id="btnSkillUrlInstall" style="flex:none;">Install</button>
+              <button class="act" id="btnSkillUrlCancel" style="flex:none;">Cancel</button>
+            </div>
+            <!-- row 46 part 3: Create new - name + description + body (the row
+                 43 editor's typography in a textarea, QUESTIONS.md 3) -->
+            <div class="set-row" id="skillCreateBlock" style="display:none;">
+              <input class="set-input" id="setSkillName" placeholder="name (a-z, 0-9, hyphens)" aria-label="Skill name" style="flex:none;width:160px;">
+              <input class="set-input" id="setSkillDesc" placeholder="description (1-1024 chars)" aria-label="Skill description" style="flex:1;min-width:120px;">
+            </div>
+            <div id="skillCreateBodyRow" style="display:none;">
+              <textarea class="set-input" id="setSkillBody" rows="4" placeholder="Skill body (markdown)" aria-label="Skill body" style="width:100%;resize:vertical;font-family:var(--mono);"></textarea>
+            </div>
+            <div class="set-row" id="skillCreateActions" style="display:none;">
+              <button class="act" id="btnSkillCreate" style="flex:none;">Create skill</button>
+              <button class="act" id="btnSkillCreateCancel" style="flex:none;">Cancel</button>
+            </div>
+          </div>
+        </section>
+        <section class="set-section" data-section-panel="mcp" style="display:none;">
+          <!-- row 26 (extensions design §4.4): the mcp servers block. One .ep-row
+               per server (dot, name, transport badge, Tools expanding the
+               per-tool checkboxes with the 16-tool total cap, Log, delete) and
+               the add form. The standing rule travels here too: servers the
+               user adds may reach the network themselves, purr itself sends
+               nothing new. -->
+          <div class="pop-row">
+            <div class="pop-lab"><span>mcp servers</span><span class="v" id="mcpCount"></span></div>
+            <div id="settingsMcp" style="max-height:290px;overflow:auto;"></div>
+            <div class="set-row">
+              <input class="set-input" id="setMcpName" placeholder="name (a-z, 0-9, hyphens)" aria-label="MCP server name" style="flex:none;width:130px;">
+              <!-- row 34 (B): the transport dropdown (src/renderer/src/dropdown.ts)
+                   is mounted here by settingsView.ts, keeping the id #setMcpTransport -->
+              <input class="set-input" id="setMcpCommand" placeholder="command (stdio) or URL (http)" aria-label="MCP server command or URL" style="flex:1;min-width:120px;">
+            </div>
+            <div class="set-row">
+              <input class="set-input" id="setMcpArgs" placeholder="args, space separated (optional)" aria-label="MCP server arguments" style="flex:1;">
+            </div>
+            <div class="set-row">
+              <textarea class="set-input" id="setMcpEnv" rows="2" placeholder="KEY=value lines (env for stdio, headers for http)" aria-label="MCP server environment or headers" style="flex:1;width:100%;resize:vertical;"></textarea>
+            </div>
+            <div class="set-row chk">
+              <input type="checkbox" id="setMcpTrusted" aria-label="Trust this MCP server" style="flex:none;">
+              <span style="font-size:10.5px;color:var(--text-3);">Trusted servers skip confirmation for read-only tools. Annotations of other servers are untrusted. Servers you add may reach the network themselves; purr itself sends nothing new.</span>
+            </div>
+            <div class="set-row">
+              <button class="act" id="btnAddMcp" style="flex:none;">Add server</button>
+            </div>
+          </div>
+        </section>
+        <section class="set-section" data-section-panel="engines" style="display:none;">
+          <!-- row 21 (plan §7): the Engines & models manager opens the setup
+               modal in manager mode; same .act pattern as the preset buttons -->
+          <div class="pop-row">
+            <!-- row 50 audit: the lone button said nothing about what it opens -->
+            <div class="set-help">Install, start or remove the engines and models that run on this computer.</div>
+            <button class="act" id="btnSetupManager" style="width:100%;">Engines &amp; models</button>
+          </div>
+        </section>
+        <!-- row 56 part 9: About - the app and the trademark note for the
+             provider logos on the connection tiles and cards
+             (docs/third-party-logos.md) -->
+        <section class="set-section" data-section-panel="about" style="display:none;">
+          <div class="pop-row">
+            <div class="pop-lab"><span>about</span></div>
+            <div class="set-help" id="aboutApp">purr, a local AI companion.</div>
+            <div class="set-help" id="aboutTrademarks">OpenAI, Claude/Anthropic, DeepSeek, OpenRouter and the other product names are trademarks of their owners; purr is not affiliated.</div>
+          </div>
+          <!-- row 67: the update check (on by default; off sends no request)
+               and Check now with its one-line result (updateView.ts) -->
+          <div class="pop-row set-row chk">
+            <input type="checkbox" id="setCheckUpdates" aria-label="Check for updates">
+            <span style="font-size:11.5px;color:var(--text-2);">Check for updates
+              <span class="set-help" style="display:block;">asks GitHub once a day whether a newer purr exists; nothing about you is sent</span>
+            </span>
+          </div>
+          <div class="pop-row set-row">
+            <button class="act" id="btnCheckUpdates" style="flex:none;">Check now</button>
+            <span class="set-help" id="aboutUpdateStatus" style="margin:0;"></span>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnSettingsDefaults">Restore defaults</button>
+    </div>
+  </div>
+</div>
+
+<!-- row 49 part 5: the connection wizard - step 1 picks what you run (big
+     choice tiles with icons), step 2 only the fields that kind needs; the
+     body and the foot are built by settingsView.ts. Frozen classes only:
+     .modal-back/.modal/.m-body/.m-foot, .set-row/.set-input, .act,
+     .btn-ghost/.btn-primary, the .cw-* structural classes above. -->
+<div class="modal-back" id="connWizardModal" role="dialog" aria-modal="true" aria-label="Add connection">
+  <div class="modal" style="width:min(560px,100%);">
+    <h3 id="connWizardTitle">Add connection</h3>
+    <div class="m-body" id="connWizardBody"></div>
+    <div class="m-foot" id="connWizardFoot"></div>
+  </div>
+</div>
+
+<!-- row 49 part 4: the confirmation modal every destructive remove in
+     settings goes through (connections, skills, MCP servers, memory facts):
+     nothing is removed before Delete. Frozen classes only: .modal-back/
+     .modal/.m-body/.m-foot, .btn-ghost/.btn-primary, .empty-hint. -->
+<div class="modal-back" id="confirmModal" role="dialog" aria-modal="true" aria-label="Confirm">
+  <div class="modal" style="width:min(430px,100%);">
+    <h3 id="confirmTitle"></h3>
+    <div class="m-body"><div class="empty-hint" id="confirmText"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="confirmCancel">Cancel</button>
+      <button class="btn-primary" id="confirmOk">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- row 67: the update dialog (the existing modal style): version,
+     date, the release notes through the safe markdown renderer, the
+     progress or the reason this copy cannot update itself, and the
+     actions. Built by updateView.ts. -->
+<div class="modal-back" id="updateModal" role="dialog" aria-modal="true" aria-label="Update">
+  <div class="modal" style="width:min(560px,100%);">
+    <h3 id="updateTitle"></h3>
+    <div class="m-body">
+      <div class="set-help" id="updateDate"></div>
+      <div class="agent-text" id="updateNotes" style="font-size:12.5px;"></div>
+      <div class="set-help" id="updateInfo" style="margin-top:10px;"></div>
+    </div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="updateSkip" style="margin-right:auto;">Skip this version</button>
+      <button class="btn-ghost" id="updateRelease">Release page</button>
+      <button class="btn-ghost" id="updateClose">Close</button>
+      <button class="btn-ghost" id="updateCancel" style="display:none;">Cancel</button>
+      <button class="btn-primary" id="updatePrimary"></button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

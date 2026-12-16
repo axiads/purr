@@ -1,0 +1,55 @@
+/* chat: the composer textarea, Send / Stop and the send button state */
+import { $, api, toast } from '../../../shell'
+import { engine } from '../../providers'
+import { activeAgentRun } from './agentRuns'
+import { scheduleComposerMeter } from './meter'
+import { slashIdx, updateSlashMenu, slashMenuOpen, slashItems, pickSlash, closeSlashMenu, setSlashIdx } from './slash'
+import { send } from './send'
+/* ---------------- sending a message ---------------- */
+
+export function updateSendState(): void {
+  const input = $<HTMLTextAreaElement>('#composerInput')
+  const btn = $<HTMLButtonElement>('#btnSend')
+  // row 48 part 10: while an agent run is active the send button becomes
+  // 'Steer' (the placeholder too) and Enter delivers the text as a note;
+  // with no run it sends normally. The stop button shows while a run runs.
+  const steer = activeAgentRun() !== null
+  btn.disabled = !input.value.trim() || (engine.running && !steer)
+  btn.title = steer ? 'Steer' : 'Send message'
+  btn.setAttribute('aria-label', steer ? 'Steer the running task' : 'Send message')
+  input.placeholder = steer ? 'Add an instruction for the running task...' : 'Write a request... (Enter sends, Shift+Enter new line)'
+  const stopBtn = $('#btnStopRun')
+  if (stopBtn) stopBtn.style.display = steer ? '' : 'none'
+}
+// row 45 part 8: the Compact button is gone from the composer; /compact
+// (part 9) runs the same compactConversation()
+export const composerInput = $<HTMLTextAreaElement>('#composerInput')
+composerInput.addEventListener('input', () => {
+  updateSendState()
+  composerInput.style.height = 'auto'
+  composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px'
+  // row 23: the meter follows the draft, debounced 300 ms
+  scheduleComposerMeter()
+  // row 45 part 9: the slash suggestion menu follows the draft
+  setSlashIdx(0)
+  updateSlashMenu()
+})
+composerInput.addEventListener('keydown', (ev) => {
+  // row 45 part 9: while the slash menu is open it owns the navigation
+  // keys; Enter or Tab picks, Esc closes
+  if (slashMenuOpen) {
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); setSlashIdx((slashIdx + 1) % Math.max(1, slashItems.length)); updateSlashMenu(); return }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); setSlashIdx((slashIdx - 1 + slashItems.length) % Math.max(1, slashItems.length)); updateSlashMenu(); return }
+    if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pickSlash(slashIdx); return }
+    if (ev.key === 'Escape') { ev.preventDefault(); closeSlashMenu(); return }
+  }
+  if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void send() }
+})
+$('#btnSend').addEventListener('click', () => { void send() })
+// row 48 part 10: the second button stops the active run instead of steering
+$('#btnStopRun')?.addEventListener('click', () => {
+  const steerTo = activeAgentRun()
+  if (!steerTo) return
+  if (steerTo.msg.agentRunId) void api.agent.stop(steerTo.msg.agentRunId)
+  toast('Stopping the run...')
+})
