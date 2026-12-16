@@ -2430,11 +2430,22 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
     input.placeholder = placeholder
     const v = mcGet(cfg, spec)
     if (v !== undefined) input.value = String(v)
+    const rendered = input.value
     input.addEventListener('change', () => commitModelField(key, spec, input))
     // row 46 part 2: tabbing out commits too. change already fired when the
     // value differed, and commitModelField skips the unchanged case, so the
-    // two never double-save
-    input.addEventListener('blur', () => commitModelField(key, spec, input))
+    // two never double-save.
+    // Package 68: a blur commits only a value the user edited in THIS input.
+    // The re-render after each queued save replaces the focused input, and
+    // Chromium fires blur on it as it is removed: the value there is the one
+    // that re-render wrote (an intermediate saved state, e.g. 32768 between
+    // 'set 32768' and 'clear'), and committing it re-saved the old value
+    // after the later queued changes, then looped (every save re-rendered,
+    // every re-render blurred and saved again).
+    input.addEventListener('blur', () => {
+      if (input.value === rendered) return
+      commitModelField(key, spec, input)
+    })
     row.appendChild(input)
     return row
   }

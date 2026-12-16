@@ -97,6 +97,13 @@ function connectCdp(wsUrl) {
   });
 }
 
+function cdpSend(method, params = {}) {
+  const id = ++msgId;
+  const p = new Promise((res, rej) => pending.set(id, { res, rej }));
+  ws.send(JSON.stringify({ id, method, params }));
+  return p;
+}
+
 async function evalJs(expression) {
   const id = ++msgId;
   const p = new Promise((res, rej) => pending.set(id, { res, rej }));
@@ -495,6 +502,65 @@ check('row46 review-1 F2: the context window input accepts 32768', (await setFie
   check('pkg66: the context window input shows the cleared value after the saves', (await readField(KEY_A, 'contextWindow')) === '');
   await setField(KEY_A, 'topK', '');
   check('pkg66: the editor is back to no config', (await waitCfg(KEY_A, '!cfg')) === null);
+}
+
+/* ---- package 68: the re-render after a save must not commit the focused field ----
+   With the window focused (a visible run on a loaded desktop) and the focus in
+   the context window field, every re-render after a queued save replaced the
+   focused input and Chromium fired blur on it as it was removed. The blur
+   committed the value that re-render had written (32768, an intermediate
+   saved state), so 32768 came back after the clear, and every later save
+   re-rendered, blurred and saved again. CDP focus emulation makes the page
+   behave as focused on any machine (the hidden test window is never focused),
+   so this fails deterministically without the fix. */
+{
+  await cdpSend('Emulation.setFocusEmulationEnabled', { enabled: true });
+  const queued = await evalJs(`(() => {
+    const ed = document.querySelector('${EDITOR_Q}');
+    const ctx = ed?.querySelector('[data-field="contextWindow"]');
+    const topK = ed?.querySelector('[data-field="topK"]');
+    if (!ctx || !topK) return 'no field';
+    ctx.focus();
+    if (document.activeElement !== ctx || !document.hasFocus()) return 'not focused';
+    ctx.value = '32768';
+    ctx.dispatchEvent(new Event('change', { bubbles: true }));
+    ctx.value = '';
+    ctx.dispatchEvent(new Event('change', { bubbles: true }));
+    topK.value = '7';
+    topK.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'ok';
+  })()`);
+  const after = await waitCfg(KEY_A, 'cfg && cfg.sampling && cfg.sampling.topK === 7');
+  await sleep(300);
+  const mark68 = await toastCount();
+  await sleep(1200);
+  const later = await cfgOf(KEY_A);
+  const savesWhileIdle = (await toastsSince(mark68)).length;
+  check('pkg68: with the focus in the field, the re-renders after the queued saves do not bring 32768 back',
+    queued === 'ok' && !!after && after.contextWindow === undefined && after.sampling.topK === 7
+      && !!later && later.contextWindow === undefined,
+    JSON.stringify({ queued, after, later }));
+  check('pkg68: no save loop once the queued saves are done', savesWhileIdle === 0, `saves while idle: ${savesWhileIdle}`);
+  check('pkg68: the focused context window input shows the cleared value',
+    (await evalJs(`document.activeElement?.getAttribute('data-field') ?? null`)) === 'contextWindow'
+      && (await readField(KEY_A, 'contextWindow')) === '');
+  // a real blur of an input the user did not edit saves nothing
+  await evalJs(`(document.activeElement?.blur(), true)`);
+  // and a value the user did type still commits on blur alone (no change event)
+  await evalJs(`(() => {
+    const seed = document.querySelector('${EDITOR_Q} [data-field="seed"]');
+    seed.focus();
+    seed.value = '42';
+    seed.blur();
+    return true;
+  })()`);
+  const blurSaved = await waitCfg(KEY_A, 'cfg && cfg.sampling && cfg.sampling.seed === 42');
+  check('pkg68: a typed value still commits on blur', !!blurSaved && blurSaved.sampling.seed === 42 && blurSaved.contextWindow === undefined, JSON.stringify(blurSaved));
+  await cdpSend('Emulation.setFocusEmulationEnabled', { enabled: false });
+  await setField(KEY_A, 'seed', '');
+  await waitCfg(KEY_A, 'cfg && cfg.sampling && cfg.sampling.seed === undefined');
+  await setField(KEY_A, 'topK', '');
+  check('pkg68: the editor is back to no config', (await waitCfg(KEY_A, '!cfg')) === null);
 }
 
 /* ---- R10/R07: a valid number commits through settings:set to disk ---- */
