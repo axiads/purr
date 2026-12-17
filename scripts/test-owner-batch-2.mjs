@@ -1179,7 +1179,9 @@ await check('owner 2026-12-17: no run reads a step budget; the Max agent steps f
   const html = src('src/renderer/index.html')
   assert.ok(!/id="setMaxStepsCode"/.test(html), 'the Max agent steps field is still there')
   const sv = src('src/renderer/src/settingsView.ts')
-  assert.ok(!/maxStepsCode/.test(sv.slice(sv.indexOf('const AGENT_PRESETS'))), 'a preset still sets a step count')
+  // owner 2026-12-17: the three preset cards are gone entirely
+  assert.ok(!/AGENT_PRESETS|presetAgent/.test(sv), 'the agent presets are still wired in the view')
+  assert.ok(!/presetAgent|agentPresetState/.test(html), 'the preset cards are still in the markup')
 })
 
 await check('owner 2026-12-17 pure: TargetGuard notes at 3/6/9, refuses at 15 of the last 30, forgets on a change', async () => {

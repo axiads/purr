@@ -442,11 +442,11 @@ await check('C48-1a: initialPlanUnified is the mode-less plan: 4 steps without f
   assert.deepEqual(noFiles.map((s) => s.id), ['s1', 's2', 's3', 's4'])
 })
 
-await check('C48-1b: ALL_TOOLS is the union of 26 tools and the prompt offers every schema', async () => {
+await check('C48-1b: ALL_TOOLS is the union of 28 tools and the prompt offers every schema', async () => {
   // row 63: the three research helpers joined the union; row 62 added system_info (22 -> 26);
-  // row 64 part 2: export_document (27)
-  assert.equal(prompts.ALL_TOOLS.length, 27)
-  for (const name of ['start_process', 'process_output', 'stop_process', 'system_info', 'read_file', 'search_code', 'write_file', 'run_shell', 'edit_file', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'update_plan', 'use_skill', 'read_skill_file', 'remember_fact', 'forget_fact', 'export_document']) {
+  // row 64 part 2: export_document (27); 2026-12-17: list_facts (28)
+  assert.equal(prompts.ALL_TOOLS.length, 28)
+  for (const name of ['start_process', 'process_output', 'stop_process', 'system_info', 'read_file', 'search_code', 'write_file', 'run_shell', 'edit_file', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'update_plan', 'use_skill', 'read_skill_file', 'remember_fact', 'forget_fact', 'list_facts', 'export_document']) {
     assert.ok(prompts.ALL_TOOLS.includes(name), `ALL_TOOLS lost ${name}`)
   }
   const p = prompts.systemPrompt({ workFolder: '/tmp/x', attachedFiles: [] })

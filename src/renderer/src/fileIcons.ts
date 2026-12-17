@@ -116,14 +116,15 @@ export function folderIcon(open: boolean): FileIcon {
 
 /**
  * Row 46 part 4: the General group's icon - two overlapping speech bubbles,
- * the SAME 16-unit viewBox and the SAME 1.05 stroke as the folder glyph, in
- * the muted palette colour (--text-3): never a colour of its own (frozen
- * visual language). The sidebar project heads take the folder glyph and its
- * colour from folderIcon() above, so row 45 part 10's Explorer folder colour
- * reaches them at merge unchanged.
+ * the SAME 16-unit viewBox and the SAME 1.05 stroke as the folder glyph.
+ * Owner 2026-12-17: it takes the SAME colour as the folder glyph (--accent,
+ * row 45 part 10), replacing row 46 part 4's muted --text-3: both sidebar
+ * group heads read alike. The sidebar project heads take the folder glyph
+ * and its colour from folderIcon() above, so row 45 part 10's Explorer
+ * folder colour reaches them at merge unchanged.
  */
 export function chatBubbleIcon(): FileIcon {
-  return { family: 'chat', colorVar: '--text-3' }
+  return { family: 'chat', colorVar: '--accent' }
 }
 
 /* ---------------- the SVG drawing ---------------- */

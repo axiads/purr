@@ -40,6 +40,8 @@ export const ALL_TOOL_NAMES: ToolName[] = [
   'write_report',
   'remember_fact',
   'forget_fact',
+  // 2026-12-17: the read-only memory listing (every mode, not destructive)
+  'list_facts',
   // row 05: the files-mode shell/edit tools
   'run_shell',
   'edit_file',

@@ -846,7 +846,7 @@ const agentChecks = await evalJs(`(async () => {
     texts,
     questionCount: questions.length,
     questionsHaveExamples: questions.every((t) => t.length > 10),
-    presetState: document.querySelector('#agentPresetState')?.textContent ?? ''
+    cardsGone: !document.querySelector('#presetAgentRecommended') && !document.querySelector('#agentPresetState')
   };
 })()`).catch((e) => ({ evalError: String(e) }));
 // row 83: the mockup's words
@@ -866,46 +866,54 @@ check('49/6 + 83: each field explains itself (the description line replaces the 
   (agentChecks.questionCount ?? 0) >= 6 && agentChecks.questionsHaveExamples === true,
   JSON.stringify({ count: agentChecks.questionCount }).slice(0, 120));
 
-const presetFlow = await evalJs(`(async () => {
-  const read = () => ({
+const permFlow = await evalJs(`(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // each step waits for the stored settings to settle before the next
+  // control change: two persists in flight would overwrite each other
+  const saved = async () => {
+    const s = await window.purr.settings.get();
+    return { perm: s.permMode, web: s.fetchUrls };
+  };
+  const waitSaved = async (pred) => {
+    for (let i = 0; i < 40; i++) { if (pred(await saved())) return true; await sleep(100); }
+    return false;
+  };
+  const dom = () => ({
     // row 58 part 2: 'confirm' = the three-way choice shows Ask
     confirm: document.querySelector('#setPermModeRow [aria-checked="true"]')?.dataset.perm === 'ask',
     web: document.querySelector('#setFetchUrls')?.checked ?? null,
-    state: document.querySelector('#agentPresetState')?.textContent ?? ''
   });
-  const initial = read();
-  document.querySelector('#presetAgentCareful').click();
-  for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Careful') break; }
-  const careful = read();
-  const toast = [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ');
-  document.querySelector('#presetAgentFast').click();
-  for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Fast and autonomous') break; }
-  const fast = read();
-  // owner 2026-12-17: no step field; turning web off under Fast matches no preset
+  // owner 2026-12-17: the preset cards are gone; the individual rows set
+  // the same two settings
+  const initialSaved = await saved();
+  const initialDom = dom();
+  document.querySelector('#setPermAuto').click();
+  const autoOk = await waitSaved((s) => s.perm === 'auto-accept');
   const web = document.querySelector('#setFetchUrls');
   web.checked = false;
   web.dispatchEvent(new Event('change', { bubbles: true }));
-  for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Custom') break; }
-  const custom = read();
-  document.querySelector('#presetAgentRecommended').click();
-  for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Recommended') break; }
-  const recommended = read();
-  return { initial, careful, toast, fast, custom, recommended };
+  const noWebOk = await waitSaved((s) => s.web === false);
+  document.querySelector('#setPermAsk').click();
+  const askOk = await waitSaved((s) => s.perm === 'ask');
+  web.checked = true;
+  web.dispatchEvent(new Event('change', { bubbles: true }));
+  const webBackOk = await waitSaved((s) => s.web === true);
+  await sleep(200);
+  return { initialSaved, initialDom, autoOk, noWebOk, askOk, webBackOk, dom: dom() };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/6: the Recommended preset is the default state',
-  presetFlow.initial?.state === 'Recommended' && presetFlow.initial?.confirm === true && presetFlow.initial?.web === true,
-  String(JSON.stringify(presetFlow.initial)).slice(0, 160));
-check('49/6: Careful sets confirm on, web off + toasts',
-  presetFlow.careful?.confirm === true && presetFlow.careful?.web === false
-    && presetFlow.careful?.state === 'Careful' && /Preset applied: Careful/.test(presetFlow.toast ?? ''),
-  JSON.stringify(presetFlow).slice(0, 240));
-check('49/6: Fast and autonomous sets confirm off, web on',
-  presetFlow.fast?.confirm === false && presetFlow.fast?.web === true,
-  String(JSON.stringify(presetFlow.fast)).slice(0, 160));
-check('49/6: editing a field shows Custom', presetFlow.custom?.state === 'Custom' && presetFlow.custom?.web === false, String(JSON.stringify(presetFlow.custom)).slice(0, 160));
-check('49/6: Recommended restores the default mapping',
-  presetFlow.recommended?.confirm === true && presetFlow.recommended?.web === true,
-  String(JSON.stringify(presetFlow.recommended)).slice(0, 160));
+check('owner 2026-12-17: the three agent preset cards are gone from the Agent section',
+  agentChecks.cardsGone === true, JSON.stringify({ cardsGone: agentChecks.cardsGone }));
+check('49/6: the default state is Ask + web on',
+  permFlow.initialSaved?.perm === 'ask' && permFlow.initialSaved?.web === true
+    && permFlow.initialDom?.confirm === true && permFlow.initialDom?.web === true,
+  JSON.stringify(permFlow).slice(0, 240));
+check('49/6: Auto-accept edits turns confirm off, the web switch turns web off',
+  permFlow.autoOk === true && permFlow.noWebOk === true,
+  JSON.stringify(permFlow).slice(0, 240));
+check('49/6: Ask + the web switch on restore the default mapping',
+  permFlow.askOk === true && permFlow.webBackOk === true && permFlow.dom?.confirm === true
+    && permFlow.dom?.web === true,
+  JSON.stringify(permFlow).slice(0, 240));
 
 const advancedFlow = await evalJs(`(async () => {
   // row 83: a <details> (its summary is #btnAgentAdvanced)

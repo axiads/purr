@@ -761,12 +761,17 @@ function modelRowHtml(e: EngineStatus, m: LocalModelInfo, busy: ReturnType<typeo
     right = `<span class="st-loading" data-role="model-loading">${barHtml(busy.pct)}<span>${esc(loadText(busy))}</span></span>`
   } else if (inUse) {
     const engineOn = e.running
+    // owner 2026-12-17: the loaded model can be unloaded from its row, to
+    // free the memory for another one; the card's Stop stays for the server
     right = `<span class="st-pill${engineOn ? '' : ' muted'}" data-role="model-in-use">${engineOn ? 'In use' : 'Selected'}</span>`
+      + (engineOn ? `<button class="st-btn ghost sm" type="button" data-act="unload-model" data-engine="${e.id}" data-model="${esc(m.id)}" title="Unload this model from memory" data-tip="Unload this model from memory">Unload</button>` : '')
   } else if (confirmDelete === m.id) {
     right = ''
   } else {
     const canUse = acts.includes('start') || (m.running === true)
-    const use = canUse ? `<button class="st-btn use" type="button" data-act="use-model" data-engine="${e.id}" data-model="${esc(m.id)}">Use</button>` : ''
+    // owner 2026-12-17: a model not in memory yet says what the button does
+    // (Load model); one already running keeps Use (it switches to it)
+    const use = canUse ? `<button class="st-btn use" type="button" data-act="use-model" data-engine="${e.id}" data-model="${esc(m.id)}">${m.running === true ? 'Use' : 'Load model'}</button>` : ''
     const del = acts.includes('delete')
       ? `<button class="st-btn st-ico st-ico-del" type="button" data-act="delete-model" data-model="${esc(m.id)}" aria-label="Delete ${esc(m.label)} from disk" title="Delete from disk" data-tip="Delete from disk">${TRASH}</button>`
       : '' // owner 2026-12-17: no 'kept by <engine>' note; removeNote stays in the data
@@ -1186,10 +1191,7 @@ function configHtml(): string {
   const defaultRow = startable.length
     ? `<div class="st-list" style="margin-bottom:14px;"><div class="st-row">
         <div class="st-row-text"><div class="st-t">Model to start</div><div class="st-d">The model ${esc(label)} starts with when you turn it on.</div></div>
-        <select class="st-input" data-act="default-model" data-engine="${e.id}" id="aiDefaultModel" aria-label="Model ${esc(label)} starts with" style="min-width:220px;">
-          <option value=""${chosen ? '' : ' selected'}>The last one used</option>
-          ${startable.map((m) => `<option value="${esc(m.id)}"${m.id === chosen ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}
-        </select>
+        <span data-dd-slot="default-model" data-engine="${e.id}" data-value="${esc(chosen)}" data-ids="${esc(startable.map((m) => m.id).join('\n'))}" data-labels="${esc(startable.map((m) => m.label).join('\n'))}" data-label="Model ${esc(label)} starts with" data-width="240px"></span>
       </div></div>`
     : ''
   return `${backHtml()}
@@ -1231,7 +1233,7 @@ function modelRunHtml(e: EngineStatus, m: LocalModelInfo): string {
     // file stays as Strata wrote it
     const o = rc.overrides ?? {}
     const sel = (key: string, current: string, options: string[], title: string, help: string): string =>
-      `<div class="st-row" data-cfg-row="${key}"><div class="st-row-text"><label class="st-t">${esc(title)}</label><div class="st-d">${esc(help)}</div></div><select class="st-input" data-cfg-key="${key}" aria-label="${esc(title)}" style="width:150px;"><option value="">Run config (${esc(current)})</option>${options.map((v) => `<option value="${esc(v)}"${o[key] === v ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select><span class="st-note" style="width:90px;">${o[key] ? 'set by you' : 'run config'}</span></div>`
+      `<div class="st-row" data-cfg-row="${key}"><div class="st-row-text"><label class="st-t">${esc(title)}</label><div class="st-d">${esc(help)}</div></div><span data-dd-slot="cfg" data-key="${esc(key)}" data-value="${esc(o[key] ?? '')}" data-options="${esc(options.join('\n'))}" data-label="${esc(title)}" data-first="Run config (${esc(current)})" data-width="150px"></span><span class="st-note" style="width:90px;">${o[key] ? 'set by you' : 'run config'}</span></div>`
     const inp = (key: string, current: string, title: string, help: string): string =>
       `<div class="st-row" data-cfg-row="${key}"><div class="st-row-text"><label class="st-t">${esc(title)}</label><div class="st-d">${esc(help)}</div></div><input class="st-input mono-sm" data-cfg-key="${key}" value="${esc(o[key] ?? '')}" placeholder="${esc(current)}" aria-label="${esc(title)}" autocomplete="off" style="width:150px;"><span class="st-note" style="width:90px;">${o[key] ? 'set by you' : 'run config'}</span></div>`
     const rows = [
@@ -1447,13 +1449,33 @@ function mountDropdowns(root: HTMLElement): void {
       slot.replaceWith(dd)
     } else if (kind === 'cfg') {
       const key = slot.getAttribute('data-key') ?? ''
+      // data-first adds the empty-value entry a native select carried as its
+      // first option ("Run config (off)"): the dropdown shows the same label
+      const first = slot.getAttribute('data-first')
+      const opts = (slot.getAttribute('data-options') ?? '').split('\n').map((o) => ({ value: o, label: o }))
       const dd = createDropdown({
         id: `aiCfg-${key}`,
         ariaLabel: slot.getAttribute('data-label') ?? key,
-        options: (slot.getAttribute('data-options') ?? '').split('\n').map((o) => ({ value: o, label: o })),
+        options: first ? [{ value: '', label: first }, ...opts] : opts,
         value: slot.getAttribute('data-value') ?? '',
       })
       dd.setAttribute('data-cfg-key', key)
+      const width = slot.getAttribute('data-width')
+      if (width) dd.style.width = width
+      slot.replaceWith(dd)
+    } else if (kind === 'default-model') {
+      const ids = (slot.getAttribute('data-ids') ?? '').split('\n').filter(Boolean)
+      const labels = (slot.getAttribute('data-labels') ?? '').split('\n')
+      const dd = createDropdown({
+        id: 'aiDefaultModel',
+        ariaLabel: slot.getAttribute('data-label') ?? 'Model to start with',
+        options: [{ value: '', label: 'The last one used' }, ...ids.map((v, i) => ({ value: v, label: labels[i] ?? v }))],
+        value: slot.getAttribute('data-value') ?? '',
+      })
+      dd.setAttribute('data-act', 'default-model')
+      dd.setAttribute('data-engine', slot.getAttribute('data-engine') ?? '')
+      const width = slot.getAttribute('data-width')
+      if (width) dd.style.width = width
       slot.replaceWith(dd)
     }
   }
@@ -1678,6 +1700,59 @@ async function useLocal(engineId: EngineId, modelId: string): Promise<void> {
   render()
 }
 
+/* ---------------- the load-conflict confirm (owner 2026-12-17) ----------------
+   Loading model B while the engine serves model A: the confirm (#modelLoadModal
+   in index.html) offers to stop A and load B; Cancel leaves everything alone. */
+let pendingLoad: { engine: EngineId; model: LocalModelInfo } | null = null
+
+function closeModelLoadModal(): void {
+  pendingLoad = null
+  document.getElementById('modelLoadModal')?.classList.remove('open')
+}
+
+/** the model the engine runs now, for the conflict text; empty when no listed
+    model is the served one (the wording then names the engine instead) */
+function servedModelLabel(engineId: EngineId): string {
+  const managed = deps.getSettings().managedEngine
+  if (managed && managed.engine === engineId && managed.modelId) {
+    const l = labelOfModel(managed.modelId)
+    if (l) return l
+  }
+  const other = models.find((m) => m.engine === engineId && inUseLocal(m))
+  return other ? other.label : ''
+}
+
+function openModelLoadModal(engineId: EngineId, m: LocalModelInfo): void {
+  pendingLoad = { engine: engineId, model: m }
+  const served = servedModelLabel(engineId)
+  const title = document.getElementById('modelLoadTitle')
+  const text = document.getElementById('modelLoadText')
+  if (title) title.textContent = `Load "${m.label}"?`
+  if (text) {
+    text.textContent = served
+      ? `"${served}" is running on ${ENGINE_LABELS[engineId]}. The engine serves one model at a time, and the two may not fit in memory together. Stop "${served}" and load "${m.label}" instead?`
+      : `${ENGINE_LABELS[engineId]} is running. The engine serves one model at a time, and the two may not fit in memory together. Stop it and load "${m.label}" instead?`
+  }
+  document.getElementById('modelLoadModal')?.classList.add('open')
+  // the least destructive button takes the focus, like the other confirms
+  document.getElementById('btnModelLoadCancel')?.focus()
+}
+
+async function confirmModelLoad(): Promise<void> {
+  const p = pendingLoad
+  closeModelLoadModal()
+  if (!p) return
+  const stopped = await stopEngine(p.engine)
+  if (!stopped) {
+    deps.toast(foreignStopToast(p.engine), '!')
+    return
+  }
+  await startManaged(p.engine, p.model.id)
+  ensureTicker()
+  await loadData()
+  render()
+}
+
 async function runEngineTask(kind: SetupProgress['kind'], engineId: EngineId, label: string, call: () => Promise<{ taskId: string }>): Promise<void> {
   ensureListening()
   const t = newTask(kind, engineId, label, 'engine')
@@ -1829,8 +1904,26 @@ async function onClick(ev: Event): Promise<void> {
         render()
         return
       case 'use-model':
-        if (engineId && modelId) await useLocal(engineId, modelId)
+        if (engineId && modelId) {
+          // owner 2026-12-17: loading a second model while the engine serves
+          // one asks first - the engine serves a single model at a time and
+          // the two may not fit in memory together (Ollama switches in place)
+          const m = models.find((x) => x.id === modelId && x.engine === engineId)
+          const e = (probe?.engines ?? []).find((x) => x.id === engineId)
+          if (m && e?.running && !inUseLocal(m) && engineId !== 'ollama') openModelLoadModal(engineId as EngineId, m)
+          else await useLocal(engineId, modelId)
+        }
         return
+      case 'unload-model': {
+        // owner 2026-12-17: free the loaded model's memory for another one
+        if (engineId && modelId) {
+          const stopped = await stopEngine(engineId as EngineId)
+          deps.toast(stopped ? `${labelOfModel(modelId) || modelId} unloaded from memory` : foreignStopToast(engineId as EngineId), stopped ? undefined : '!')
+          await loadData()
+          render()
+        }
+        return
+      }
       case 'use-remote': {
         const pid = el.getAttribute('data-provider')
         const name = el.getAttribute('data-name')
@@ -2149,6 +2242,22 @@ export function initAiSection(d: AiDeps): void {
     const t = ev.target as HTMLElement
     if ((ev as KeyboardEvent).key === 'Enter' && t.id === 'setupHfToken') { ev.preventDefault(); (document.querySelector('#setupHfTokenSave') as HTMLElement | null)?.click() }
   })
+  // owner 2026-12-17: the load-conflict confirm lives at body level, like the
+  // other modals; Cancel, the backdrop and Escape all leave it alone
+  document.getElementById('btnModelLoadCancel')?.addEventListener('click', closeModelLoadModal)
+  document.getElementById('btnModelLoadOk')?.addEventListener('click', () => { void confirmModelLoad() })
+  document.getElementById('modelLoadModal')?.addEventListener('click', (ev) => {
+    if (ev.target === document.getElementById('modelLoadModal')) closeModelLoadModal()
+  })
+  // owner 2026-12-17: the confirm opens over the settings modal, so its Escape
+  // is consumed here (capture phase, before the settings modal's own ladder):
+  // one Escape closes the confirm and leaves the settings modal open
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return
+    if (!document.getElementById('modelLoadModal')?.classList.contains('open')) return
+    ev.stopPropagation()
+    closeModelLoadModal()
+  }, true)
   // the engine state moved (a probe, a start's progress): the open page follows
   let wasBusy = false
   on('engine:rendered', () => {

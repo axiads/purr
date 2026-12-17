@@ -1379,12 +1379,21 @@ function makeShowAllButton(box: HTMLElement): HTMLButtonElement {
   })
   let capPx = 0
   const sync = (): void => {
-    if (capPx === 0) capPx = parseFloat(getComputedStyle(box).maxHeight) || 260
     // review 1 F5: a box that is not rendered (the html/svg artifact in its
-    // Preview view) hides nothing the user can see - no Show all either
-    all.style.display = box.getClientRects().length > 0 && box.scrollHeight > capPx + 4 ? '' : 'none'
+    // Preview view, or not attached yet) hides nothing the user can see - no
+    // Show all either, and its cap is read only once it is rendered
+    if (box.getClientRects().length === 0) { all.style.display = 'none'; return }
+    if (capPx === 0) capPx = parseFloat(getComputedStyle(box).maxHeight) || 260
+    all.style.display = box.scrollHeight > capPx + 4 ? '' : 'none'
   }
   showAllSyncs.set(all, sync)
+  // 2026-12-18: hidden until the first measurement says the block is capped,
+  // so a short block never shows a Show all it does not need (the visible
+  // default lasted until the first ResizeObserver callback, which a window
+  // that paints no frames - hidden, minimized - can delay; row45-6k). The
+  // timer measures right after the block is attached, frames or not.
+  all.style.display = 'none'
+  setTimeout(sync, 0)
   const ro = new ResizeObserver(() => sync())
   ro.observe(box)
   return all

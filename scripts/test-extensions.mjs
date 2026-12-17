@@ -950,10 +950,13 @@ check('row 25 wiring (row 48): the one tool list offers the two skills tools; th
   // row 48 part 6: the process tools grew the list from nineteen to
   // twenty-two (start_process, process_output, stop_process)
   // row 63: the research helpers and row 62's system_info grew it to
-  // twenty-six; row 64 part 2: export_document to twenty-seven
-  assert.equal(guards.ALL_TOOL_NAMES.length, 27)
-  // positive control: the old twenty-six-name list fails the same length check
-  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 26).length, 27))
+  // twenty-six; row 64 part 2: export_document to twenty-seven;
+  // 2026-12-17: list_facts to twenty-eight
+  assert.equal(guards.ALL_TOOL_NAMES.length, 28)
+  // positive controls: the old twenty-seven and twenty-six-name lists fail
+  // the same length check
+  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 27).length, 28))
+  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 26).length, 28))
   // positive control: the same includes() rejects a name no tool has
   assert.ok(!prompts.ALL_TOOLS.includes('use_skill_x'))
   // the single-shot chat prompt (the renderer's systemPromptBase) is the

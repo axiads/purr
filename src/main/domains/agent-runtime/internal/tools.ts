@@ -15,7 +15,7 @@ import { moveFile, renameFile, writeFileTool, writeReport } from './tools/fileTo
 import { exportDocumentTool } from './tools/exportTool'
 import { processOutputTool, runShell, startProcessTool, stopProcessTool } from './tools/shellTools'
 import { editFile } from './tools/editTools'
-import { forgetFact, readSkillFile, rememberFact, useSkill } from './tools/skillMemoryTools'
+import { forgetFact, listFactsTool, readSkillFile, rememberFact, useSkill } from './tools/skillMemoryTools'
 import { fetchUrlTool } from './tools/fetchUrl'
 import { systemInfoTool } from './tools/systemInfo'
 import { githubSearch, stackoverflowSearch, webResearchBasesFromEnv, wikipediaLookup, type WebResearchOptions } from './tools/webResearch'
@@ -71,6 +71,8 @@ export async function executeTool(call: ToolCall, ctx: ContainmentContext, check
       case 'system_info': return await systemInfoTool(ctx, call.args)
       case 'remember_fact': return await rememberFact(ctx, call.args)
       case 'forget_fact': return await forgetFact(ctx, call.args)
+      // 2026-12-17: the read-only memory listing (the ids the other two use)
+      case 'list_facts': return await listFactsTool(ctx, call.args)
       // row 06: the user-gated web fetch tool (every mode)
       case 'fetch_url': return await fetchUrlTool(ctx, call.args)
       // row 11 (§5.3.1): the user-gated web search tool (every mode);

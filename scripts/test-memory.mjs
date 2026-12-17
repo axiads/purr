@@ -2,7 +2,8 @@
 /**
  * Unit testele memoriei automate (row 03): M1-M8 din planul §4.1, plus
  * constantele si helper-ele pure (pragul de 4 mesaje, throttle-ul de 60 s,
- * parseExtracted, selectContextFacts, formatFactsBlock) si regulile de scope
+ * parseOps, formatMemoryBlock, applyOps, selectContextFacts, formatFactsBlock)
+ * si regulile de scope
  * ale tool-urilor remember_fact/forget_fact prin executeTool (decizia (a)).
  *
  * memory.ts e liber de electron (decizia (b)) deci nu are nevoie de stub;
@@ -232,24 +233,36 @@ await check('M7: cu 40 facte incarcate, blocul de context nu depaseste ~1200 cha
   assert.deepEqual(memory.factsForContext('global'), [])
 })
 
-/* ---------------- M8: parseExtracted ---------------- */
+/* ---------------- M8: parseOps (the curator's operation parser) ---------------- */
 
-await check('M8: parseExtracted pe array valid (fenced) da factele; JSON invalid da [] fara sa arunce', () => {
-  const { parseExtracted } = memory
-  assert.deepEqual(parseExtracted('```json\n["fact one", "fact two"]\n```'), ['fact one', 'fact two'])
-  assert.deepEqual(parseExtracted('Sure: ["only fact"] done'), ['only fact'])
+await check('M8: parseOps - a string array becomes add ops (the old shape keeps working); op objects are validated', () => {
+  const { parseOps } = memory
+  assert.deepEqual(parseOps('```json\n["fact one", "fact two"]\n```'), [{ op: 'add', fact: 'fact one' }, { op: 'add', fact: 'fact two' }])
+  assert.deepEqual(parseOps('Sure: [{"op": "add", "fact": "only fact"}] done'), [{ op: 'add', fact: 'only fact' }])
   // paranteze in interiorul stringurilor nu dezechilibreaza extractorul
-  assert.deepEqual(parseExtracted('["a [b] c", "d"]'), ['a [b] c', 'd'])
-  assert.deepEqual(parseExtracted('["escaped \\" bracket ] here"]'), ['escaped " bracket ] here'])
-  // invalid: [] si niciodata aruncare
-  assert.deepEqual(parseExtracted('not json at all'), [])
-  assert.deepEqual(parseExtracted('{"answer": "x"}'), [], 'un object nu e un array de facte')
-  assert.deepEqual(parseExtracted('["unterminated"'), [])
-  assert.deepEqual(parseExtracted(''), [])
-  assert.deepEqual(parseExtracted('   '), [])
-  assert.deepEqual(parseExtracted(null), [])
-  // itemele non-string se elimina, stringurile se taie
-  assert.deepEqual(parseExtracted('["  spaced  ", 42, null, ""]'), ['spaced'])
+  assert.deepEqual(parseOps('["a [b] c", "d"]'), [{ op: 'add', fact: 'a [b] c' }, { op: 'add', fact: 'd' }])
+  assert.deepEqual(parseOps('["escaped \\" bracket ] here"]'), [{ op: 'add', fact: 'escaped " bracket ] here' }])
+  // op objects: update and delete carry their id
+  assert.deepEqual(
+    parseOps('[{"op":"update","id":"mem-1","fact":"new"},{"op":"delete","id":"mem-2"}]', ['mem-1', 'mem-2']),
+    [{ op: 'update', id: 'mem-1', fact: 'new' }, { op: 'delete', id: 'mem-2' }],
+  )
+  // unknown ids are dropped when the allowed list is given; without it they stay
+  assert.deepEqual(parseOps('[{"op":"delete","id":"mem-x"}]', ['mem-1']), [])
+  assert.deepEqual(parseOps('[{"op":"delete","id":"mem-x"}]'), [{ op: 'delete', id: 'mem-x' }])
+  // malformed items are ignored, never throw
+  assert.deepEqual(parseOps('[{"op":"nope","fact":"x"},{"op":"add"},{"op":"add","fact":"  "},{"op":"update","id":"mem-1"},{"op":"update","id":"mem-1","fact":"ok"}]', ['mem-1']), [{ op: 'update', id: 'mem-1', fact: 'ok' }])
+  // invalid: [] and never a throw
+  assert.deepEqual(parseOps('not json at all'), [])
+  assert.deepEqual(parseOps('{"answer": "x"}'), [], 'an object is not an array of operations')
+  assert.deepEqual(parseOps('["unterminated"'), [])
+  assert.deepEqual(parseOps(''), [])
+  assert.deepEqual(parseOps('   '), [])
+  assert.deepEqual(parseOps(null), [])
+  // non-string items drop, strings are trimmed
+  assert.deepEqual(parseOps('["  spaced  ", 42, null, ""]'), [{ op: 'add', fact: 'spaced' }])
+  // the per-run cap: a greedy reply cannot rewrite the whole memory
+  assert.equal(parseOps('["a","b","c","d","e","f","g"]').length, memory.EXTRACT_MAX_OPS)
 })
 
 /* ---------------- constantele + helper-ele pure (decizia (b)) ---------------- */
@@ -258,9 +271,12 @@ await check('row 03: EXTRACT_PROMPT, EXTRACT_MAX_TOKENS, pragul si throttle-ul p
   assert.equal(memory.EXTRACT_MAX_TOKENS, 256)
   assert.equal(memory.EXTRACT_MIN_NEW_MESSAGES, 4)
   assert.equal(memory.EXTRACT_THROTTLE_MS, 60_000)
-  assert.ok(memory.EXTRACT_PROMPT.includes('Extract 1 to 3 durable facts'))
-  assert.ok(memory.EXTRACT_PROMPT.includes('JSON array of strings'))
-  assert.equal(memory.EXTRACT_PROMPT.split('\n').length, 3)
+  // the curator prompt (2026-12-17): operations, ids restricted to the shown
+  // memory, per-run cap
+  assert.ok(memory.EXTRACT_PROMPT.includes('JSON array of operations'))
+  assert.ok(memory.EXTRACT_PROMPT.includes('At most 5 operations'))
+  assert.ok(memory.EXTRACT_PROMPT.includes('Only ids present in the Current memory block'))
+  assert.equal(memory.EXTRACT_PROMPT.split('\n').length, 4)
   // pragul: >= 4 mesaje noi de la ultima extragere
   assert.equal(memory.meetsExtractThreshold(0, 4), true)
   assert.equal(memory.meetsExtractThreshold(0, 3), false)
@@ -301,11 +317,11 @@ await check('row 03 (d): selectContextFacts ordinea global-prim-proiect, fiecare
 })
 
 await check('row 03 (d): formatFactsBlock - header unic, lista goală = niciun bloc', () => {
-  assert.equal(shared.FACTS_BLOCK_HEADER, "Known facts about the user and this project (from purr's memory, newest first):")
+  assert.equal(shared.FACTS_BLOCK_HEADER, "Known facts about the user and this project (from purr's memory, global first, each group newest first):")
   assert.equal(shared.formatFactsBlock([]), '')
   assert.equal(
     shared.formatFactsBlock(['a', 'b']),
-    "Known facts about the user and this project (from purr's memory, newest first):\n- a\n- b",
+    "Known facts about the user and this project (from purr's memory, global first, each group newest first):\n- a\n- b",
   )
   // positive control: un header gol nu apare niciodata
   assert.ok(!shared.formatFactsBlock(['x']).endsWith(':'))
@@ -323,6 +339,62 @@ await check('row 03 (d): plafonul de 1200 din selectContextFacts taie exact la l
   // o singura fact de 300 de caractere intra mereu (factele au max 300)
   const one = shared.selectContextFacts([fact('mem-z', 'y'.repeat(300), 'global', 1)], 'global')
   assert.equal(one.length, 1)
+})
+
+/* ---------------- 2026-12-17 curator: the memory block and the apply loop ---------------- */
+
+await check('2026-12-17 curator: formatMemoryBlock lists id<TAB>fact, caps, and an empty memory says (none)', () => {
+  const facts = [fact('mem-1', 'a fact', 'global', 1), fact('mem-2', 'b'.repeat(300), 'global', 2)]
+  const block = memory.formatMemoryBlock(facts)
+  assert.ok(block.startsWith('Current memory'))
+  // the helper's facts are explicit: shown, marked [user] (owner 2026-12-18)
+  assert.ok(block.includes('mem-1\t[user] a fact'))
+  assert.ok(block.includes(`mem-2\t[user] ${'b'.repeat(300)}`))
+  const autoBlock = memory.formatMemoryBlock([{ ...fact('mem-3', 'auto fact', 'global', 3), source: 'auto' }])
+  assert.ok(autoBlock.includes('mem-3\tauto fact') && !autoBlock.includes('[user]'), autoBlock)
+  assert.equal(memory.formatMemoryBlock([]), 'Current memory (id<TAB>fact): (none)')
+  // a full 40-fact memory stays inside the cap
+  const many = Array.from({ length: 40 }, (_, i) => fact(`mem-${i}`, 'x'.repeat(300), 'global', i))
+  const capped = memory.formatMemoryBlock(many)
+  assert.ok(capped.length <= memory.MEMORY_BLOCK_MAX_CHARS + 40, `block is ${capped.length} chars`)
+  assert.ok(capped.split('\n').length < 41, 'the cap did not bite (positive control)')
+})
+
+await check('2026-12-17 curator: applyOps applies add/update/delete and counts them; an unknown id counts for nothing', async () => {
+  await freshDir()
+  const a = await memory.addFact('old', 'global', 'auto')
+  const applied = await memory.applyOps([
+    { op: 'add', fact: 'brand new' },
+    { op: 'update', id: a.id, fact: 'replaced' },
+    { op: 'delete', id: 'mem-unknown1' },
+  ], 'global')
+  assert.equal(applied, 2, 'the unknown delete must not count')
+  const list = await memory.listFacts('global')
+  assert.deepEqual(list.map((f) => f.fact).sort(), ['brand new', 'replaced'])
+})
+
+await check('owner 2026-12-18 curator: the background extraction never updates or deletes a fact the user saved', async () => {
+  await freshDir()
+  const mine = await memory.addFact('User name is Ada', 'global', 'explicit')
+  const auto = await memory.addFact('User likes short answers', 'global', 'auto')
+  const facts = await memory.listFacts('global')
+  // the editable ids are the auto ones only
+  assert.deepEqual(memory.curatorEditableIds(facts), [auto.id])
+  // parseOps with those ids drops an op on the explicit fact
+  const ops = memory.parseOps(JSON.stringify([
+    { op: 'update', id: mine.id, fact: 'User name is Bob' },
+    { op: 'delete', id: mine.id },
+    { op: 'update', id: auto.id, fact: 'User likes very short answers' },
+  ]), memory.curatorEditableIds(facts))
+  assert.deepEqual(ops, [{ op: 'update', id: auto.id, fact: 'User likes very short answers' }])
+  // applyOps refuses on its own too, even when the ops reach it unfiltered
+  const applied = await memory.applyOps([
+    { op: 'update', id: mine.id, fact: 'User name is Bob' },
+    { op: 'delete', id: mine.id },
+    { op: 'delete', id: auto.id },
+  ], 'global')
+  assert.equal(applied, 1, 'only the auto delete may land')
+  assert.deepEqual((await memory.listFacts('global')).map((f) => f.fact), ['User name is Ada'])
 })
 
 /* ---------------- tool-urile de memorie prin executeTool (decizia (a)) ---------------- */
@@ -419,6 +491,151 @@ await check('row 03 (a): forget_fact - id existent, id necunoscut, orFact normal
   assert.ok(r.observation.includes('No memory fact matches'), r.observation)
 })
 
+/* ==== 2026-12-17: full memory management (list/update/substring/guard) ==== */
+
+await check('2026-12-17: updateFact replaces the text in place, id and scope stay; unknown id or empty text -> false', async () => {
+  await freshDir()
+  const a = await memory.addFact('old text', 'global', 'explicit')
+  const b = await memory.addFact('keep me', 'proj-x', 'explicit')
+  assert.equal(await memory.updateFact(a.id, 'new text'), true)
+  const list = await memory.listFacts()
+  assert.equal(list.length, 2, 'updateFact created or dropped an entry')
+  const upd = list.find((f) => f.id === a.id)
+  assert.equal(upd.fact, 'new text')
+  assert.equal(upd.scope, 'global', 'the update changed the scope')
+  assert.ok(upd.updatedAt >= a.updatedAt)
+  // unknown id / empty text: false, nothing written
+  assert.equal(await memory.updateFact('mem-unknown1', 'x'), false)
+  assert.equal(await memory.updateFact(a.id, '   '), false)
+  assert.equal((await memory.listFacts()).length, 2, 'a refused update changed the file')
+  // capped at 300 characters
+  assert.equal(await memory.updateFact(b.id, 'z'.repeat(400)), true)
+  assert.equal((await memory.listFacts()).find((f) => f.id === b.id).fact.length, 300)
+})
+
+await check('2026-12-17: list_facts shows ids + text to the model; an empty memory gets its own message', async () => {
+  await freshDir()
+  const baseCtx = { workFolder: null, attachedFiles: [] }
+  const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-tool' }
+  // empty memory
+  let r = await executeTool({ id: 'l1', name: 'list_facts', args: {} }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(r.observation.includes('empty'), r.observation)
+  // with facts: id, text, scope, source
+  await executeTool({ id: 'l2', name: 'remember_fact', args: { fact: 'listed fact one', scope: 'global' } }, baseCtx)
+  const pf = await executeTool({ id: 'l3', name: 'remember_fact', args: { fact: 'listed project fact' } }, projCtx)
+  const pid = pf.observation.match(/mem-[0-9a-f]{8}/)[0]
+  r = await executeTool({ id: 'l4', name: 'list_facts', args: {} }, projCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(r.observation.includes('listed fact one'), r.observation)
+  assert.ok(r.observation.includes('listed project fact'), r.observation)
+  assert.ok(r.observation.includes(pid), 'the project fact id must be listed so forget/update can use it')
+  assert.ok(r.observation.includes('[global]') && r.observation.includes('[project]'), r.observation)
+  // another project's fact does not leak into this session's list
+  r = await executeTool({ id: 'l5', name: 'list_facts', args: {} }, baseCtx)
+  assert.ok(!r.observation.includes('listed project fact'), 'another project fact leaked into a session without it')
+})
+
+await check('2026-12-17: remember_fact with an id updates in place; unknown id -> error, nothing written', async () => {
+  await freshDir()
+  const baseCtx = { workFolder: null, attachedFiles: [] }
+  await executeTool({ id: 'u1', name: 'remember_fact', args: { fact: 'first version', scope: 'global' } }, baseCtx)
+  const f = (await memory.listFacts('global')).find((x) => x.fact === 'first version')
+  let r = await executeTool({ id: 'u2', name: 'remember_fact', args: { id: f.id, fact: 'second version' } }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(r.observation.includes('Updated'), r.observation)
+  const list = await memory.listFacts('global')
+  assert.equal(list.length, 1, 'the update duplicated or dropped the entry')
+  assert.equal(list[0].fact, 'second version')
+  assert.equal(list[0].id, f.id, 'the update changed the id')
+  // unknown id -> error, nothing written
+  const before = (await memory.listFacts()).length
+  r = await executeTool({ id: 'u3', name: 'remember_fact', args: { id: 'mem-unknown1', fact: 'x' } }, baseCtx)
+  assert.equal(r.ok, false)
+  assert.ok(r.observation.includes('Unknown memory id'), r.observation)
+  assert.equal((await memory.listFacts()).length, before, 'a refused update wrote something')
+  // id with an empty fact -> error (fact missing), nothing written
+  r = await executeTool({ id: 'u4', name: 'remember_fact', args: { id: f.id, fact: '  ' } }, baseCtx)
+  assert.equal(r.ok, false)
+})
+
+await check('2026-12-17: forget_fact orFact = normalized substring in both directions, every match goes', async () => {
+  await freshDir()
+  const baseCtx = { workFolder: null, attachedFiles: [] }
+  await executeTool({ id: 's1', name: 'remember_fact', args: { fact: 'User likes coffee in the morning', scope: 'global' } }, baseCtx)
+  await executeTool({ id: 's2', name: 'remember_fact', args: { fact: 'coffee with oat milk', scope: 'global' } }, baseCtx)
+  await executeTool({ id: 's3', name: 'remember_fact', args: { fact: 'User likes tea', scope: 'global' } }, baseCtx)
+  // substring: 'COFFEE' catches both coffee facts, any capitalization
+  let r = await executeTool({ id: 's4', name: 'forget_fact', args: { orFact: 'COFFEE' } }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(r.observation.includes('2'), r.observation)
+  const left = await memory.listFacts('global')
+  assert.deepEqual(left.map((f) => f.fact), ['User likes tea'])
+  // reverse direction: a query longer than the fact catches the contained fact
+  await executeTool({ id: 's5', name: 'remember_fact', args: { fact: 'likes tea', scope: 'global' } }, baseCtx)
+  r = await executeTool({ id: 's6', name: 'forget_fact', args: { orFact: 'please forget that User likes tea now' } }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(!(await memory.listFacts('global')).some((f) => f.fact === 'User likes tea'))
+  // exact match still works (regression: the old behavior)
+  await executeTool({ id: 's7', name: 'remember_fact', args: { fact: 'Mixed Case Fact', scope: 'global' } }, baseCtx)
+  r = await executeTool({ id: 's8', name: 'forget_fact', args: { orFact: 'mixed   case FACT' } }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok(!(await memory.listFacts('global')).some((f) => f.fact === 'Mixed Case Fact'))
+  // no match -> error
+  r = await executeTool({ id: 's9', name: 'forget_fact', args: { orFact: 'nothing like this' } }, baseCtx)
+  assert.equal(r.ok, false)
+  assert.ok(r.observation.includes('No memory fact matches'), r.observation)
+})
+
+await check('forget_fact orFact: a short or generic text never wipes the memory', async () => {
+  await freshDir()
+  const baseCtx = { workFolder: null, attachedFiles: [] }
+  for (const [i, fact] of ['User likes tea', 'User lives in Cluj', 'User codes in Go', 'User wakes at 6'].entries()) {
+    await executeTool({ id: `g${i}`, name: 'remember_fact', args: { fact, scope: 'global' } }, baseCtx)
+  }
+  // 'user' is in all four: refused, nothing removed, the model is sent to the ids
+  let r = await executeTool({ id: 'g9', name: 'forget_fact', args: { orFact: 'user' } }, baseCtx)
+  assert.equal(r.ok, false, r.observation)
+  assert.ok(r.observation.includes('list_facts'), r.observation)
+  assert.equal((await memory.listFacts('global')).length, 4)
+  // a text under 4 chars never matches as a substring
+  r = await executeTool({ id: 'g10', name: 'forget_fact', args: { orFact: 'Go' } }, baseCtx)
+  assert.equal(r.ok, false, r.observation)
+  assert.equal((await memory.listFacts('global')).length, 4)
+  // an exact match still removes just that fact
+  r = await executeTool({ id: 'g11', name: 'forget_fact', args: { orFact: 'user likes tea' } }, baseCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.deepEqual((await memory.listFacts('global')).map((f) => f.fact).sort(), ['User codes in Go', 'User lives in Cluj', 'User wakes at 6'])
+})
+
+await check('2026-12-17: anti-revival guard - a forget-marked session stops the auto extraction, remember_fact lifts it', async () => {
+  const { isForgetSession, markForgetSession, clearForgetSession } = await import('../src/main/domains/agent-runtime/internal/tools/skillMemoryTools.ts')
+  await freshDir()
+  const ctx = { workFolder: null, attachedFiles: [], sessionId: 'sess-guard' }
+  // a session that forgot nothing is not guarded (positive control for the no-op)
+  assert.equal(isForgetSession('sess-guard'), false)
+  assert.equal(isForgetSession(undefined), false)
+  // an explicit forget marks the session
+  await executeTool({ id: 'gr1', name: 'remember_fact', args: { fact: 'a fact to be forgotten', scope: 'global' } }, ctx)
+  const r = await executeTool({ id: 'gr2', name: 'forget_fact', args: { orFact: 'a fact to be forgotten' } }, ctx)
+  assert.equal(r.ok, true, r.observation)
+  assert.equal(isForgetSession('sess-guard'), true, 'the forget did not guard the session')
+  // an explicit remember (any session) lifts the guard
+  await executeTool({ id: 'gr3', name: 'remember_fact', args: { fact: 'a new fact', scope: 'global' } }, ctx)
+  assert.equal(isForgetSession('sess-guard'), false, 'the explicit remember did not lift the guard')
+  // sessions do not contaminate each other
+  markForgetSession('sess-a')
+  assert.equal(isForgetSession('sess-b'), false)
+  clearForgetSession('sess-a')
+  assert.equal(isForgetSession('sess-a'), false)
+  // auto extraction for a guarded session: { extracted: 0 } without consuming the trigger
+  const extract = await import('../src/main/domains/agent-runtime/internal/memoryExtract.ts')
+  markForgetSession('sess-guard2')
+  const res = await extract.extractFactsForSession('sess-guard2')
+  assert.deepEqual(res, { extracted: 0 }, 'a guarded session must not extract')
+  clearForgetSession('sess-guard2')
+})
+
 /* ==== row 42 part 18: the intent table of the plain-chat memory request ==== */
 
 await check('intent: the positive phrases of the row are detected, any case, any diacritics', async () => {
@@ -441,6 +658,9 @@ await check('intent: the positive phrases of the row are detected, any case, any
     'From now on always answer in Romanian',
     'nu mai fi verbos',
     'Nu mai folosi taburi',
+    // 2026-12-17: the typo-tolerant stem - "tine mine" (missing t) is a save
+    // request too; the real defect behind it was a name never saved
+    'tine mine ca ma cheama Ada',
   ]
   for (const p of positives) {
     const fact = intent.detectMemoryIntent(p)
@@ -461,6 +681,9 @@ await check('intent: the negative phrases never save, even when they contain a p
     'nu mai ține minte',
     'nu memora asta',
     'nu mai memora',
+    // a phrase must start a word: 'tine min' sits inside 'contine minim'
+    'textul contine minim trei cuvinte',
+    'Fișierul conține minimum doi parametri',
     'What is the weather in Bucharest',
     'explain the difference',
     '',
@@ -480,6 +703,10 @@ await check('prompt: the shared note states the persistence, both saves and the 
   assert.ok(note.includes('automatically'), note)
   assert.ok(note.includes('explicitly'), note)
   assert.ok(/never deny/i.test(note), note)
+  // 2026-12-17: the save-before-confirm rule (the model confirmed verbally
+  // without a tool call and the fact never reached memory.json)
+  assert.ok(/remember_fact/.test(note), note)
+  assert.ok(/never say you remembered/i.test(note), note)
 })
 
 await check('prompt: the agent systemPrompt carries the note (row 48: the one prompt)', async () => {

@@ -223,7 +223,8 @@ export class VerificationTracker {
       this.unverified = null
       return
     }
-    // update_plan, web_search, fetch_url, remember_fact, forget_fact: no change
+    // update_plan, web_search, fetch_url, remember_fact, forget_fact,
+    // list_facts: no change
   }
 
   /** 'nudge' exactly once per run while a change is unverified; 'accept'

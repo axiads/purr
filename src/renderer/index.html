@@ -115,14 +115,18 @@
     transition:background .15s ease,color .15s ease,border-color .15s ease;
   }
   .new-btn:hover{background:var(--surface-2);color:var(--text);border-color:var(--border-2);}
+  /* owner 2026-12-17: the shortcut badge reads green like the rest of the
+     accent (the sidebar group glyphs), not muted grey */
   .new-btn kbd{
-    margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--text-3);
+    margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--accent);
     border:1px solid var(--border);border-radius:4px;padding:1px 5px;background:var(--surface-2);
   }
   /* owner 2026-12-17: the Projects section head - title left, new-project
      folder-plus icon right */
   .proj-head{display:flex;align-items:center;justify-content:space-between;margin:4px 16px 6px;}
   .proj-title{font-size:11px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);}
+  /* owner 2026-12-17: the second section title inside the list (above General) */
+  .s-section-title{margin:10px 2px 2px;}
   .proj-head .icon-btn{width:24px;height:24px;}
   .proj-head .icon-btn svg{width:14px;height:14px;color:var(--text-2);}
   .proj-head .icon-btn:hover svg{color:var(--accent);}
@@ -244,7 +248,10 @@
   .st-h2{margin:0 0 3px;font-size:18px;font-weight:700;letter-spacing:-.01em;}
   .st-page-title{margin-top:10px;}
   .st-sub{margin:0 0 14px;font-size:12.5px;color:var(--text-2);}
-  .st-h3{margin:18px 0 7px;font-size:9.5px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:var(--st-text-3);opacity:.85;}
+  /* owner 2026-12-17: the section titles read as quiet sentence-case group
+     labels, not tracked-out all-caps eyebrows (the all-caps version looked
+     like a form of shouting across every panel) */
+  .st-h3{margin:20px 0 8px;font-size:14px;font-weight:650;letter-spacing:0;text-transform:none;color:var(--st-text-2);}
   #settingsPop .st-h3{padding:0;}
   /* the mockup's text sets at the normal line height (the app body is 1.55) */
   #settingsPop .set-modal-main,#settingsPop .set-modal-nav{line-height:1.25;}
@@ -299,6 +306,10 @@
   .st-btn.st-btn-ico{display:inline-flex;align-items:center;gap:6px;}
   .st-btn.st-btn-ico svg{width:14px;height:14px;flex:none;}
   .st-btn.st-ico.st-ico-del:hover{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent);}
+  /* owner 2026-12-17: stopping a server is the row's destructive action; the
+     stop icon wears --bad at rest (the delete icons only wear it on hover) */
+  .st-btn.st-ico[data-act="engine-stop"]{color:var(--bad);}
+  .st-btn.st-ico[data-act="engine-stop"]:hover{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent);background:color-mix(in srgb,var(--bad) 10%,transparent);}
   .st-btn.danger{border-color:transparent;background:var(--bad);color:#fff;}
   .st-btn.big{font-size:12.5px;padding:6px 12px;}
   .st-btn.big.primary{padding:6px 14px;}
@@ -354,6 +365,9 @@
   .st-input.wide{width:100%;padding:9px 11px;margin-top:4px;display:block;}
   .st-input.mono,.st-textarea.mono{font-family:var(--mono);font-size:12.5px;}
   .st-input.search{width:100%;padding:10px 12px;border-radius:10px;font-size:13.5px;margin-bottom:6px;}
+  /* owner 2026-12-17: the memory search needs its own breathing room before
+     the filter chips (the shared 6px reads as glued to them) */
+  #memSearch{margin-bottom:12px;}
   .st-textarea{display:block;width:100%;resize:vertical;margin:0 0 10px;padding:10px;line-height:1.5;}
   .st-textarea.code{font-family:var(--mono);font-size:12.5px;line-height:1.6;color:var(--text);height:150px;padding:12px;border-radius:10px;}
   .st-switch{
@@ -569,6 +583,18 @@
   #permMode .dd-btn > svg,#btnReason > svg{width:9px;height:9px;}
   #permMode .dd-btn:focus-visible,#btnReason:focus-visible{outline:1px solid var(--border-2);outline-offset:1px;}
   #permMode[data-perm="bypass"] .dd-btn{color:var(--warn);background:var(--warn-soft);border-color:transparent;}
+  /* owner 2026-12-17: every mode wears its own badge colour, the ladder of
+     how much freedom the agent gets: ask in --accent (the app's calm teal),
+     auto-accept edits in a light blue (owner 2026-12-17: was --ok green),
+     bypass keeps --warn. The hover steps carry the same colour with a denser
+     background so the pill still answers the pointer. */
+  #permMode[data-perm="ask"] .dd-btn{color:var(--accent);background:var(--accent-soft);border-color:transparent;}
+  #permMode[data-perm="ask"] .dd-btn:hover{color:var(--accent);background:var(--accent-soft);border-color:transparent;}
+  #permMode[data-perm="auto-accept"] .dd-btn{color:#6CB6FF;background:color-mix(in srgb, #6CB6FF 12%, transparent);border-color:transparent;}
+  #permMode[data-perm="auto-accept"] .dd-btn:hover{color:#6CB6FF;background:color-mix(in srgb, #6CB6FF 18%, transparent);border-color:transparent;}
+  /* the light theme needs a deeper blue to keep the contrast on white */
+  html[data-theme="light"] #permMode[data-perm="auto-accept"] .dd-btn,
+  html[data-theme="light"] #permMode[data-perm="auto-accept"] .dd-btn:hover{color:#1D6FD1;}
   .dd-menu{
     position:absolute;bottom:calc(100% + 6px);left:0;min-width:252px;z-index:30;
     background:var(--elev);border:1px solid var(--elev-border);border-radius:12px;
@@ -683,28 +709,30 @@
   .run-bar{height:2px;background:var(--surface-2);border-radius:1px;overflow:hidden;margin-bottom:6px;}
   .run-bar>div{height:100%;background:var(--accent);width:0;transition:width .3s ease;}
   .run-detail{font-size:10.5px;color:var(--text-3);font-family:var(--mono);}
-  /* owner 2026-12-17: the run card's compact header - four stage pills, a
-     2 px accent line, one live line, a collapsible summary chip */
+  /* owner 2026-12-17: the run card's compact header - the live status in
+     the middle, a 2 px accent line, one live line, a summary chip */
   .run-head{flex-wrap:wrap;row-gap:6px;}
-  /* owner 2026-12-17: the pills stretch evenly across the header, a short
-     dash between them, the last one reaching the tok/s figure on the right */
-  .rs-pills{display:flex;align-items:center;gap:0;flex-wrap:wrap;min-width:0;flex:1;}
-  .rs-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;border:1px solid var(--border);font-size:11.5px;line-height:1.3;color:var(--text-3);background:transparent;white-space:nowrap;flex:1 1 0;justify-content:center;min-width:max-content;}
-  .rs-dash{flex:none;width:16px;height:1px;background:var(--border);margin:0 2px;}
-  .rs-pill.done{color:var(--text-2);}
-  .rs-pill.done .rs-ico{color:var(--text-3);}
-  .rs-pill.active{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 60%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent);}
-  .rs-pill.pending{opacity:.55;}
-  .rs-time{font-size:10.5px;color:inherit;opacity:.85;}
+  /* owner 2026-12-17: the header's middle is the run's playful status -
+     the purr mark bobbing in CSS, a rotating mood line, the open call in
+     muted grey and the elapsed time; once the run ends only its total */
+  .run-status{display:flex;align-items:center;gap:7px;flex:1;min-width:0;font-family:var(--mono);font-size:11px;color:var(--text-2);}
+  /* owner 2026-12-17: the mark's logo is the one cat - it bobs while the
+     run works and stands still once the run ended, so the logo is always
+     there and never appears twice */
+  .run-card[data-status="running"] .run-mark svg{animation:cat-bob 1.6s ease-in-out infinite;}
+  @keyframes cat-bob{50%{transform:translateY(-2px);}}
+  .run-now{color:var(--text-3);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .run-now:empty{display:none;}
+  .run-end{flex:1;color:var(--text-3);}
+  .run-end-word{color:var(--warn);}
+  .run-bar>div.indet{width:100%;animation:pulse 1.1s ease-in-out infinite;opacity:.6;}
   .rs-ico{width:12px;height:12px;flex:none;}
   .rs-spin{animation:rsSpin .9s linear infinite;}
   @keyframes rsSpin{to{transform:rotate(360deg);}}
-  .rs-dot{width:4px;height:4px;border-radius:50%;background:currentColor;flex:none;}
   .rs-sep{color:var(--text-3);opacity:.7;}
   .run-meta .rs-sep{margin:0 -6px;}
   .run-bar.thin{height:2px;margin:6px 0 8px;}
-  .run-live{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:11px;color:var(--text-2);margin:2px 0 6px;}
-  .run-live .rs-ico{color:var(--accent);}
+
   .run-summary{margin-top:6px;}
   .run-chip{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface-2);font-size:11px;color:var(--text-3);cursor:pointer;}
   .run-chip:hover{color:var(--text-2);border-color:var(--border-2);}
@@ -906,6 +934,9 @@
     display:none;align-items:center;justify-content:center;z-index:50;padding:20px;
   }
   .modal-back.open{display:flex;}
+  /* owner 2026-12-17: the load-conflict confirm opens over the settings
+     modal (same class, later in the DOM), so it needs the higher layer */
+  #modelLoadModal{z-index:56;}
   .modal{
     background:var(--surface);border:1px solid var(--border-2);border-radius:14px;
     box-shadow:var(--shadow);width:min(540px,100%);max-height:80vh;display:flex;flex-direction:column;
@@ -918,6 +949,16 @@
     padding:7px 15px;font-weight:600;font-size:12.5px;
   }
   .btn-primary:hover{filter:brightness(1.08);}
+  /* owner 2026-12-17: the session search modal - frozen modal classes plus
+     these rows, built from the existing theme tokens only */
+  #sessionSearchModal .ss-input{width:100%;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--text);outline:none;margin:2px 0 8px;}
+  #sessionSearchModal .ss-input:focus{border-color:var(--border-2);}
+  #sessionSearchModal .ss-group{font-size:10px;color:var(--text-3);text-transform:uppercase;letter-spacing:.5px;margin:10px 2px 3px;}
+  #sessionSearchModal .ss-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer;}
+  #sessionSearchModal .ss-row:hover{background:var(--surface-2);}
+  #sessionSearchModal .ss-title{flex:1;min-width:0;font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  #sessionSearchModal .ss-snippet{max-width:45%;font-size:10.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  #sessionSearchModal .ss-empty{font-size:11.5px;color:var(--text-3);padding:8px 2px;}
   .btn-ghost{
     background:transparent;border:1px solid var(--border);border-radius:8px;
     padding:7px 15px;font-size:12.5px;color:var(--text-2);
@@ -1128,6 +1169,11 @@
          newer release exists, the check is on and the version is not
          skipped (updateView.ts). Existing .act class and theme variables. -->
     <button class="act" id="btnUpdatePill" type="button" aria-haspopup="dialog" style="display:none;color:var(--accent);background:var(--accent-soft);border-color:transparent;border-radius:999px;padding:3px 10px;font-size:11px;flex:none;"></button>
+    <!-- owner 2026-12-17: the session search - opens the search modal and
+         finds sessions across projects and General -->
+    <button class="icon-btn" id="btnSearch" aria-label="Search sessions" title="Search sessions">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+    </button>
     <button class="icon-btn" id="btnTheme" aria-label="Toggle theme" title="Toggle theme">
       <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8z"/></svg>
       <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7-1.7"/></svg>
@@ -1608,6 +1654,48 @@
   </div>
 </div>
 
+<!-- owner 2026-12-17: the confirm before a project leaves the sidebar.
+     Frozen classes only, like the other confirms: .modal-back/.modal/.m-body/
+     .m-foot, .btn-ghost/.btn-primary, .empty-hint. -->
+<div class="modal-back" id="projectRemoveModal" role="dialog" aria-modal="true" aria-label="Remove project">
+  <div class="modal" style="width:min(400px,100%);">
+    <h3>Remove project?</h3>
+    <div class="m-body"><div class="empty-hint" id="projectRemoveText"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnProjectRemoveCancel">Keep project</button>
+      <button class="btn-primary" id="btnProjectRemoveOk">Remove project</button>
+    </div>
+  </div>
+</div>
+
+<!-- owner 2026-12-17: the session search - one input, results grouped by
+     project and General. Frozen classes only: .modal-back/.modal/.m-body,
+     .ss-* rows above. -->
+<div class="modal-back" id="sessionSearchModal" role="dialog" aria-modal="true" aria-label="Search sessions">
+  <div class="modal" style="width:min(520px,100%);">
+    <h3>Search sessions</h3>
+    <div class="m-body">
+      <input type="text" id="searchInput" class="ss-input" placeholder="Search by title or message text..." autocomplete="off" spellcheck="false">
+      <div id="searchResults"></div>
+    </div>
+  </div>
+</div>
+
+<!-- owner 2026-12-17: the load-conflict confirm - loading a second model
+     while the engine serves one asks to stop the running model first.
+     Frozen classes only: .modal-back/.modal/.m-body/.m-foot,
+     .btn-ghost/.btn-primary, .empty-hint. -->
+<div class="modal-back" id="modelLoadModal" role="dialog" aria-modal="true" aria-label="Load model">
+  <div class="modal" style="width:min(430px,100%);">
+    <h3 id="modelLoadTitle">Load model?</h3>
+    <div class="m-body"><div class="empty-hint" id="modelLoadText"></div></div>
+    <div class="m-foot">
+      <button class="btn-ghost" id="btnModelLoadCancel">Cancel</button>
+      <button class="btn-primary" id="btnModelLoadOk">Stop and load</button>
+    </div>
+  </div>
+</div>
+
 <!-- row 45 part 4: the Push/Pull confirm - the row's rule is that Push and
      Pull run only on an explicit click, and this confirm shows the remote
      and the branch they will use. Frozen classes only: .modal-back/.modal/
@@ -1695,12 +1783,9 @@
         <section class="set-section" data-section-panel="agent" style="display:none;">
           <h2 class="st-h2">Agent</h2>
           <p class="st-sub">How the agent works. The defaults suit most people.</p>
-          <div class="st-presets" role="group" aria-label="Agent presets">
-            <button class="st-preset" type="button" id="presetAgentRecommended"><span class="st-preset-name">Recommended</span><span class="st-preset-desc">Asks before changes, 40 steps, web on. Right for most people.</span></button>
-            <button class="st-preset" type="button" id="presetAgentCareful"><span class="st-preset-name">Careful</span><span class="st-preset-desc">Asks before changes, 20 steps, no web.</span></button>
-            <button class="st-preset" type="button" id="presetAgentFast"><span class="st-preset-name">Fast and autonomous</span><span class="st-preset-desc">Accepts edits by itself, 60 steps, web on. Undo is always there.</span></button>
-          </div>
-          <div class="st-note" id="agentPresetState" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);"></div>
+          <!-- owner 2026-12-17: the three preset cards are gone; the
+               individual rows below (permission mode, web, ...) set the
+               same settings directly -->
           <h3 class="st-h3">Permissions</h3>
           <div class="st-list">
             <div class="st-row" id="setPermModeRow">
@@ -1765,9 +1850,6 @@
                 <div class="st-row-text"><div class="st-t" data-tip="Example: 2 for many non-Latin characters, 4 for English." tabindex="0">Token estimate divisor</div><div class="st-d">How purr estimates tokens from characters (4 fits most English text; lower it for languages with many non-Latin characters).</div></div>
                 <input class="st-input" id="setDivisor" type="number" min="1" max="64" step="1" aria-label="Token estimate divisor" style="width:80px;">
               </div>
-              <div class="st-row">
-                <div class="st-row-text"><div class="st-t">Sampling and reasoning per model</div><div class="st-d">Temperature, top-p, thinking level: set per model in AI, Advanced, under each connection's models.</div></div>
-              </div>
             </div>
           </details>
         </section>
@@ -1779,6 +1861,7 @@
             <div class="st-row-text"><div class="st-t">Remember things automatically</div><div class="st-d">After a longer chat, purr keeps 1 to 3 lasting facts. You can also say "remember..." in any chat.</div></div>
             <input type="checkbox" class="st-switch" role="switch" id="setMemoryAuto" aria-label="Remember things automatically">
           </div>
+          <input class="st-input search" id="memSearch" type="search" placeholder="Search facts, e.g. name, project, tools" aria-label="Search facts" autocomplete="off">
           <div class="st-filters">
             <button class="st-chip" type="button" id="memFilterAll">All</button>
             <button class="st-chip" type="button" id="memFilterGlobal">Global</button>
@@ -1852,6 +1935,9 @@
           <div class="st-list">
             <div class="st-row">
               <div class="st-row-text"><div class="st-t">Version</div><div class="st-d" id="aboutUpdateStatus"></div></div>
+              <!-- owner 2026-12-17: the update offer next to 'Check now'; it
+                   appears only while an update is available (updateView.ts) -->
+              <button class="st-btn" type="button" id="btnAboutUpdate" style="display:none;" aria-haspopup="dialog"></button>
               <button class="st-btn" type="button" id="btnCheckUpdates">Check now</button>
             </div>
             <div class="st-row">

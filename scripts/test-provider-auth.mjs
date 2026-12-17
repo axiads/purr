@@ -102,7 +102,7 @@ const authBad = { error: { type: 'authentication_error', message: 'missing or wr
 // Row 33: fiecare request e tinut minte (url, auth, corp) pentru asertiunile
 // de header; /api/chat vorbeste NDJSON pentru dispatch-ul Ollama; un prompt de
 // sistem cu marcherul de extragere primeste array-ul JSON pe care il asteapta
-// parseExtracted; GET /observed raporteaza inregistrarea, fara auth.
+// parseOps; GET /observed raporteaza inregistrarea, fara auth.
 const requests = []
 const server = createServer((req, res) => {
   let body = ''
@@ -147,8 +147,8 @@ const server = createServer((req, res) => {
         .map((m) => String(m.content ?? ''))
         .join('\n')
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      if (sys.includes('Extract 1 to 3 durable facts')) {
-        // raspunsul pe care parseExtracted il transforma in doua fapte
+      if (sys.includes('JSON array of operations')) {
+        // raspunsul pe care parseOps il transforma in doua fapte
         const factsAnswer = '```json\n["the user likes terse answers","the user works on the purr app"]\n```'
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: factsAnswer } }] })}\n\n`)
       } else {
@@ -365,9 +365,14 @@ await check('row 33: extragerea automata din memorie vede Authorization: Bearer'
   assert.ok(chat.length >= 1, 'extraction made no model call')
   assert.equal(chat.at(-1).auth, `Bearer ${KEY}`)
   const payload = JSON.parse(chat.at(-1).body)
+  // the curator prompt (2026-12-17) and the Current memory block it manages
   assert.ok(
-    String(payload.messages?.[0]?.content ?? '').includes('Extract 1 to 3 durable facts'),
+    String(payload.messages?.[0]?.content ?? '').includes('JSON array of operations'),
     'the request was not the extraction prompt',
+  )
+  assert.ok(
+    String(payload.messages?.[1]?.content ?? '').includes('Current memory'),
+    'the extraction request did not carry the Current memory block',
   )
   assert.equal(result.extracted, 2)
   const facts = await listFacts('global')

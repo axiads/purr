@@ -57,10 +57,10 @@ const runActions = src('src/renderer/src/domains/chat/internal/runActions.ts')
 
 /* ---------------- part 1: the run card header ---------------- */
 
-await check('part 1: the run card header carries the purr mark + label, not the prompt as a title', () => {
+await check('part 1: the run card header carries the purr mark (the logo alone; owner 2026-12-17 removed the wordmark beside it), not the prompt as a title', () => {
   assert.ok(!/run-title/.test(runCard), 'no .run-title element is built any more')
   assert.ok(!/esc\(m\.title\)/.test(runCard), 'the prompt (m.title) is not rendered in the card')
-  assert.ok(/class="agent-mark run-mark">\$\{LOGO_SVG\}<span>purr<\/span>/.test(runCard), 'the agent mark with LOGO_SVG and the purr label')
+  assert.ok(/class="agent-mark run-mark">\$\{LOGO_SVG\}<\/span>/.test(runCard), 'the agent mark carries the LOGO_SVG alone')
   assert.ok(/class="run-meta mono"/.test(runCard), 'the stats stay in .run-meta (right side)')
   assert.ok(/\.run-top \.agent-mark\{margin-bottom:0;\}/.test(html), 'the mark sits on the header line')
 })
@@ -96,6 +96,10 @@ await check('parts 3/5: permission pill and reasoning trigger lose the outline; 
   assert.ok(/#permMode \.dd-btn > svg,#btnReason > svg\{width:9px;height:9px;\}/.test(html), 'a smaller caret')
   assert.ok(/#permMode\[data-perm="bypass"\] \.dd-btn\{color:var\(--warn\);background:var\(--warn-soft\);border-color:transparent;\}/.test(html))
   assert.ok(!/#permMode\[data-perm="bypass"\] \.dd-btn\{[^}]*border-color:var\(--warn\)/.test(html), 'no warn outline any more')
+  // owner 2026-12-17: the other two modes wear their own badge colours too
+  assert.ok(/#permMode\[data-perm="ask"\] \.dd-btn\{color:var\(--accent\);background:var\(--accent-soft\);border-color:transparent;\}/.test(html), 'ask wears the accent badge')
+  // owner 2026-12-17 (64c3535): auto-accept wears a light blue, not --ok
+  assert.ok(/#permMode\[data-perm="auto-accept"\] \.dd-btn\{color:#6CB6FF;background:color-mix\(in srgb, #6CB6FF 12%, transparent\);border-color:transparent;\}/.test(html), 'auto-accept wears the light blue badge')
   const perm = src('src/renderer/src/domains/chat/internal/permMode.ts')
   assert.ok(/ico\.className = 'dd-ico'/.test(perm) && /permBtn\.prepend\(ico\)/.test(perm), 'the shield icon before the label')
   assert.ok(/#permDDSlot \.dd-btn span:not\(\.dd-ico\)\{display:none;\}/.test(html), 'the narrow composer keeps the shield')

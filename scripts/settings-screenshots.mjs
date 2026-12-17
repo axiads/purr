@@ -274,6 +274,19 @@ try {
   check('AI: the tip sits on the Strata card with Apply', /Tip: Context could be larger/.test(await text('[data-engine-card="strata"] #aiTip')));
   check('AI: the cloud section shows Basalt and DeepSeek with Edit, no Use', await evalJs(`(() => { const c = [...document.querySelectorAll('#aiMain [data-conn-card]')]; return c.length === 2 && c.every((x) => x.querySelector('[data-act="edit-conn"]') && !x.querySelector('[data-act="use-model"]')); })()`));
   check('AI: the Close button is visible in the top-right corner', await evalJs(`(() => { const b = document.querySelector('#btnSettingsPopClose').getBoundingClientRect(); const m = document.querySelector('#settingsPop .modal').getBoundingClientRect(); return b.width > 20 && Math.abs(b.right - m.right) < 40 && Math.abs(b.top - m.top) < 40; })()`));
+  // owner 2026-12-17: the stop icon wears --bad at rest, the same red the
+  // destructive buttons wear
+  const stopRed = await evalJs(`(() => {
+    const b = document.querySelector('[data-act="engine-stop"]');
+    if (!b) return null;
+    const probe = document.createElement('span');
+    document.body.appendChild(probe);
+    probe.style.color = 'var(--bad)';
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return getComputedStyle(b).color === want;
+  })()`);
+  check('AI: the engine stop icon wears the bad red at rest', stopRed === true, String(stopRed));
   await capture('01-ai-now-using.png');
 
   /* ---- Memory/inline delete confirm on a model ---- */
@@ -394,6 +407,21 @@ try {
   check('Settings: the engine page has Model to start, Server address and the two switches, no launch settings',
     !!(await evalJs(`document.querySelector('#aiDefaultModel') && document.querySelector('[data-cfg-row="port"]') && document.querySelector('#aiCfgAutostart') && document.querySelector('#setupKeepRunning') && document.querySelector('#aiCfgAdvanced')`))
       && !(await evalJs(`!!document.querySelector('#aiPage [data-cfg-row="context"], #aiPage [data-cfg-row="spec"], #aiCfgText')`)));
+  // owner 2026-12-17: the last native selects are gone; every choice is the
+  // dropdown component, whose menu is themed like the app (no OS popup)
+  const ddState = await evalJs(`(() => ({ tag: document.querySelector('#aiDefaultModel')?.tagName, natives: document.querySelectorAll('#settingsPop select, #aiPage select').length }))()`);
+  check('Settings: no native select left, the default model is the dropdown component', ddState.tag === 'DIV' && ddState.natives === 0, JSON.stringify(ddState));
+  await click('#aiDefaultModel .dd-btn');
+  await sleep(200);
+  const ddMenu = await evalJs(`(() => {
+    const btn = document.querySelector('#aiDefaultModel .dd-btn');
+    const menu = document.getElementById(btn.getAttribute('aria-controls'));
+    return { open: btn.getAttribute('aria-expanded'), first: menu?.querySelector('.mm-item')?.textContent ?? '' };
+  })()`);
+  check('Settings: the dropdown opens with its options in the app theme', ddMenu.open === 'true' && /The last one used/.test(ddMenu.first), JSON.stringify(ddMenu));
+  await evalJs(`(() => { document.querySelector('#aiDefaultModel .dd-btn').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; })()`);
+  await sleep(150);
+  check('Settings: Escape closes the dropdown again', (await evalJs(`document.querySelector('#aiDefaultModel .dd-btn').getAttribute('aria-expanded')`)) === 'false');
   await capture('09-ai-engine-settings.png');
   await click('[data-act="back"]');
   await sleep(300);
@@ -436,6 +464,27 @@ try {
   await click('[data-tile="cloud-deepseek"]');
   await sleep(200);
   check('Add a provider: five tiles and the key field of the picked one', (await evalJs(`document.querySelectorAll('#connWizardBody .st-tile').length`)) === 5 && /DeepSeek API key/.test(await text('#connWizardBody')));
+  // owner 2026-12-17: every logo mark fills its tile slot like the others (the
+  // OpenAI path used to sit in a box twice its size, rendering half as big)
+  const logoInk = await evalJs(`(() => {
+    const out = {};
+    for (const tile of document.querySelectorAll('#connWizardBody .st-tile')) {
+      const svg = tile.querySelector('.st-tile-logo svg');
+      if (!svg) continue;
+      const vb = svg.viewBox.baseVal;
+      const boxes = [...svg.querySelectorAll('path, circle, rect, ellipse, polygon')].map((n) => n.getBBox());
+      if (boxes.length === 0 || vb.width === 0) continue;
+      const w = Math.max(...boxes.map((b) => b.x + b.width)) - Math.min(...boxes.map((b) => b.x));
+      const h = Math.max(...boxes.map((b) => b.y + b.height)) - Math.min(...boxes.map((b) => b.y));
+      // the mark must fill at least one axis of its box: a mark sitting in a
+      // box twice its size (the OpenAI one before the fix) fills neither
+      out[tile.getAttribute('data-tile')] = Number(Math.max(w / vb.width, h / vb.height).toFixed(2));
+    }
+    return out;
+  })()`);
+  // the "Other server" ellipsis glyph is small by design, not by a box bug
+  delete logoInk.server;
+  check('Add a provider: every logo mark fills its box like the others', Object.keys(logoInk).length >= 4 && Object.values(logoInk).every((r) => r > 0.9), JSON.stringify(logoInk));
   await evalJs(`(() => { const k = document.querySelector('#cwKey'); k.value = 'sk-test-fake-2'; k.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const works = await waitFor(`/Key works/.test(document.querySelector('#cwTestLine')?.textContent ?? '')`, 10000);
   check('Add a provider: "Key works · N models available" after the key', !!works, await text('#cwTestLine'));
@@ -446,7 +495,21 @@ try {
 
   /* ---- Agent ---- */
   await openSettings('agent');
-  check('Agent: the three presets with their values', /Asks before changes, 40 steps, web on/.test(await text('[data-section-panel="agent"]')));
+  // owner 2026-12-17: the Recommended/Careful/Fast preset chips were removed;
+  // the three-way permission choice stays (positive control: the same query
+  // finds the perm buttons, and a preset sample would be caught by the second)
+  const agentPanel = await evalJs(`(() => {
+    const p = document.querySelector('[data-section-panel="agent"]');
+    const sample = document.createElement('button');
+    sample.className = 'st-preset';
+    p.appendChild(sample);
+    const sampleCaught = p.querySelectorAll('.st-preset').length > 0;
+    sample.remove();
+    return { perms: p.querySelectorAll('[data-perm]').length, presets: p.querySelectorAll('.st-preset').length, sampleCaught };
+  })()`);
+  check('Agent: the three-way permission choice stays and the removed presets are gone',
+    agentPanel.perms === 3 && agentPanel.presets === 0 && agentPanel.sampleCaught === true,
+    JSON.stringify(agentPanel));
   check('Agent: Computer access is a switch and on by default', await evalJs(`document.querySelector('#setComputerAccess').classList.contains('st-switch') && document.querySelector('#setComputerAccess').checked`));
   await capture('16-agent.png');
   await evalJs(`(() => { document.querySelector('#agentAdvanced').open = true; return true; })()`);
@@ -463,6 +526,28 @@ try {
   await click('[data-role="mem-confirm-no"]');
   await sleep(200);
   check('Memory: Keep leaves the fact', (await evalJs(`document.querySelectorAll('#settingsMemory [data-fact]').length`)) === 2);
+
+  /* ---- Memory search ---- */
+  await evalJs(`(async () => { await window.purr.memory.add({ fact: 'Îmi place vară caldă' }); return true; })()`);
+  await click('#btnSettingsPopClose');
+  await sleep(300);
+  await openSettings('memory');
+  const setMemQuery = async (q) => {
+    await evalJs(`(() => { const s = document.querySelector('#memSearch'); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await sleep(150);
+  };
+  const memRows = () => evalJs(`[...document.querySelectorAll('#settingsMemory [data-fact] .ep-name')].map((n) => n.textContent)`);
+  await setMemQuery('romania');
+  const romRows = await memRows();
+  check('Memory: search narrows the list to the matching facts', romRows.length === 1 && /Romanian/.test(romRows[0] ?? ''), JSON.stringify(romRows));
+  check('Memory: the count says how many of how many while searching', /1 of 3 facts/.test(await text('#memCount')), await text('#memCount'));
+  await setMemQuery('vara');
+  const varRows = await memRows();
+  check('Memory: search folds diacritics, so "vara" finds "vară"', varRows.length === 1 && /vară/.test(varRows[0] ?? ''), JSON.stringify(varRows));
+  await setMemQuery('zzz-no-match');
+  check('Memory: a search with no match says so and lists nothing', (await memRows()).length === 0 && /No facts match/.test(await text('#settingsMemory')), await text('#settingsMemory'));
+  await setMemQuery('');
+  check('Memory: clearing the search brings every fact back', (await memRows()).length === 3, JSON.stringify(await memRows()));
   await capture('17-memory.png');
 
   /* ---- Skills ---- */

@@ -809,6 +809,51 @@ for (const name of ['reason']) {
     JSON.stringify(permOutside[name] ?? permOutside));
 }
 
+/* ---- 12c. owner 2026-12-17: every permission mode wears its own badge
+   colour (ask teal, auto-accept green, bypass amber), read as computed
+   styles of the composer pill against in-page probes of the same tokens. ---- */
+const permBadges = await evalJs(`(async () => {
+  const root = document.querySelector('#permMode');
+  const btn = root.querySelector('button.dd-btn');
+  // the hidden test window freezes the animation timeline (row 44), so the
+  // pill's color transition would never finish and the computed color would
+  // stay at the previous mode's; the backgrounds are not in the transition
+  const btnTransition = btn.style.transition;
+  btn.style.transition = 'none';
+  const probe = document.createElement('span');
+  document.body.appendChild(probe);
+  const probeColor = (token) => { probe.style.color = token; return getComputedStyle(probe).color; };
+  const probeBg = (value) => { probe.style.background = value; return getComputedStyle(probe).backgroundColor; };
+  const out = {};
+  for (const [i, mode] of ['ask', 'auto-accept', 'bypass'].entries()) {
+    // the real path: open the menu and click the option (the dropdown calls
+    // its spec onChange, a synthetic DOM change would not reach it)
+    btn.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const menu = document.getElementById(btn.getAttribute('aria-controls'));
+    menu.querySelectorAll('.mm-item')[i].click();
+    await new Promise((r) => setTimeout(r, 150));
+    const s = getComputedStyle(btn);
+    out[mode] = { perm: root.getAttribute('data-perm'), color: s.color, bg: s.backgroundColor };
+  }
+  out.probes = {
+    // owner 2026-12-17 (64c3535): auto-accept wears a light blue, not --ok
+    accent: probeColor('var(--accent)'), blue: probeColor('#6CB6FF'), warn: probeColor('var(--warn)'),
+    accentSoft: probeBg('var(--accent-soft)'), blueMix: probeBg('color-mix(in srgb, #6CB6FF 12%, transparent)'),
+    warnSoft: probeBg('var(--warn-soft)'),
+  };
+  probe.remove();
+  btn.style.transition = btnTransition;
+  return out;
+})()`).catch((e) => ({ evalError: String(e) }));
+check('dropdown: each permission mode wears its own badge colour (ask accent, auto-accept light blue, bypass warn)',
+  permBadges.probes &&
+    permBadges.ask?.color === permBadges.probes.accent && permBadges.ask?.bg === permBadges.probes.accentSoft &&
+    permBadges['auto-accept']?.color === permBadges.probes.blue && permBadges['auto-accept']?.bg === permBadges.probes.blueMix &&
+    permBadges.bypass?.color === permBadges.probes.warn && permBadges.bypass?.bg === permBadges.probes.warnSoft &&
+    permBadges.ask?.perm === 'ask' && permBadges['auto-accept']?.perm === 'auto-accept' && permBadges.bypass?.perm === 'bypass',
+  JSON.stringify(permBadges));
+
 /* ---- 13. cleanup ---- */
 
 await evalJs(`(async () => {

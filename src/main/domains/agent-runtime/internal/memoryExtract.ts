@@ -10,12 +10,14 @@
 import type { ChatChunk, ChatRequest, ProviderInfo } from '../../../../shared/contracts/providers'
 import type { ChatMessage, PersistedState } from '../../../../shared/contracts/types'
 import { isAnyRunActive, pickEngine } from './loop'
+// 2026-12-17: the explicit-forget guard of the memory tools (skillMemoryTools)
+import { isForgetSession } from './tools/skillMemoryTools'
 import { streamFor } from '../../providers/index'
 import {
   EXTRACT_MAX_TOKENS, EXTRACT_PROMPT,
-  addFact, extractThrottleAllows, meetsExtractThreshold, parseExtracted,
+  applyOps, curatorEditableIds, extractThrottleAllows, formatMemoryBlock, getSettings,
+  listFacts, loadState, meetsExtractThreshold, parseOps,
 } from '../../memory/index'
-import { getSettings, loadState } from '../../memory/index'
 
 export interface ExtractResult {
   extracted: number
@@ -113,6 +115,10 @@ async function callExtractor(
 export async function extractFactsForSession(sessionId: unknown): Promise<ExtractResult> {
   try {
     if (typeof sessionId !== 'string' || !sessionId) return { extracted: 0 }
+    // 2026-12-17: an explicit forget_fact guards the session - the very
+    // conversation that asked for the deletion would re-extract the deleted
+    // facts. remember_fact lifts the guard; the trigger is not consumed.
+    if (isForgetSession(sessionId)) return { extracted: 0 }
     const now = Date.now()
     if (!extractThrottleAllows(lastExtractAt.get(sessionId), now)) return { extracted: 0 }
 
@@ -147,6 +153,17 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
       const conversation = buildConversation(fresh)
       if (!conversation.trim()) return { extracted: 0 }
 
+      // scope: the session's project when it resolves to an existing project,
+      // else global. The curator also sees the current memory of that scope
+      // (2026-12-17), so its update/delete operations can only name the facts
+      // it was shown.
+      const projectIdRaw = typeof session.projectId === 'string' ? session.projectId : null
+      const projectExists = projectIdRaw !== null
+        && (persisted?.projects ?? []).some((p) => !!p && typeof p === 'object' && (p as { id?: unknown }).id === projectIdRaw)
+      const scope = projectExists ? (projectIdRaw as string) : 'global'
+      const memoryFacts = await listFacts(scope)
+      const userContent = `${conversation}\n\n${formatMemoryBlock(memoryFacts)}`
+
       const settings = persisted?.settings ?? getSettings()
       const picked = await pickEngine(persisted?.selectedProvider ?? null, persisted?.selectedModel ?? null, settings.defaultModel)
       if (!picked) return { extracted: 0 }
@@ -163,20 +180,13 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
         return { extracted: 0 }
       }
       const requestId = `extract-${sessionId}-${now}`
-      const text = await callExtractor(provider, model, conversation, requestId)
+      const text = await callExtractor(provider, model, userContent, requestId)
 
-      // scope: the session's project when it resolves to an existing project, else global
-      const projectIdRaw = typeof session.projectId === 'string' ? session.projectId : null
-      const projectExists = projectIdRaw !== null
-        && (persisted?.projects ?? []).some((p) => !!p && typeof p === 'object' && (p as { id?: unknown }).id === projectIdRaw)
-      const scope = projectExists ? (projectIdRaw as string) : 'global'
-
-      let extracted = 0
-      for (const fact of parseExtracted(text)) {
-        const added = await addFact(fact, scope, 'auto')
-        if (added) extracted++
-      }
-      return { extracted }
+      // the curator manages the memory it was shown: adds, updates and
+      // deletes, capped per run; update/delete only on the auto facts of the
+      // block above (owner 2026-12-18: the user's explicit facts are kept)
+      const ops = parseOps(text, curatorEditableIds(memoryFacts))
+      return { extracted: await applyOps(ops, scope) }
     } finally {
       inFlight.delete(sessionId)
     }

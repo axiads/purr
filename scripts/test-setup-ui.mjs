@@ -732,7 +732,8 @@ try {
       size: tiny?.querySelector('.st-size')?.textContent ?? '',
     };
   })()`);
-  check('setup-ui: row 82/83 the installed model row: size, then Use, Edit and Delete (trash) in that order', rows82.useLabel === 'Use' && JSON.stringify(rows82.tinyActs) === JSON.stringify(['use-model', 'model-settings', 'delete-model']) && /GB/.test(rows82.size), JSON.stringify(rows82));
+  // owner 2026-12-17 (63d0167): a model not loaded yet says Load model
+  check('setup-ui: row 82/83 the installed model row: size, then Load model, Edit and Delete (trash) in that order', rows82.useLabel === 'Load model' && JSON.stringify(rows82.tinyActs) === JSON.stringify(['use-model', 'model-settings', 'delete-model']) && /GB/.test(rows82.size), JSON.stringify(rows82));
   // owner 2026-12-17: the row's Edit opens the model's own launch settings
   // inline; they load (the Edit button names its engine) instead of staying
   // on 'Reading the settings...'

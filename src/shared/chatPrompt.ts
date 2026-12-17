@@ -1,8 +1,8 @@
 /* ============================================================
     Row 52 (agent-quality): the system prompt of the plain chat
     path (a message with no attached file and no work folder;
-    the renderer's sendReal). It lived inline in the renderer's
-    systemPromptBase; it moved here so scripts/eval-agent.mjs
+    the renderer's systemPromptBase in chat/internal/meter.ts).
+    It lived inline there; it moved here so scripts/eval-agent.mjs
     and the unit checks use the very same text the app sends.
     Pure: no electron, no DOM, no I/O.
     ============================================================ */

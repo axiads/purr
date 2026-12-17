@@ -347,30 +347,59 @@ const generalCollapsed = await evalJs(`(async () => {
 check('projects-ui: the General group collapses too and holds its sessions when open',
   generalCollapsed.during === 1 && generalCollapsed.after === 1, JSON.stringify(generalCollapsed).slice(0, 200));
 
-// 9. remove re-points the project's sessions to General and persists (row 02 (c))
+// 9. remove asks in a confirm modal first (owner 2026-12-17), and the
+// confirmed removal re-points the project's sessions to General and persists
+// (row 02 (c))
 const removed = await evalJs(`(async () => {
   const head = document.querySelector('.s-group-head[data-project-id]');
   const pid = head.getAttribute('data-project-id');
+  const name = head.querySelector('.s-group-name').textContent;
+  const back = document.querySelector('#projectRemoveModal');
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   head.querySelector('.s-group-del').click();
+  await wait(150);
+  const opened = back.classList.contains('open');
+  const text = document.querySelector('#projectRemoveText').textContent;
+  // Escape closes the modal and nothing is removed
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait(150);
+  const escClosed = back.classList.contains('open') === false
+    && [...document.querySelectorAll('.s-group-head')].some((h) => h.getAttribute('data-project-id') === pid);
+  // Keep leaves the project
+  document.querySelector('.s-group-head[data-project-id="' + pid + '"] .s-group-del').click();
+  await wait(150);
+  document.querySelector('#btnProjectRemoveCancel').click();
+  await wait(150);
+  const kept = back.classList.contains('open') === false
+    && [...document.querySelectorAll('.s-group-head')].some((h) => h.getAttribute('data-project-id') === pid);
+  // the confirm removes it
+  document.querySelector('.s-group-head[data-project-id="' + pid + '"] .s-group-del').click();
+  await wait(150);
+  const reopened = back.classList.contains('open');
+  document.querySelector('#btnProjectRemoveOk').click();
   // the renderer persists through a 300 ms debounce, and a background
   // window's timers can be throttled past a fixed 800 ms wait (review of
   // row 07: 2 failures in 12 runs); wait for the persisted state instead,
   // up to 5 s, and still assert it below
   let st = null;
   const t0 = performance.now();
-  await new Promise((r) => setTimeout(r, 800));
+  await wait(800);
   while (true) {
     st = await window.purr.store.get();
     if (st.sessions.every((s) => (s.projectId ?? null) !== pid) || performance.now() - t0 > 5000) break;
-    await new Promise((r) => setTimeout(r, 100));
+    await wait(100);
   }
   const list = await window.purr.projects.list();
   const shapeHeads = [...document.querySelectorAll('.s-group-head')].map((h) => h.querySelector('.s-group-name').textContent);
   const toasts = document.querySelector('#toasts').textContent;
   const general = [...document.querySelectorAll('.s-group-head')].find((h) => !h.getAttribute('data-project-id'));
-  return { pid, heads: shapeHeads, listIds: list.map((p) => p.id), sessionProjectIds: st.sessions.map((s) => s.projectId ?? null), generalCount: Number(general.querySelector('.s-group-count').textContent), toast: toasts.includes('moved to General') };
+  return { pid, name, opened, text, escClosed, kept, reopened, heads: shapeHeads, listIds: list.map((p) => p.id), sessionProjectIds: st.sessions.map((s) => s.projectId ?? null), generalCount: Number(general.querySelector('.s-group-count').textContent), toast: toasts.includes('moved to General') };
 })()`).catch((e) => ({ error: String(e) }));
-check('projects-ui: removing a project re-points its session to General, in the UI and in the store',
+check('projects-ui: the remove button asks in a confirm modal (Escape and Keep keep the project)',
+  removed.opened === true && removed.escClosed === true && removed.kept === true && removed.reopened === true
+    && typeof removed.text === 'string' && removed.text.includes(removed.name ?? '') && removed.text.includes('General'),
+  JSON.stringify(removed).slice(0, 400));
+check('projects-ui: the confirmed removal re-points its session to General, in the UI and in the store',
   removed.heads?.length === 2 && removed.heads?.includes('Beta Project') && removed.heads?.includes('General')
     && !removed.listIds?.includes(removed.pid) && removed.sessionProjectIds?.every((x) => x === null) && removed.generalCount === 1 && removed.toast === true,
   JSON.stringify(removed).slice(0, 400));
@@ -430,8 +459,11 @@ check('row46-4: the project head carries the folder glyph (open, expanded) befor
   // 46 takes the colour FROM folderIcon by design, so it follows)
   icons.beta?.has === true && icons.beta?.paths === 2 && icons.beta?.color?.includes('var(--accent)') && icons.beta?.beforeName === true,
   JSON.stringify(icons).slice(0, 300));
-check('row46-4: General carries the chat-bubble icon (two overlapping bubbles) in the muted colour, before the name',
-  icons.general?.has === true && icons.general?.paths >= 2 && icons.general?.color?.includes('var(--text-3)') && icons.general?.beforeName === true,
+// cfaa7f5 (owner 2026-12-17) gave the General chat bubble the folder's
+// accent colour and followed the pin in test-explorer; this guard still
+// pinned the muted one and went red on that commit
+check('row46-4: General carries the chat-bubble icon (two overlapping bubbles) in the accent colour, before the name',
+  icons.general?.has === true && icons.general?.paths >= 2 && icons.general?.color?.includes('var(--accent)') && icons.general?.beforeName === true,
   JSON.stringify(icons).slice(0, 300));
 const iconCollapsed = await evalJs(`(async () => {
   const head = document.querySelector('.s-group-head[data-project-id]');

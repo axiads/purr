@@ -481,7 +481,42 @@ check('sidebar: Remove connection on the Edit page asks inline, Delete removes t
     && removed.still === false && /Connection deleted/.test(removed.toast ?? ''),
   JSON.stringify(removed).slice(0, 260));
 
-/* ---- 9. cleanup: the seeded long endpoint goes away, popover closes ---- */
+/* ---- 9. owner 2026-12-17: the 'Chat' section title above the General group ---- */
+
+const chatTitle = await evalJs(`(() => {
+  const list = document.querySelector('#sessionList');
+  const title = list.querySelector('.s-section-title');
+  const heads = [...list.querySelectorAll('.s-group-head')];
+  const general = heads.find((h) => h.querySelector('.s-group-name')?.textContent.trim() === 'General');
+  return {
+    text: title?.textContent ?? null,
+    // the title must sit BEFORE the General header in document order
+    beforeGeneral: !!title && !!general && (title.compareDocumentPosition(general) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    uppercased: title ? getComputedStyle(title).textTransform : null,
+  };
+})()`).catch((e) => ({ evalError: String(e) }));
+check('sidebar: the Chat section title renders above the General group, uppercase like Projects',
+  chatTitle.text === 'Chat' && chatTitle.beforeGeneral === true && chatTitle.uppercased === 'uppercase',
+  JSON.stringify(chatTitle).slice(0, 160));
+
+// the same at phone width: the drawer shows the title too
+await sendCdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: false });
+await sleep(400);
+const chatNarrow = await evalJs(`(async () => {
+  const panel = document.querySelector('#leftPanel');
+  if (!panel.classList.contains('open')) document.querySelector('#btnLeftToggle').click();
+  for (let i = 0; i < 20; i++) { await new Promise((r) => setTimeout(r, 50)); if (panel.classList.contains('open')) break; }
+  const t = document.querySelector('#sessionList .s-section-title');
+  const r = t?.getBoundingClientRect();
+  return { open: panel.classList.contains('open'), visible: !!t && r.width > 0 && r.height > 0, text: t?.textContent ?? null };
+})()`).catch((e) => ({ evalError: String(e) }));
+check('sidebar: at 375x812 the open drawer shows the Chat title',
+  chatNarrow.open === true && chatNarrow.visible === true && chatNarrow.text === 'Chat',
+  JSON.stringify(chatNarrow).slice(0, 160));
+await sendCdp('Emulation.clearDeviceMetricsOverride');
+await sleep(300);
+
+/* ---- 10. cleanup: the seeded long endpoint goes away, popover closes ---- */
 
 const cleaned = await evalJs(`(async () => {
   const api = window.purr;

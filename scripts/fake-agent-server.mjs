@@ -147,7 +147,7 @@ function decide(messages) {
   // extraction prompt as the system message; the marker in the conversation
   // keys the fixture, no marker answers an empty array
   const sysText = msgs.filter((m) => m.role === 'system').map((m) => String(m.content ?? '')).join('\n');
-  if (sysText.includes('Extract 1 to 3 durable facts')) {
+  if (sysText.includes('JSON array of operations')) {
     extractCount += 1;
     const marker = (prompt.match(/\[\[MEMUI:([A-Za-z0-9]+)\]\]/) ?? [])[1];
     const facts = marker ? [`auto fact for ${marker}`, `second auto fact for ${marker}`] : [];

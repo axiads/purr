@@ -31,6 +31,10 @@ export type ToolName =
   | 'write_report'
   | 'remember_fact'
   | 'forget_fact'
+  // 2026-12-17: the read-only memory listing (id + text + scope + source) so
+  // the model can manage its memory: list_facts shows the ids, then
+  // remember_fact adds or updates one and forget_fact removes one
+  | 'list_facts'
   // M5B row 05: the files-mode shell/edit tools
   | 'run_shell'
   | 'edit_file'

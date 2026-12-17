@@ -65,7 +65,11 @@ export function maybeSaveRemembered(s: Session, text: string): void {
   })()
 }
 
-// row 03: best-effort extraction of the current session when the window closes
+// row 03: best-effort extraction of the current session when the window
+// closes. The pending debounced persist is flushed by shell/persist.ts's own
+// beforeunload handler, registered earlier; an unconditional flushPersist
+// here would write the renderer's snapshot over whatever reached the store
+// since the last change (it broke row46-5 of test-projects-ui).
 window.addEventListener('beforeunload', () => {
   const id = state.currentId
   if (!id) return

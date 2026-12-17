@@ -498,12 +498,13 @@ const storeSrc = readFileSync(new URL('../src/main/domains/memory/internal/store
 // write_file grow it from sixteen to nineteen; row 48 part 6 grows it to
 // TWENTY-TWO with the background process tools (start_process, process_output,
 // stop_process); row 62 added system_info, row 63 the research helpers and
-// row 64 part 2 export_document (TWENTY-SEVEN); the same deepEqual control
+// row 64 part 2 export_document (TWENTY-SEVEN); 2026-12-17 list_facts joins
+// the memory tools (TWENTY-EIGHT); the same deepEqual control
 // rejects every older list too.
-check('G1 (rows 48, 62, 63, 64): ALL_TOOL_NAMES holds exactly the twenty-seven names, the process tools, system_info, the research helpers and the export tool included', () => {
+check('G1 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES holds exactly the twenty-eight names, the process tools, system_info, the research helpers, the export tool and list_facts included', () => {
   assert.deepEqual(guardsRow03.ALL_TOOL_NAMES, [
     'list_files', 'read_document', 'search_in_documents', 'extract_table',
-    'move_file', 'rename_file', 'write_report', 'remember_fact', 'forget_fact',
+    'move_file', 'rename_file', 'write_report', 'remember_fact', 'forget_fact', 'list_facts',
     'run_shell', 'edit_file', 'fetch_url', 'update_plan', 'web_search',
     'use_skill', 'read_skill_file',
     'read_file', 'search_code', 'write_file',
@@ -562,10 +563,12 @@ check('G2 (row 48): DESTRUCTIVE_TOOLS is the seven names, start_process carries 
 check('G3 (row 48): both memory tools are in the one tool list every run gets', () => {
   assert.ok(promptsRow03.ALL_TOOLS.includes('remember_fact'), 'the union lost remember_fact')
   assert.ok(promptsRow03.ALL_TOOLS.includes('forget_fact'), 'the union lost forget_fact')
-  // the one prompt carries their schemas too
+  // the one prompt carries their schemas too (2026-12-17: list_facts joins)
   const p = systemPrompt(PROMPT_CTX)
   assert.ok(p.includes('{"tool": "remember_fact"'), 'the prompt lost the remember_fact schema')
   assert.ok(p.includes('{"tool": "forget_fact"'), 'the prompt lost the forget_fact schema')
+  assert.ok(promptsRow03.ALL_TOOLS.includes('list_facts'), 'the union lost list_facts')
+  assert.ok(p.includes('{"tool": "list_facts"'), 'the prompt lost the list_facts schema')
   // positive control: the same includes() rejects a name no tool has
   assert.ok(!promptsRow03.ALL_TOOLS.includes('remember_fact_x'))
 })
@@ -725,6 +728,14 @@ check('row 03: the renderer extracts on switch-away (flush first) and best-effor
   assert.ok(/await flushPersist\(\)/.test(rendererSrc), 'the extract trigger does not flush the debounced persist first')
   assert.ok(/window\.addEventListener\('beforeunload'/.test(rendererSrc), 'there is no beforeunload trigger')
   assert.ok(/api\.memory\.extract\(\{ sessionId: id \}\)\.catch\(\(\) => undefined\)/.test(rendererSrc), 'the unload trigger is not best-effort')
+  // the pending persist is flushed on unload by shell/persist.ts only when a
+  // write is pending; an unconditional flushPersist in the memory unload
+  // handler wrote the renderer's snapshot over newer store contents (it
+  // broke row46-5 of test-projects-ui and 49/12 of test-ui-polish)
+  const unloadFlush = /addEventListener\('beforeunload', \(\) => \{[^}]*?flushPersist\(\)/
+  assert.ok(!unloadFlush.test(rendererSrc.replace(/if \(persistTimer\) void flushPersist\(\)/g, '')), 'a beforeunload handler flushes the persist unconditionally')
+  // positive control: the pattern catches the unconditional flush
+  assert.ok(unloadFlush.test("addEventListener('beforeunload', () => { const id = 1; void (async () => { try { await flushPersist()"))
   // positive control: the flush pattern rejects a bare schedulePersist
   assert.ok(!/await schedulePersist\(\)/.test(rendererSrc))
 })
@@ -826,8 +837,8 @@ check('row 14: the loop routes its chunks and its decision through the pure turn
 // list to sixteen; row 40 grew it to nineteen; row 48 part 6 grew it to
 // TWENTY-TWO with the background process tools; rows 62/63 to twenty-six;
 // row 64 part 2 to TWENTY-SEVEN with export_document
-check('G8 (rows 48, 62, 63, 64): ALL_TOOL_NAMES is twenty-seven, the plan, web, process, system_info, research and export tools in', () => {
-  assert.equal(guardsRow03.ALL_TOOL_NAMES.length, 27)
+check('G8 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES is twenty-eight, the plan, web, process, system_info, research, export and memory-listing tools in', () => {
+  assert.equal(guardsRow03.ALL_TOOL_NAMES.length, 28)
   for (const t of ['system_info', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'export_document']) assert.ok(guardsRow03.ALL_TOOL_NAMES.includes(t), `${t} is missing from ALL_TOOL_NAMES`)
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('update_plan'), 'update_plan is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('web_search'), 'web_search is missing from ALL_TOOL_NAMES')
@@ -839,14 +850,16 @@ check('G8 (rows 48, 62, 63, 64): ALL_TOOL_NAMES is twenty-seven, the plan, web, 
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('start_process'), 'start_process is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('process_output'), 'process_output is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('stop_process'), 'stop_process is missing from ALL_TOOL_NAMES')
-  // positive control: the same length check fails on the old twenty-six-name
+  // positive control: the same length check fails on the old twenty-seven-name
+  // list (2026-12-17 list_facts changed it), the old twenty-six-name
   // list (row 64 changed it), the old twenty-two, nineteen and sixteen-name
-  // lists and on a hypothetical twenty-eight-name list
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 26).length, 27))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 22).length, 27))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 19).length, 27))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 16).length, 27))
-  assert.throws(() => assert.equal([...guardsRow03.ALL_TOOL_NAMES, 'web_search_x'].length, 27))
+  // lists and on a hypothetical twenty-nine-name list
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 27).length, 28))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 26).length, 28))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 22).length, 28))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 19).length, 28))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 16).length, 28))
+  assert.throws(() => assert.equal([...guardsRow03.ALL_TOOL_NAMES, 'web_search_x'].length, 28))
 })
 
 // G9: DESTRUCTIVE_TOOLS grew with row 48 part 6 (start_process carries the
@@ -1538,6 +1551,19 @@ check('row 34 (D) guard: test-setup-ui.mjs and test-sidebar-width.mjs carry no f
     const hits = findUiScriptPortViolations(src)
     assert.deepEqual(hits, [], `${f}: ${hits.join(' | ')}`)
   }
+})
+
+// owner 2026-12-17: the About row shows the update offer next to 'Check now'
+check('the About update button is wired: hidden by default, next to Check now, shown from the status, opens the dialog', () => {
+  const html = readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8')
+  const view = readFileSync(new URL('../src/renderer/src/updateView.ts', import.meta.url), 'utf8')
+  assert.ok(/id="btnAboutUpdate"[^>]*style="display:none;"/.test(html), 'the button is not hidden by default')
+  assert.ok(html.indexOf('id="btnAboutUpdate"') < html.indexOf('id="btnCheckUpdates"'), 'the button is not next to Check now')
+  assert.ok(/pillVersion\(status, settings\.skippedUpdateVersion\)/.test(view), 'the button ignores the skipped version')
+  assert.ok(/pillLabel\(status, v\)/.test(view), 'the button label does not follow the pill')
+  assert.ok(/\$\('#btnAboutUpdate'\)\.addEventListener\('click'[\s\S]{0,160}openDialog\(\)/.test(view), 'the button does not open the dialog')
+  // positive control: the hidden-by-default pattern rejects a visible sample
+  assert.ok(!/id="btnAboutUpdate"[^>]*style="display:none;"/.test('<button id="btnAboutUpdate" style="">'))
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

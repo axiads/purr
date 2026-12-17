@@ -274,6 +274,9 @@ function callMainArg(call: ToolCall): string {
       return argStr(a, 'fact')
     case 'forget_fact':
       return argStr(a, 'id') || argStr(a, 'orFact')
+    case 'list_facts':
+      // 2026-12-17: the read-only memory listing takes no args
+      return 'the memory'
     case 'use_skill':
     case 'read_skill_file':
       return argStr(a, 'name')
@@ -298,7 +301,7 @@ function runningLabel(call: ToolCall): string {
     edit_file: 'Editing', write_file: 'Writing', write_report: 'Writing',
     move_file: 'Moving', rename_file: 'Renaming',
     run_shell: 'Running', start_process: 'Starting', process_output: 'Reading output of', stop_process: 'Stopping',
-    fetch_url: 'Fetching', web_search: 'Searching', remember_fact: 'Remembering', forget_fact: 'Forgetting',
+    fetch_url: 'Fetching', web_search: 'Searching', remember_fact: 'Remembering', forget_fact: 'Forgetting', list_facts: 'Listing memory',
     use_skill: 'Using skill', read_skill_file: 'Reading skill file', update_plan: 'Updating',
     system_info: 'Checking',
     // row 63: the research helpers
@@ -319,7 +322,7 @@ function doneLabel(call: ToolCall): string {
     edit_file: 'Edited', write_file: 'Wrote', write_report: 'Wrote',
     move_file: 'Moved', rename_file: 'Renamed',
     run_shell: 'Ran', start_process: 'Started', process_output: 'Read output of', stop_process: 'Stopped',
-    fetch_url: 'Fetched', web_search: 'Searched', remember_fact: 'Remembered', forget_fact: 'Forgot',
+    fetch_url: 'Fetched', web_search: 'Searched', remember_fact: 'Remembered', forget_fact: 'Forgot', list_facts: 'Listed memory',
     use_skill: 'Used skill', read_skill_file: 'Read skill file', update_plan: 'Updated',
     system_info: 'Checked',
     // row 63: the research helpers

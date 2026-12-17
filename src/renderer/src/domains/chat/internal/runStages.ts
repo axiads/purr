@@ -1,11 +1,10 @@
-/* chat: the run card's four stages (owner 2026-12-17 redesign) - Find,
-   Modify, Verify, Respond - built from the activity rows, and their times.
-   One timeline for everything: from the run's start to now (running) or to
-   its end, cut at each tool call's start; every slice belongs to the stage
-   of the call that opened it (reading the request and planning before the
-   first call is Find; writing the answer after the last call is Respond).
-   So the stage times always add up to the total the summary chip shows.
-   Pure. */
+/* chat: the run's timeline cut into four stages (Find, Modify, Verify,
+   Respond) from the activity rows. The card no longer shows the stage
+   pills (owner 2026-12-17: the playful status shows one line instead), so
+   computeStages().totalMs is the figure the header and the summary chip
+   read. One timeline for everything: from the run's start to now
+   (running) or to its end, cut at each tool call's start; every slice
+   belongs to the stage of the call that opened it. Pure. */
 import type { RunMsg } from './types'
 
 export type StageId = 'find' | 'modify' | 'verify' | 'respond'

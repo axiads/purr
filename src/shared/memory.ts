@@ -2,10 +2,10 @@
    Pure shared memory helpers (row 03). No node/electron imports:
    importable from main, preload and renderer alike. The MemoryFact
    type, the context selection and the ONE facts-block formatter
-   both injection paths use (row 03 decision (d)): the agent system
-   prompt (loop.ts) injects the identical block, header included
-   (row 62: the single-shot sendReal path is gone, every message
-   runs through the agent).
+   every prompt path uses (row 03 decision (d)): the agent system
+   prompt (prompts.ts) injects the identical block, header included
+   (row 62: every message runs through the agent; the single-shot
+   chat path is gone).
    ============================================================ */
 
 export interface MemoryFact {
@@ -22,7 +22,7 @@ export interface MemoryFact {
 }
 
 export const FACTS_BLOCK_HEADER =
-  "Known facts about the user and this project (from purr's memory, newest first):"
+  "Known facts about the user and this project (from purr's memory, global first, each group newest first):"
 
 /** Row 42 part 19: the ONE sentence the system prompt of plain chat AND of
     every agent mode carries (imported by prompts.ts's systemPrompt and by
@@ -32,7 +32,9 @@ export const FACTS_BLOCK_HEADER =
 export const MEMORY_PROMPT_NOTE =
   'Facts about the user and this project persist across sessions in a local memory, '
   + 'saved automatically and when the user explicitly asks. '
-  + 'Never deny having a memory or say you cannot remember or write to it.'
+  + 'Never deny having a memory or say you cannot remember or write to it. '
+  + 'When the user asks you to remember something, save it with remember_fact '
+  + 'in the same turn, before you confirm; never say you remembered it without a successful tool call.'
 
 /** the context block never exceeds ~1200 chars with a full memory (plan 1.3, M7) */
 export const FACTS_CONTEXT_MAX_CHARS = 1200

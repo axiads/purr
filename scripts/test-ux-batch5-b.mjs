@@ -251,7 +251,7 @@ await check('58/2 source: the composer pill reads and writes the global setting;
   assert.ok(/#permMode\[data-perm="bypass"\] \.dd-btn\{color:var\(--warn\);background:var\(--warn-soft\);/.test(html))
 })
 
-await check('58/2 source: Settings > Agent has the same three-way choice, no checkbox; presets set permMode', () => {
+await check('58/2 source: Settings > Agent has the same three-way choice, no checkbox; the agent presets are gone (owner 2026-12-17)', () => {
   const html = src('src/renderer/index.html')
   assert.ok(!/id="setConfirmDestructive"/.test(html), 'the old checkbox is still there')
   for (const [id, v, label] of [['setPermAsk', 'ask', 'Ask'], ['setPermAuto', 'auto-accept', 'Auto-accept edits'], ['setPermBypass', 'bypass', 'Bypass']]) {
@@ -260,7 +260,11 @@ await check('58/2 source: Settings > Agent has the same three-way choice, no che
   const sv = src('src/renderer/src/settingsView.ts')
   assert.ok(/persist\(\{ \.\.\.settings, permMode: v \}/.test(sv))
   assert.ok(/on\('settings:changed'/.test(sv), 'the open settings do not follow the pill')
-  assert.ok(/permMode: 'auto-accept', fetchUrls: true/.test(sv))
+  // owner 2026-12-17: the Recommended/Careful/Fast preset chips were removed
+  // from Settings (the three-way permMode choice stays); positive control:
+  // the same negative search matches a sample that still carries a preset
+  assert.ok(!/presetAgent/.test(sv) && !/presetAgent/.test(html), 'the removed presets are back')
+  assert.ok(/presetAgent/.test('<button id="presetAgentFast"></button>'), 'positive control: the pattern must match a preset sample')
   // row 83: the segmented choice; Bypass on takes the .st-tab.on.warn style
   assert.ok(/btn\.classList\.toggle\('warn', on && bypass\)/.test(sv), 'Bypass is not in the warning colour in Settings')
   assert.ok(/\.st-tab\.on\.warn\{border-color:var\(--warn\);background:var\(--warn-soft\);color:var\(--warn\);\}/.test(html))

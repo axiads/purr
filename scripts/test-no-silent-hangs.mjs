@@ -495,16 +495,22 @@ await check('80 fold: an error-ended done shows its message once (banner), never
   assert.equal(agentView.applyAgentEvent(q, { kind: 'done', runId: q, stats: { tokPerSec: 0, evalCount: 0 }, summary: 'Hello.' }).answer, 'Hello.')
 })
 
-await check('80 source: the run card has the phase line + ticker, Retry and Restart engine on an error-ended run, no header Stop', () => {
+await check('80 source: the run card has the status header + ticker, Retry and Restart engine on an error-ended run, no header Stop', () => {
   const s = src('src/renderer/src/domains/chat/internal/runCard.ts')
-  // owner 2026-12-17: the one live line (.run-live) carries the phase text (.run-wait)
-  assert.ok(/text.className = 'run-wait'/.test(s) && /line.className = 'run-live'/.test(s))
+  // owner 2026-12-17: the live line is gone; the header status carries the
+  // running state and the ticker keeps it (and the chip's total) in place
+  assert.ok(/class="run-status"/.test(s), 'no running status in the card header')
+  assert.ok(!/run-live|run-wait/.test(s), 'the live line is gone from the card')
+  // positive control: the absence check is not vacuous
+  assert.ok(/run-live/.test("line.className = 'run-live'"), 'the absence pattern finds a sample violation')
   assert.ok(/setInterval\(tickRunWaits, 1000\)/.test(s))
   assert.ok(/m\.endedWithError === true && m\.status !== 'running'/.test(s))
   assert.ok(/'Restart engine'/.test(s) && /restartManaged\(\)/.test(s) && /m\.engine\?\.managed === true/.test(s))
   assert.ok(!/link-stop/.test(s), 'the card header still has its own Stop')
   assert.ok(/'You: ' \+ n/.test(s))
-  assert.ok(/animation = 'pulse 1\.6s/.test(s), 'no indeterminate bar while reading')
+  // owner 2026-12-17 (WIP): the bar's indeterminate pulse moved from an
+  // inline animation to the .indet class (the CSS rule lives in index.html)
+  assert.ok(/classList\.add\('indet'\)/.test(s), 'no indeterminate bar while reading')
 })
 
 await check('80 source: the composer Stop is a real .act button with a stop glyph, Esc stops, the steer hint and frame', () => {

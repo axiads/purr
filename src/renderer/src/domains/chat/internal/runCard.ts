@@ -10,13 +10,11 @@ import { fileIconSvg, fileIcon } from '../../../fileIcons'
 import { openEditorFile, openRunDiff } from '../../workspace'
 import { undoRunChanges } from './runActions'
 import { restartManaged } from '../../providers'
-import { waitingLine, toolWaitLabel } from '../../../../../shared/runWait'
+import { toolWaitLabel } from '../../../../../shared/runWait'
 import { retryRun, markRunInactive } from './runActivity'
 import { computeStages, fmtStageTime } from './runStages'
 import { renderMessages } from './messages'
 import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
-const CHECK_ICON = '<svg class="rs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
-const SPIN_ICON = '<svg class="rs-ico rs-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>'
 
 /** Row 56 part 2: the cards on screen follow the connection - the memory
     figure is added once a local engine is known (a card rendered before the
@@ -34,29 +32,39 @@ export function renderRun(m: RunMsg): HTMLElement {
   // the run's state on the card itself (running / done / error / stopped):
   // the live line appears only once the run reports what it does
   card.dataset.status = m.status ?? 'running'
-  // owner 2026-12-17 redesign: one compact header - the purr mark, the four
-  // stage pills (Find, Modify, Verify, Respond) with their times, and only
-  // ctx and tok/s on the right; a 2 px accent line; one live line while the
-  // run works. The stage times and the summary chip's total come from one
-  // timeline (runStages.ts), so they always agree.
+  // owner 2026-12-17: one compact header - the purr mark, the run's live
+  // status in the middle (while it works: a bobbing cat, a rotating mood
+  // line, the open call in muted grey; once it ends: only the status word)
+  // and only tok/s on the right; a 2 px accent line. The summary chip's
+  // total comes from one timeline (runStages.ts), so it always agrees.
   const promptTokens = m.wait?.promptTokens
   if (typeof promptTokens === 'number' && promptTokens > (m.ctxTokens ?? 0)) m.ctxTokens = promptTokens
   const now = Date.now()
   const sv = computeStages(m, now)
   const top = document.createElement('div')
   top.className = 'run-top run-head'
-  const pills = sv.stages.map((st) => {
-    const icon = st.state === 'done' ? CHECK_ICON : st.state === 'active' ? SPIN_ICON : '<span class="rs-dot"></span>'
-    const time = st.state === 'pending' ? '' : `<span class="rs-time mono" data-stage-time="${st.id}">${esc(fmtStageTime(st.ms))}</span>`
-    return `<span class="rs-pill ${st.state}" data-stage="${st.id}">${icon}<span class="rs-label">${esc(st.label)}</span>${time}</span>`
-  }).join('<span class="rs-dash"></span>')
   const metrics: string[] = []
   // owner 2026-12-17: no ctx figure on the card, only tok/s
   const liveSpeed = m.status === 'running' ? (m.wait?.tokPerSec ?? m.speed) : m.speed
   if (liveSpeed && liveSpeed > 0) metrics.push(`<span><b data-role="speed">${esc(liveSpeed >= 10 ? liveSpeed.toFixed(0) : liveSpeed.toFixed(1))}</b> tok/s</span>`)
+  // the header's middle: while the run works the playful status (the mood
+  // rotates in place, the open call sits in muted grey; the mark's logo bobs
+  // in CSS while the card runs); once it ends, only the status word
+  // (owner 2026-12-17: no seconds on the card)
+  const running = m.status === 'running'
+  let mid: string
+  if (running) {
+    const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
+    mid = `<span class="run-status" data-msg-id="${esc(m.id)}"><span class="run-mood">${esc(MOODS[0])}</span><span class="run-now">${esc(open ? toolWaitLabel(open.label) : '')}</span></span>`
+  } else {
+    // RunMsg.status is running | done | stopped; an ended-with-error run
+    // keeps 'done' and carries endedWithError, so the word comes from both
+    const word = m.status === 'stopped' ? 'stopped' : m.endedWithError === true ? 'error' : ''
+    mid = word ? `<span class="run-end run-end-word">${esc(word)}</span>` : ''
+  }
   top.innerHTML = `
-    <span class="agent-mark run-mark">${LOGO_SVG}<span>purr</span></span>
-    <span class="rs-pills" data-msg-id="${esc(m.id)}">${pills}</span>
+    <span class="agent-mark run-mark">${LOGO_SVG}</span>
+    ${mid}
     <span class="run-meta mono">${metrics.join('<span class="rs-sep">·</span>')}</span>`
   // row 80: Stop lives in ONE place, the composer's Stop button (Esc)
   card.appendChild(top)
@@ -64,30 +72,23 @@ export function renderRun(m: RunMsg): HTMLElement {
   const bar = document.createElement('div')
   bar.className = 'run-bar thin'
   const fill = document.createElement('div')
-  const doneStages = sv.stages.filter((x) => x.state === 'done').length
-  fill.style.width = (m.status !== 'running' ? 100 : Math.max(8, Math.round(((doneStages + 0.5) / 4) * 100))) + '%'
-  const w = m.status === 'running' ? m.wait ?? null : null
-  if (w && (w.phase === 'reading' || w.phase === 'retry')) {
-    if (typeof w.progress === 'number') fill.style.width = Math.round(w.progress * 100) + '%'
-    else fill.style.animation = 'pulse 1.6s ease-in-out infinite'
+  // owner 2026-12-17: no stage-based width; while the run works the bar
+  // breathes with the existing pulse (or the engine's own progress when it
+  // reports one), once it ends the bar is full
+  if (m.status !== 'running') fill.style.width = '100%'
+  else {
+    const w = m.wait ?? null
+    if (w && (w.phase === 'reading' || w.phase === 'retry') && typeof w.progress === 'number') fill.style.width = Math.round(w.progress * 100) + '%'
+    else fill.classList.add('indet')
   }
   bar.appendChild(fill)
   card.appendChild(bar)
-  // one live line while the run works: a spinner, what it does now, the
-  // elapsed time (the 1 s ticker rewrites it and the stage times in place)
+  // owner 2026-12-17: the live line under the bar is gone - the header's
+  // playful status carries the open call, the bar the prefill progress; the
+  // 1 s ticker keeps the open call (and the chip's total) in place
   if (m.status === 'running') {
-    const line = document.createElement('div')
-    line.className = 'run-live'
-    line.setAttribute('aria-live', 'polite')
-    const text = document.createElement('span')
-    text.className = 'run-wait'
-    text.dataset.msgId = m.id
     trackRunWait(m)
-    text.textContent = runWaitText(m, now)
-    line.innerHTML = SPIN_ICON
-    line.appendChild(text)
-    if (text.textContent) card.appendChild(line)
-    ensureWaitTicker()
+    ensureStatusTickers()
   }
 
   // row 11 review (plan §7): every web_search query the run sent stays on
@@ -433,26 +434,40 @@ export function renderRun(m: RunMsg): HTMLElement {
   return card
 }
 
-/* ---------------- row 80: the phase line and its ticker ---------------- */
-
-/** The phase line of a running card: the open tool call (its label, timed
-    from the call) wins, else the model phase the loop reported; before the
-    first event the request is on its way. Pure but for the message. */
-export function runWaitText(m: RunMsg, now: number): string {
-  const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
-  if (open && !m.confirm) return waitingLine({ phase: 'tool', since: open.ts, label: toolWaitLabel(open.label) }, now)
-  if (m.confirm) return 'Waiting for your approval...'
-  return waitingLine(m.wait ?? null, now)
-}
+/* ---------------- row 80: the status ticker ---------------- */
 
 let waitTicker: ReturnType<typeof setInterval> | null = null
+let moodTicker: ReturnType<typeof setInterval> | null = null
 const waitMsgs = new Map<string, RunMsg>()
+// the mood line's place in the list per running run; the rotation rewrites
+// the text node in place, it never re-renders the card
+const moodIdx = new Map<string, number>()
+
+/** owner 2026-12-17: the playful status's mood lines, rotating while the
+    run works ('Purring…', 'Sniffing files…', ...). */
+const MOODS = ['Purring…', 'Sniffing files…', 'Chasing the bug…', 'Meow-thinking…', 'Kneading the code…', 'Stalking the answer…', 'Napping on the keyboard…']
 
 /** One 1 s interval while a running card is on screen: it rewrites the
-    phase lines' text only (no re-render), and stops when none is left. */
-function ensureWaitTicker(): void {
-  if (waitTicker) return
-  waitTicker = setInterval(tickRunWaits, 1000)
+    header status and the chip's total in place (no re-render), and
+    stops when none is left; the mood text rotates on its own 2.5 s one. */
+function ensureStatusTickers(): void {
+  if (!waitTicker) waitTicker = setInterval(tickRunWaits, 1000)
+  if (!moodTicker) moodTicker = setInterval(tickRunMoods, 2500)
+}
+
+function tickRunMoods(): void {
+  const nodes = document.querySelectorAll<HTMLElement>('#messages .run-mood')
+  if (nodes.length === 0) {
+    if (moodTicker) clearInterval(moodTicker)
+    moodTicker = null
+    return
+  }
+  nodes.forEach((el) => {
+    const id = el.closest<HTMLElement>('.run-status')?.dataset.msgId ?? ''
+    const next = (moodIdx.get(id) ?? 0) + 1
+    moodIdx.set(id, next)
+    el.textContent = MOODS[next % MOODS.length]
+  })
 }
 
 export function trackRunWait(m: RunMsg): void {
@@ -460,26 +475,25 @@ export function trackRunWait(m: RunMsg): void {
 }
 
 function tickRunWaits(): void {
-  const lines = document.querySelectorAll<HTMLElement>('#messages .run-wait')
-  if (lines.length === 0) {
+  const statuses = document.querySelectorAll<HTMLElement>('#messages .run-status')
+  if (statuses.length === 0) {
     if (waitTicker) clearInterval(waitTicker)
     waitTicker = null
     return
   }
   const now = Date.now()
-  lines.forEach((el) => {
+  statuses.forEach((el) => {
     const m = waitMsgs.get(el.dataset.msgId ?? '')
     if (!m || m.status !== 'running') return
-    el.textContent = runWaitText(m, now)
-    // the stage times and the summary total tick with it, in place
-    const card = el.closest('.run-card')
-    if (!card) return
     const sv = computeStages(m, now)
-    for (const st of sv.stages) {
-      const t = card.querySelector<HTMLElement>(`[data-stage-time="${st.id}"]`)
-      if (t) t.textContent = fmtStageTime(st.ms)
+    const nowSpan = el.querySelector<HTMLElement>('.run-now')
+    if (nowSpan) {
+      const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
+      const label = open ? toolWaitLabel(open.label) : ''
+      if (nowSpan.textContent !== label) nowSpan.textContent = label
     }
-    const total = card.querySelector<HTMLElement>('[data-run-total]')
+    // the summary chip's total ticks with it, in place
+    const total = el.closest('.run-card')?.querySelector<HTMLElement>('[data-run-total]')
     if (total) total.textContent = fmtStageTime(sv.totalMs)
   })
 }

@@ -686,16 +686,17 @@ await check('fileIcon: folder glyphs closed/open', () => {
 
 // row 46 part 4: the General group's chat-bubble icon comes from the SAME
 // module and the same drawing rules as the folder glyph (row 43): a 16-unit
-// viewBox, the folder glyph's stroke width, a muted colour of the frozen
-// palette - never a colour of its own.
-await check('row 46 part 4: the chat-bubble glyph (two overlapping bubbles, muted, folder-glyph stroke)', () => {
+// viewBox, the folder glyph's stroke width. Owner 2026-12-17: it takes the
+// folder glyph's colour (--accent) too, replacing the muted --text-3.
+await check('row 46 part 4: the chat-bubble glyph (two overlapping bubbles, accent like the folder, folder-glyph stroke)', () => {
   const chat = chatBubbleIcon()
   assert.equal(chat.family, 'chat')
-  assert.equal(chat.colorVar, '--text-3')
+  assert.equal(chat.colorVar, '--accent')
   const svg = fileIconSvg(chat)
   assert.ok(svg.startsWith('<svg'), 'an svg string')
   assert.ok(svg.includes('viewBox="0 0 16 16"'), 'the folder glyph viewBox')
-  assert.ok(svg.includes('var(--text-3)'), 'the muted colour variable, no colour of its own')
+  assert.ok(svg.includes('var(--accent)'), 'the same accent colour as the folder glyph')
+  assert.ok(!svg.includes('var(--text-3)'), 'the muted colour is gone (owner 2026-12-17)')
   const strokes = [...svg.matchAll(/stroke-width="([\d.]+)"/g)].map((m) => m[1])
   assert.ok(strokes.length >= 2, 'two bubbles = at least two strokes')
   // same stroke as the folder glyph (folder/glyph paths draw at 1.05)

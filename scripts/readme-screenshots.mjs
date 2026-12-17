@@ -333,7 +333,7 @@ function decide(body) {
   const msgs = Array.isArray(body.messages) ? body.messages : [];
   const sys = msgs.filter((m) => m.role === 'system').map(textOf).join('\n');
   // background requests of the app: memory extraction and run summaries
-  if (sys.includes('Extract 1 to 3 durable facts')) return '[]';
+  if (sys.includes('JSON array of operations')) return '[]';
   if (sys.includes('Summarize the material below')) return 'The user asked for demo content.';
   // inside the agent loop a final answer travels as {"answer": ...}; a
   // plain chat request gets the Markdown itself
@@ -674,15 +674,17 @@ async function recordGif() {
     await evalJs(`(() => { document.body.style.outline = '0 solid transparent'; return true; })()`);
     for (let i = 0; i < 50 && !latest; i++) await sleep(100);
     let recording = true;
-    // the playback speed follows the run card's phase line while the run
-    // works: reading the prompt in real time, the streamed file a little
-    // faster, tool calls and the gaps between steps faster still
+    // the playback speed follows the run card while the run works (owner
+    // 2026-12-17: the phase line is gone; the bar's percent marks the
+    // prompt read, the header's open call the tools, else the streamed
+    // file): reading in real time, the file a little faster, tools and the
+    // gaps between steps faster still
     let autoSpeed = false;
     const pacer = (async () => {
       while (recording) {
         if (autoSpeed) {
-          const line = await evalJs(`[...document.querySelectorAll('#messages .run-card')].pop()?.querySelector('.run-wait')?.textContent ?? ''`, 5000).catch(() => '');
-          speed = line.startsWith('Reading') ? 1 : line.startsWith('Writing') ? 2.2 : 3;
+          const st = await evalJs(`(() => { const c = [...document.querySelectorAll('#messages .run-card')].pop(); if (!c) return ''; const fill = c.querySelector('.run-bar>div'); const now = c.querySelector('.run-now'); return fill && fill.style.width ? 'reading' : now && now.textContent ? 'tool' : 'writing'; })()`, 5000).catch(() => '');
+          speed = st === 'reading' ? 1 : st === 'tool' ? 3 : 2.2;
         }
         await sleep(100);
       }
@@ -721,9 +723,9 @@ async function recordGif() {
     })()`);
     autoSpeed = true;
     const lastCard = `[...document.querySelectorAll('#messages .run-card')].pop()`;
-    const writing = await waitFor(`(() => { const w = ${lastCard}?.querySelector('.run-wait'); return w && /tok\\/s/.test(w.textContent); })()`, 30000);
-    if (!writing) console.log('NOTE the live tok/s line was not seen while the file was written');
-    const done = await waitFor(`(() => { const c = ${lastCard}; return c && !c.querySelector('.run-wait') && c.innerText.includes('Files changed') && [...c.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open in canvas'); })()`, 60000);
+    const writing = await waitFor(`(() => { const w = ${lastCard}?.querySelector('.run-meta'); return w && /tok\\/s/.test(w.textContent); })()`, 30000);
+    if (!writing) console.log('NOTE the header tok/s was not seen while the file was written');
+    const done = await waitFor(`(() => { const c = ${lastCard}; return c && c.dataset.status !== 'running' && c.innerText.includes('Files changed') && [...c.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open in canvas'); })()`, 60000);
     if (!done) {
       recording = false;
       await recorder;
@@ -816,7 +818,7 @@ try {
   if (projectOk) await evalJs(`__demo.type(${JSON.stringify(PROMPTS.code)}).then(() => true)`);
   const codeDone = projectOk && await waitFor(`(() => {
     const card = [...document.querySelectorAll('#messages .run-card')].pop();
-    return card && !card.querySelector('.run-wait') && card.innerText.includes('Files changed') && card.querySelector('button[aria-label="Open src/components/Pricing.astro"]');
+    return card && card.dataset.status !== 'running' && card.innerText.includes('Files changed') && card.querySelector('button[aria-label="Open src/components/Pricing.astro"]');
   })()`, 90000);
   if (codeDone) {
     await evalJs(`(async () => {
@@ -843,7 +845,7 @@ try {
   await evalJs(`__demo.newGeneralSession().then(() => true)`);
   await setRightPanel(false);
   await evalJs(`__demo.type(${JSON.stringify(PROMPTS.chart)}).then(() => true)`);
-  const chartOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('svg text') && last.innerText.includes('pricing page went live') && !document.querySelector('#messages .run-wait'); })()`, 60000);
+  const chartOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('svg text') && last.innerText.includes('pricing page went live') && ![...document.querySelectorAll('#messages .run-card')].some((c) => c.dataset.status === 'running'); })()`, 60000);
   await capture('chart.png', !!chartOk);
 
   // ---- (c) an artifact in the canvas, with a wide right panel ----
@@ -865,7 +867,7 @@ try {
   await evalJs(`__demo.newGeneralSession().then(() => true)`);
   await setRightPanel(false);
   await evalJs(`__demo.type(${JSON.stringify(PROMPTS.chat)}).then(() => true)`);
-  const chatOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('table') && last.innerText.includes('DatabaseSync') && last.innerText.includes('outgrows it') && !document.querySelector('#messages .run-wait'); })()`, 60000);
+  const chatOk = await waitFor(`(() => { const last = [...document.querySelectorAll('#messages .msg.agent, #messages .run-card')].pop(); return last && last.querySelector('table') && last.innerText.includes('DatabaseSync') && last.innerText.includes('outgrows it') && ![...document.querySelectorAll('#messages .run-card')].some((c) => c.dataset.status === 'running'); })()`, 60000);
   await capture('chat.png', !!chatOk);
   if (chatOk) {
     await evalJs(`document.querySelector('#btnTheme').click(); true`);

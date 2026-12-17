@@ -163,8 +163,6 @@ function renderAll(): void {
     ? 'GitHub token set (type a new one to replace)'
     : 'GitHub token (optional)'
   $<HTMLTextAreaElement>('#setSystemPrompt').value = settings.systemPrompt
-  // row 49 part 6b: the preset chips follow the three mapped fields
-  renderAgentPresets()
   // row 83: Memory's switch, About's login switch (row 84) and theme
   $<HTMLInputElement>('#setMemoryAuto').checked = settings.memoryAuto !== false
   $<HTMLInputElement>('#setOpenAtLogin').checked = settings.openAtLogin === true
@@ -1372,6 +1370,10 @@ async function saveConnWizard(tested: boolean): Promise<void> {
 
 let memoryFacts: MemoryFact[] = []
 let memoryFilter: 'all' | 'global' | 'project' = 'all'
+/** the panel search box text, compared with diacritics folded away so that
+  * typing "vara" without diacritics still finds "vară caldă" */
+let memoryQuery = ''
+const foldText = (s: string): string => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 let currentProject: () => { id: string; name: string } | null = () => null
 
 /** The payload each chip sends; the Project chip is disabled without one. */
@@ -1419,7 +1421,11 @@ function renderMemory(): void {
   $<HTMLInputElement>('#setMemoryAuto').checked = settings.memoryAuto !== false
   const box = $('#settingsMemory')
   box.innerHTML = ''
-  $<HTMLElement>('#memCount').textContent = `${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
+  const needle = foldText(memoryQuery.trim())
+  const shown = needle === '' ? memoryFacts : memoryFacts.filter((f) => foldText(f.fact).includes(needle))
+  $<HTMLElement>('#memCount').textContent = needle === ''
+    ? `${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
+    : `${shown.length} of ${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
   if (memoryFacts.length === 0) {
     const hint = document.createElement('div')
     hint.className = 'st-empty empty-hint'
@@ -1427,7 +1433,14 @@ function renderMemory(): void {
     box.appendChild(hint)
     return
   }
-  for (const f of memoryFacts) {
+  if (shown.length === 0) {
+    const hint = document.createElement('div')
+    hint.className = 'st-empty empty-hint'
+    hint.textContent = `No facts match "${memoryQuery.trim()}".`
+    box.appendChild(hint)
+    return
+  }
+  for (const f of shown) {
     const row = document.createElement('div')
     row.className = 'st-item tight ep-row'
     row.setAttribute('data-fact', f.id)
@@ -1522,6 +1535,11 @@ async function forgetMemoryFact(id: string): Promise<void> {
 }
 
 function wireMemory(): void {
+  const search = $<HTMLInputElement>('#memSearch')
+  search.addEventListener('input', () => {
+    memoryQuery = search.value
+    renderMemory()
+  })
   const chips: Array<[string, 'all' | 'global' | 'project']> = [
     ['#memFilterAll', 'all'],
     ['#memFilterGlobal', 'global'],
@@ -2831,28 +2849,6 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
   return wrap
 }
 
-/* ---------------- row 49 part 6b/6c: the agent presets + Advanced ----------------
-   The presets on top of the Agent section. The mapping is on the existing
-   settings: Recommended = ask, web on; Careful = ask, web off; Fast =
-   Auto-accept edits, web on (owner 2026-12-17: no step count any more) (decis de Claude, de
-   confirmat - QUESTIONS.md). The active one is highlighted; 'Custom' when the
-   three fields match no preset. The technical fields (reserve, divisor) live
-   under the 'Advanced' disclosure, collapsed by default (6c). */
-
-const AGENT_PRESETS = [
-  { btnId: 'Recommended', label: 'Recommended', permMode: 'ask', fetchUrls: true },
-  { btnId: 'Careful', label: 'Careful', permMode: 'ask', fetchUrls: false },
-  { btnId: 'Fast', label: 'Fast and autonomous', permMode: 'auto-accept', fetchUrls: true },
-] as const
-
-
-function activeAgentPreset(): (typeof AGENT_PRESETS)[number] | null {
-  return AGENT_PRESETS.find((p) =>
-    p.permMode === settings.permMode &&
-    p.fetchUrls === settings.fetchUrls,
-  ) ?? null
-}
-
 /** Row 58 part 2: the Settings > Agent permission choice follows the global
     value; Bypass active shows in the warning colour (the pill's --warn). */
 function renderPermModeChoice(): void {
@@ -2865,20 +2861,6 @@ function renderPermModeChoice(): void {
     btn.classList.toggle('primary', on && !bypass)
     btn.setAttribute('aria-checked', on ? 'true' : 'false')
   }
-}
-
-function renderAgentPresets(): void {
-  const active = activeAgentPreset()
-  for (const p of AGENT_PRESETS) {
-    const btn = document.getElementById(`presetAgent${p.btnId}`)
-    if (!btn) continue
-    const on = active?.btnId === p.btnId
-    btn.classList.toggle('on', on)
-    btn.classList.toggle('primary', on)
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false')
-  }
-  // the highlighted card says it; the state stays readable for assistive tech
-  $<HTMLElement>('#agentPresetState').textContent = active ? active.label : 'Custom'
 }
 
 /* ---------------- actiuni ---------------- */
@@ -2906,17 +2888,6 @@ function wireForm(): void {
   }
   for (const sel of ['#setReserve', '#setDivisor']) {
     $<HTMLInputElement>(sel).addEventListener('change', () => commitNumbers())
-  }
-
-  // row 49 part 6b: picking a preset sets the three mapped fields and saves
-  for (const p of AGENT_PRESETS) {
-    const btn = document.getElementById(`presetAgent${p.btnId}`)
-    btn?.addEventListener('click', () => {
-      void persist(
-        { ...settings, permMode: p.permMode, fetchUrls: p.fetchUrls },
-        `Preset applied: ${p.label}`,
-      ).then(() => renderAll())
-    })
   }
 
   // row 49 part 6c / row 83: the 'Advanced' disclosure (a <details>)
@@ -2958,7 +2929,6 @@ function wireForm(): void {
       if (v === settings.permMode) return
       void persist({ ...settings, permMode: v }, permModeToast(v)).then(() => {
         renderPermModeChoice()
-        renderAgentPresets()
       })
     })
   }
@@ -2966,7 +2936,6 @@ function wireForm(): void {
   on('settings:changed', ({ settings: next }) => {
     settings = next
     renderPermModeChoice()
-    renderAgentPresets()
   })
 
   // row 06 (decis (c)): the same pattern as the checkbox above; the toggle
@@ -2975,7 +2944,7 @@ function wireForm(): void {
     void persist(
       { ...settings, fetchUrls: $<HTMLInputElement>('#setFetchUrls').checked },
       'Settings saved',
-    ).then(() => renderAgentPresets())
+    )
   })
 
   // row 62 part 2: the Computer access switch; turning it on is the

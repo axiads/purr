@@ -26,7 +26,7 @@ import { cur, newSession, projectViewId, state, projects, activeProjectId, bumpU
 import type { Session } from './domains/workspace'
 // row 43 (explorer-editor) + row 45 part 4: the explorer tree, the internal
 // editor and the source-control panel (standalone modules of the workspace)
-import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSection } from './domains/workspace'
+import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSection, initSearch } from './domains/workspace'
 import { initTrajectory } from './domains/chat'
 import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel, bootEngines } from './domains/providers'
 import { syncPermUI, syncThinkUI, renderMessages, renderActiveFiles, updateSendState, renderProcesses, scheduleComposerMeter, renderReasonMenu, setStopUi, startProcessesPoll } from './domains/chat'
@@ -148,6 +148,8 @@ async function boot(): Promise<void> {
   initRightPanelDrag()
   // owner 2026-12-17: the right panel's Explorer / Trajectory tabs
   initTrajectory()
+  // owner 2026-12-17: the header's search icon opens the session search modal
+  initSearch()
   // row 47 part 4: the persisted editor/chat ratio and its divider
   setEditorSplitRatio(settings.editorSplitRatio ?? null)
   initSplitDivider()

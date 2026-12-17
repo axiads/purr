@@ -137,7 +137,7 @@ const engineServer = createServer((req, res) => {
       const chatReq = JSON.parse(body || '{}');
       lastChatRequest = chatReq;
       const messages = chatReq.messages || [];
-      const isExtract = messages.some((m) => m.role === 'system' && String(m.content ?? '').includes('Extract 1 to 3 durable facts'));
+      const isExtract = messages.some((m) => m.role === 'system' && String(m.content ?? '').includes('JSON array of operations'));
       let reply;
       if (isExtract) {
         // the fixture numbers its facts per request: a leaked (throttled)

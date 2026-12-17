@@ -122,21 +122,26 @@ const sendText = (text) => evalJs(`(() => {
   document.querySelector('#btnSend').click();
 })()`);
 const lastCard = `[...document.querySelectorAll('#messages .run-card')].pop()`;
-/** samples the last card's phase line every 150 ms until the card is final */
+/** samples the last card's running state every 150 ms until it is final
+    (owner 2026-12-17: the phase line is gone; the card shows the header
+    status, the bar's percent and the header's tok/s while it runs) */
 const watchRun = (timeoutMs) => evalJs(`(async () => {
   const lines = [];
   const t0 = performance.now();
   while (performance.now() - t0 < ${timeoutMs}) {
     const card = ${lastCard};
-    const w = card?.querySelector('.run-wait');
-    if (w && w.textContent && lines[lines.length - 1] !== w.textContent) lines.push(w.textContent);
-    if (card && !w && lines.length > 0) break;
+    const st = card?.querySelector('.run-status');
+    const fill = card?.querySelector('.run-bar>div');
+    const meta = card?.querySelector('.run-meta');
+    const cur = (st?.textContent ?? '') + '|' + (fill?.style.width ?? '') + '|' + (meta?.textContent ?? '');
+    if (st && cur !== lines[lines.length - 1]) lines.push(cur);
+    if (card && card.dataset.status !== 'running' && lines.length > 0) break;
     await new Promise((r) => setTimeout(r, 150));
   }
   const card = ${lastCard};
   return {
     lines,
-    final: !!card && !card.querySelector('.run-wait'),
+    final: !!card && card.dataset.status !== 'running',
     answer: card?.querySelector('.agent-answer')?.textContent ?? '',
     notes: [...(card?.querySelectorAll('.run-note') ?? [])].map((n) => n.textContent),
     buttons: [...(card?.querySelectorAll('.run-intervene button') ?? [])].map((b) => b.textContent),
@@ -155,13 +160,15 @@ try {
   // (1) a slow engine: prefill with progress, then a slow writer
   await sendText('v80-slow tell me about Riemann');
   const slow = await watchRun(25000);
-  const reading = slow.lines.filter((l) => /^Reading your request \([\d,]+ tokens\)\.\.\./.test(l));
-  check('slow engine: right after Send the card says Reading your request (N tokens)... with the elapsed time',
-    reading.length > 0 && /\d+ s$/.test(reading[0]), JSON.stringify(slow.lines.slice(0, 4)));
-  check('slow engine: the engine-reported prompt progress shows as a percent',
-    slow.lines.some((l) => /^Reading your request \(8,000 tokens\)\.\.\. \d+%, \d+ s/.test(l)), JSON.stringify(slow.lines.slice(0, 8)));
-  check('slow engine: then Writing... with the live tok/s',
-    slow.lines.some((l) => /^Writing\.\.\. \d+ s · [\d.]+ tok\/s · [\d,]+ tok$/.test(l)), JSON.stringify(slow.lines.slice(-4)));
+  // owner 2026-12-17 (6f10bb8): no seconds on the card; right after Send the
+  // header shows its live status (the mood line) and it keeps changing
+  check('slow engine: right after Send the card runs with a live status (mood line) that keeps changing',
+    slow.lines.length >= 2 && /^(Purring|Sniffing files|Chasing the bug|Meow-thinking|Kneading the code|Stalking the answer|Napping on the keyboard)/.test(slow.lines[0] ?? '')
+      && !slow.lines.some((l) => /\d+(\.\d+)?s\b/.test(l.split('|')[0])), JSON.stringify(slow.lines.slice(0, 4)));
+  check('slow engine: the engine-reported prompt progress shows as the bar percent',
+    slow.lines.some((l) => /\|\d+%/.test(l)), JSON.stringify(slow.lines.slice(0, 8)));
+  check('slow engine: the live tok/s shows in the card header while it writes',
+    slow.lines.some((l) => /tok\/s/.test(l)), JSON.stringify(slow.lines.slice(-4)));
   check('slow engine: the run is never cut (answer complete, no banner), although it took several deadlines',
     slow.final && /^Slow answer( word){39}/.test(slow.answer.trim()) && slow.notes.length === 0, JSON.stringify({ answer: slow.answer.slice(0, 80), notes: slow.notes }));
   const s1 = await engineStats();
@@ -184,7 +191,7 @@ try {
 
   // (3) Esc stops too
   await sendText('v80-slow escape me');
-  await waitFor(`!!${lastCard}?.querySelector('.run-wait')`, 30, 100);
+  await waitFor(`!!${lastCard}?.querySelector('.run-status')`, 30, 100);
   await sleep(400);
   const b2 = await engineStats();
   await evalJs(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
@@ -199,8 +206,11 @@ try {
   const hang = await watchRun(20000);
   await sleep(300);
   const a3 = await engineStats();
-  check('dead engine: the card says it is reading, then that it asks again',
-    hang.lines.some((l) => /^Reading your request/.test(l)) && hang.lines.some((l) => /^No answer yet, asking the model again/.test(l)), JSON.stringify(hang.lines));
+  // owner 2026-12-17 (6f10bb8): the live phase line is gone; while the engine
+  // hangs the header shows the rotating mood, and the end message below names
+  // the retry
+  check('dead engine: the card shows its running status (a mood line) while the engine hangs',
+    hang.lines.length >= 1 && hang.lines.some((l) => /^(Purring|Sniffing files|Chasing the bug|Meow-thinking|Kneading the code|Stalking the answer|Napping on the keyboard)/.test(l)), JSON.stringify(hang.lines));
   check('dead engine: the run ends with ONE plain message naming the engine, and Retry',
     hang.final && hang.notes.length === 1 && /^Slow engine is running but slow-model did not answer: The model timed out: nothing came for 1\.5 s \(no first token\), even after one retry\./.test(hang.notes[0])
       && hang.answer === '' && hang.text.split('did not answer').length === 2 && hang.buttons.includes('Retry'),

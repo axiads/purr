@@ -31,12 +31,23 @@ export const EXTRACT_MAX_TOKENS = 256
 export const EXTRACT_MIN_NEW_MESSAGES = 4
 export const EXTRACT_THROTTLE_MS = 60_000
 
-/** The extraction instruction (plan 1.3); memoryExtract.ts sends it as the system message. */
+/** The extraction instruction (plan 1.3, curator 2026-12-17); memoryExtract.ts
+    sends it as the system message. The model manages the memory it is shown,
+    not just what it adds: update replaces an existing fact, delete removes
+    one the conversation shows obsolete. */
 export const EXTRACT_PROMPT = [
-  'Extract 1 to 3 durable facts about the user or the project from the conversation below.',
-  'A fact is short, stable and useful in future sessions: preferences, names, recurring tasks,',
-  'constraints. Skip anything transient. Reply with a JSON array of strings, nothing else.',
+  'Extract durable facts about the user or the project from the conversation below, using the Current memory block to manage what already exists.',
+  'A fact is short, stable and useful in future sessions: preferences, names, recurring tasks, constraints. Skip anything transient.',
+  'Reply with a JSON array of operations and nothing else: {"op":"add","fact":"..."} for a new fact, {"op":"update","id":"...","fact":"..."} to replace an existing fact, {"op":"delete","id":"..."} for one the conversation shows obsolete or contradicted.',
+  'Only ids present in the Current memory block may appear in update or delete, never one marked [user] (the user saved it; leave it as it is). At most 5 operations.',
 ].join('\n')
+
+/** The curator's operation cap per run (2026-12-17): a bad reply can never
+    rewrite the whole memory in one extraction. */
+export const EXTRACT_MAX_OPS = 5
+/** The Current memory block sent to the curator: id<TAB>fact lines, capped so
+    a full 40-fact memory stays inside a small model's context. */
+export const MEMORY_BLOCK_MAX_CHARS = 4000
 
 let memoryDir: string | null = null
 /** the synchronous cache factsForContext reads; refreshed by loadMemory/saveMemory */
@@ -200,6 +211,26 @@ export async function addFact(fact: string, scope: string, source: 'explicit' | 
   })
 }
 
+/**
+ * 2026-12-17: Replaces the text of the fact with the exact id (id and scope
+ * stay, updatedAt refreshes); false when no entry has the id or the text is
+ * empty (nothing written).
+ */
+export async function updateFact(id: string, fact: string): Promise<boolean> {
+  const text = typeof fact === 'string' ? fact.trim().slice(0, MEMORY_FACT_MAX_CHARS) : ''
+  if (!text) return false
+  return serialize(async () => {
+    const file = await loadMemory()
+    const entry = file.facts.find((f) => f.id === id)
+    if (!entry) return false
+    entry.fact = text
+    entry.updatedAt = Date.now()
+    await writeRaw(file)
+    cache = file.facts
+    return true
+  })
+}
+
 /** Removes the fact with the exact id; false when no entry has it. */
 export async function removeFact(id: string): Promise<boolean> {
   if (typeof id !== 'string' || !id) return false
@@ -280,23 +311,109 @@ function extractFirstJsonArray(text: string): string | null {
   return null
 }
 
+/** One curator operation (2026-12-17): add a fact, replace an existing one
+    by id, or delete one by id. */
+export interface MemoryOp {
+  op: 'add' | 'update' | 'delete'
+  id?: string
+  fact?: string
+}
+
 /**
- * The extracted facts of one model reply: fences stripped, the first JSON
- * array parsed, its non-empty strings kept (trimmed). Anything else -
- * invalid JSON, no array, non-string items - is [], never a throw (M8).
+ * The operations of one model reply (curator, 2026-12-17): fences stripped,
+ * the first JSON array parsed, each item turned into an operation - a plain
+ * string is an add (the old shape, kept working), an object must carry a
+ * known op with its fields (add: fact; update: id + fact; delete: id).
+ * When allowedIds is given, update/delete ids outside it are dropped: the
+ * model can only manage the facts it was shown. At most EXTRACT_MAX_OPS
+ * operations. Anything else - invalid JSON, no array, malformed items - is
+ * [], never a throw (M8).
  */
-export function parseExtracted(text: string): string[] {
+export function parseOps(text: string, allowedIds?: string[]): MemoryOp[] {
   if (typeof text !== 'string' || !text.trim()) return []
+  const out: MemoryOp[] = []
   try {
     const cleaned = stripCodeFences(text)
     const raw = extractFirstJsonArray(cleaned)
     if (raw === null) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-      .map((x) => x.trim())
+    const allowed = allowedIds === undefined ? null : new Set(allowedIds)
+    for (const item of parsed) {
+      if (out.length >= EXTRACT_MAX_OPS) break
+      if (typeof item === 'string') {
+        const fact = item.trim()
+        if (fact) out.push({ op: 'add', fact })
+        continue
+      }
+      if (!item || typeof item !== 'object') continue
+      const o = item as Record<string, unknown>
+      const op = o['op']
+      const id = typeof o['id'] === 'string' ? o['id'].trim() : ''
+      const fact = typeof o['fact'] === 'string' ? o['fact'].trim() : ''
+      if (op === 'add') {
+        if (fact) out.push({ op: 'add', fact })
+      } else if (op === 'update') {
+        if (fact && id && (!allowed || allowed.has(id))) out.push({ op: 'update', id, fact })
+      } else if (op === 'delete') {
+        if (id && (!allowed || allowed.has(id))) out.push({ op: 'delete', id })
+      }
+    }
+    return out
   } catch {
     return []
   }
+}
+
+/**
+ * The Current memory block of the curator request (2026-12-17): one
+ * 'id<TAB>fact' line per fact, capped at MEMORY_BLOCK_MAX_CHARS so a full
+ * memory stays inside a small model's context; an empty memory says (none)
+ * so the model knows the block is real and empty.
+ */
+export function formatMemoryBlock(facts: MemoryFact[]): string {
+  const header = 'Current memory (id<TAB>fact):'
+  if (facts.length === 0) return `${header} (none)`
+  const lines: string[] = []
+  let used = header.length
+  for (const f of facts) {
+    // a fact the user saved explicitly is shown (so the curator does not add
+    // it again) but marked: the curator may only update or delete auto facts
+    const line = f.source === 'auto' ? `${f.id}\t${f.fact}` : `${f.id}\t[user] ${f.fact}`
+    if (lines.length > 0 && used + 1 + line.length > MEMORY_BLOCK_MAX_CHARS) break
+    lines.push(line)
+    used += 1 + line.length
+  }
+  return [header, ...lines].join('\n')
+}
+
+/** The ids the curator may update or delete (owner 2026-12-18): only the
+    facts it saved itself (source auto); what the user saved explicitly is
+    never changed by the background extraction. */
+export function curatorEditableIds(facts: MemoryFact[]): string[] {
+  return facts.filter((f) => f.source === 'auto').map((f) => f.id)
+}
+
+/**
+ * Applies the curator's operations in order (2026-12-17): add writes a new
+ * fact (source auto), update replaces one by id, delete removes one; an
+ * operation the store refuses (unknown id) counts for nothing. Returns how
+ * many operations landed. Owner 2026-12-18: update and delete touch only an
+ * auto fact, read from the store right before the write (an explicit fact
+ * is skipped even when its id got past parseOps).
+ */
+export async function applyOps(ops: MemoryOp[], scope: string): Promise<number> {
+  let applied = 0
+  const isAuto = async (id: string): Promise<boolean> =>
+    (await loadMemory()).facts.some((f) => f.id === id && f.source === 'auto')
+  for (const op of ops) {
+    if (op.op === 'add' && op.fact) {
+      if (await addFact(op.fact, scope, 'auto')) applied++
+    } else if (op.op === 'update' && op.id && op.fact) {
+      if (await isAuto(op.id) && await updateFact(op.id, op.fact)) applied++
+    } else if (op.op === 'delete' && op.id) {
+      if (await isAuto(op.id) && await removeFact(op.id)) applied++
+    }
+  }
+  return applied
 }

@@ -10,7 +10,48 @@ import { createProjectSession, removeProject } from './projects'
 import { showProjectView } from './projectView'
 /* ---------------- sessions ---------------- */
 
+/* ---------------- removing a project asks first ---------------- */
+
+/** owner 2026-12-17: the X on a project group used to remove on the spot;
+    removal now asks in the app's confirm modal (the editorDirtyModal pattern)
+    and the question says what removal does: the sessions move to General
+    and are never deleted. */
+let pendingRemove: { id: string; name: string } | null = null
+let removeWired = false
+
+function closeRemoveModal(): void {
+  pendingRemove = null
+  $('#projectRemoveModal')?.classList.remove('open')
+}
+
+function askRemoveProject(p: { id: string; name: string }): void {
+  pendingRemove = { id: p.id, name: p.name }
+  const moved = state.sessions.filter((s) => s.projectId === p.id).length
+  const text = $('#projectRemoveText')
+  if (text) text.textContent = `"${p.name}" leaves the sidebar; its ${moved} session${moved === 1 ? '' : 's'} move to General. The sessions and their files stay on this computer.`
+  $('#projectRemoveModal')?.classList.add('open')
+}
+
+function wireRemoveModal(): void {
+  if (removeWired) return
+  removeWired = true
+  $('#btnProjectRemoveCancel')?.addEventListener('click', () => { closeRemoveModal() })
+  $('#btnProjectRemoveOk')?.addEventListener('click', () => {
+    const p = pendingRemove
+    closeRemoveModal()
+    if (p) void removeProject(p.id)
+  })
+  // backdrop click and Escape close, like the other confirm modals
+  $('#projectRemoveModal')?.addEventListener('click', (ev) => {
+    if (ev.target === $('#projectRemoveModal')) closeRemoveModal()
+  })
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && $('#projectRemoveModal')?.classList.contains('open')) closeRemoveModal()
+  })
+}
+
 export function renderSessions(): void {
+  wireRemoveModal()
   const list = $('#sessionList')
   // row 50: a title being renamed in the list is not thrown away by a
   // re-render (a run of another session refreshes the list); the edit's
@@ -40,6 +81,12 @@ export function renderSessions(): void {
     list.appendChild(renderGroupHead(p, groupSessions.length))
     if (!collapsedProjects.has(p.id)) groupSessions.forEach((s) => list.appendChild(renderSessionItem(s)))
   }
+  // owner 2026-12-17: a second section title above General (the chats without
+  // a project), the same look as the Projects head at the top of the sidebar
+  const chatTitle = document.createElement('div')
+  chatTitle.className = 'proj-title s-section-title'
+  chatTitle.textContent = 'Chat'
+  list.appendChild(chatTitle)
   list.appendChild(renderGroupHead(null, general.length))
   if (!collapsedProjects.has(GENERAL_GROUP)) general.forEach((s) => list.appendChild(renderSessionItem(s)))
 }
@@ -135,7 +182,7 @@ function renderGroupHead(project: Project | null, count: number): HTMLElement {
     })
     head.querySelector('.s-group-del')!.addEventListener('click', (ev) => {
       ev.stopPropagation()
-      void removeProject(p.id)
+      askRemoveProject(p)
     })
   }
   return head

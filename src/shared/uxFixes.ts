@@ -243,6 +243,7 @@ export function actionPhase(tool: string, args: Record<string, unknown> | null |
     return { key: 'web', label: host ? `Read ${host}` : 'Read a web page' }
   }
   if (tool === 'remember_fact' || tool === 'forget_fact') return { key: 'memory', label: 'Update memory' }
+  if (tool === 'list_facts') return { key: 'memory', label: 'Read memory' }
   if (tool === 'use_skill' || tool === 'read_skill_file') {
     const n = str('name')
     return { key: 'skill', label: n ? `Use skill ${shortText(n, 24)}` : 'Use a skill' }

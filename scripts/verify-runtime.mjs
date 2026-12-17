@@ -560,7 +560,7 @@ const m1StopRes = await evalJs(`(async () => {
   while (performance.now() - t0 < 4000) {
     const cards = [...document.querySelectorAll('#messages .run-card')];
     // row 80: the one Stop is the composer button; it shows once the run is
-    // registered (the card's .run-wait marks it running)
+    // registered (the card's data-status marks it running)
     const stop = document.querySelector('#btnStopRun');
     btn = (cards[cards.length - 1]?.dataset.status === 'running') && stop && stop.style.display !== 'none' ? stop : null;
     if (btn) break;
@@ -795,7 +795,7 @@ async function settlePersistOnce(timeoutMs, ev) {
       const busy = () => {
         const stop = document.querySelector('#btnStopStream');
         const streaming = !!stop && getComputedStyle(stop).display !== 'none';
-        const running = !!document.querySelector('#messages .run-card .run-wait');
+        const running = !!document.querySelector('#messages .run-card[data-status="running"]');
         return streaming || running;
       };
       const snap = async () => JSON.stringify(await window.purr.store.get());
@@ -1089,8 +1089,10 @@ const m4Dom = await evalJs(`(() => {
   const last = cards[cards.length - 1];
   if (!last) return { none: true };
   return {
-    // owner 2026-12-17: the stage pills carry the durations
-    durs: [...last.querySelectorAll('.rs-pill.done .rs-time')].map((el) => el.textContent),
+    // owner 2026-12-17 (6f10bb8): no seconds and no stage pills on the card;
+    // the finished card shows a full bar (the durations live in the Trajectory)
+    durs: [...last.querySelectorAll('.rs-pill, .rs-time, [data-role="run-elapsed"]')].map((el) => el.textContent),
+    barFull: last.querySelector('.run-bar>div')?.style.width === '100%',
     kpis: [...last.querySelectorAll('.kpi')].map((el) => ({
       lab: el.querySelector('.k-lab')?.textContent ?? '',
       val: el.querySelector('.k-val')?.textContent ?? '',
@@ -1100,8 +1102,7 @@ const m4Dom = await evalJs(`(() => {
     actions: [...last.querySelectorAll('.result-actions .act')].map((b) => b.textContent),
   };
 })()`);
-const durNums = (m4Dom.durs ?? []).map((d) => parseFloat(d));
-check('M4 durate: fiecare pas are durată reală > 0', durNums.length >= 2 && durNums.every((n) => n > 0), JSON.stringify(m4Dom.durs));
+check('M4 card (owner 2026-12-17): the finished card shows no durations and a full bar', Array.isArray(m4Dom.durs) && m4Dom.durs.length === 0 && m4Dom.barFull === true, JSON.stringify({ durs: m4Dom.durs, barFull: m4Dom.barFull }));
 check('M4 kpi: cel puțin un card .kpi cu totalul real (Total qty = 4)', (m4Dom.kpis ?? []).some((k) => /Total qty/.test(k.lab) && k.val === '4'), JSON.stringify(m4Dom.kpis).slice(0, 160));
 check('M4 tabel: table.data cu rânduri din fixture (Apple, red)', (m4Dom.tableRows ?? []).length === 2 && (m4Dom.tableRows ?? []).some((r) => /Apple, red/.test(r)), JSON.stringify(m4Dom.tableRows).slice(0, 160));
 check('M4 artifact: write_report a scris report.md pe disc', existsSync(`${agentWork}/report.md`), String(existsSync(`${agentWork}/report.md`)));
@@ -2987,7 +2988,7 @@ if (existsSync(APP_BIN)) {
   const isBackgroundEntry = (entry) => (entry.messages ?? []).some((m) => {
     if (m.role !== 'system') return false;
     const c = String(m.content ?? '');
-    return c.includes('Extract 1 to 3 durable facts') || c.includes('Summarize the material below for your own later use.');
+    return c.includes('JSON array of operations') || c.includes('Summarize the material below for your own later use.');
   });
   const getRunLog = async () => {
     try {
@@ -3460,7 +3461,7 @@ if (existsSync(APP_BIN)) {
   const v19IsBackground = (entry) => (entry.messages ?? []).some((m) => {
     if (m.role !== 'system') return false;
     const c = String(m.content ?? '');
-    return c.includes('Extract 1 to 3 durable facts') || c.includes('Summarize the material below for your own later use.');
+    return c.includes('JSON array of operations') || c.includes('Summarize the material below for your own later use.');
   });
   const v19GetLog = async () => {
     try {
@@ -3502,18 +3503,20 @@ if (existsSync(APP_BIN)) {
     while (performance.now() - t0 < 15000) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && last.dataset.status === 'running' && last.querySelectorAll('.rs-pill').length > 0) {
-        return { pills: last.querySelectorAll('.rs-pill').length, running: true };
+      const mood = last?.querySelector('.run-status .run-mood')?.textContent ?? '';
+      if (last && last.dataset.status === 'running' && mood) {
+        return { pills: last.querySelectorAll('.rs-pill').length, mood, running: true };
       }
       await new Promise((r) => setTimeout(r, 100));
     }
     return null;
   })()`).catch((e) => ({ evalError: String(e) }));
   const V19_LABELS = ['Read the inputs', 'Do the work', 'Report the result'];
-  // owner 2026-12-17: the card shows four stage pills, not the model plan rows;
-  // the plan still reaches the model (the request checks below)
-  check('V19: mid-run the card shows the four stage pills while the run goes on',
-    !v19Mid?.evalError && v19Mid !== null && v19Mid.pills === 4 && v19Mid.running === true,
+  // owner 2026-12-17 (6f10bb8): the card shows its running status (the mood
+  // line), no stage pills and no model plan rows; the plan still reaches the
+  // model (the request checks below)
+  check('V19: mid-run the card shows its running status (mood line, no stage pills) while the run goes on',
+    !v19Mid?.evalError && v19Mid !== null && v19Mid.pills === 0 && v19Mid.running === true,
     JSON.stringify(v19Mid).slice(0, 200));
   // the slow stream outlasts the 30s CDP command timeout, so the wait runs in
   // chunks below it until the card is final
@@ -3534,10 +3537,10 @@ if (existsSync(APP_BIN)) {
   const v19End = await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
-    return { pills: last ? last.querySelectorAll('.rs-pill').length : 0, respond: last?.querySelector('.rs-pill[data-stage="respond"]')?.className ?? '' };
+    return { pills: last ? last.querySelectorAll('.rs-pill').length : -1, status: last?.dataset.status ?? '', barFull: last?.querySelector('.run-bar>div')?.style.width === '100%', mood: !!last?.querySelector('.run-mood') };
   })()`).catch((e) => ({ evalError: String(e) }));
-  check('V19: at the end the card shows its four stage pills with Respond done',
-    !v19Run.timeout && v19End?.pills === 4 && /\bdone\b/.test(v19End?.respond ?? ''),
+  check('V19: at the end the card is done: full bar, no mood line, no stage pills',
+    !v19Run.timeout && v19End?.pills === 0 && v19End?.status === 'done' && v19End?.barFull === true && v19End?.mood === false,
     JSON.stringify(v19End).slice(0, 200));
   const v19Log = await v19GetLog();
   const v19Sys = (entry) => String((entry?.messages ?? []).find((m) => m.role === 'system')?.content ?? '');
@@ -7062,11 +7065,11 @@ if (existsSync(APP_BIN)) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
       if (!last) return { none: true };
-      return { respond: last.querySelector('.rs-pill[data-stage="respond"]')?.className ?? '' };
+      return { status: last.dataset.status ?? '', barFull: last.querySelector('.run-bar>div')?.style.width === '100%', endWord: last.querySelector('.run-end-word')?.textContent ?? '' };
     })()`);
-    // owner 2026-12-17: an answer-only run ends with its Respond stage done
-    check('V46: the answer-only run ends with the Respond stage done',
-      !v46Rows.none && /\bdone\b/.test(v46Rows.respond ?? ''),
+    // owner 2026-12-17 (6f10bb8): an answer-only run ends done, full bar, no error word
+    check('V46: the answer-only run ends done (full bar, no error word)',
+      !v46Rows.none && v46Rows.status === 'done' && v46Rows.barFull === true && v46Rows.endWord === '',
       JSON.stringify(v46Rows).slice(0, 200));
 
     // run 3: the same unchanged PDF again - the parse cache serves it. The
@@ -7450,16 +7453,16 @@ if (existsSync(APP_BIN)) {
       const msgs = document.querySelector('#messages');
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      const stepper = last ? last.querySelector('.rs-pills') : null;
+      // owner 2026-12-17 (6f10bb8): no stage pills; the one-line header must fit
+      const head = last ? last.querySelector('.run-head') : null;
       return {
         msgsScrollW: msgs.scrollWidth, msgsClientW: msgs.clientWidth,
         cardScrollW: last ? last.scrollWidth : -1, cardClientW: last ? last.clientWidth : -1,
-        flexWrap: stepper ? getComputedStyle(stepper).flexWrap : 'none',
-        pillsInside: stepper ? stepper.scrollWidth <= stepper.clientWidth + 1 : false,
+        headInside: head ? head.scrollWidth <= head.clientWidth + 1 : false,
       };
     })()`);
-    check('row42-2 (owner 2026-12-17): at 1280x800 the chat column never scrolls sideways and the stage pills fit the card',
-      wrapWide.msgsScrollW <= wrapWide.msgsClientW + 1 && wrapWide.cardScrollW <= wrapWide.cardClientW + 1 && wrapWide.pillsInside === true,
+    check('row42-2 (owner 2026-12-17): at 1280x800 the chat column never scrolls sideways and the card header fits the card',
+      wrapWide.msgsScrollW <= wrapWide.msgsClientW + 1 && wrapWide.cardScrollW <= wrapWide.cardClientW + 1 && wrapWide.headInside === true,
       JSON.stringify(wrapWide));
     await send('Emulation.setDeviceMetricsOverride', { width: 760, height: 800, deviceScaleFactor: 1, mobile: false }).catch(() => undefined);
     await sleep(400);
@@ -11356,12 +11359,12 @@ if (existsSync(APP_BIN)) {
       // ('Reading f01.txt...', 'Updating...'); the finished summary ('Read 20')
       // never does.
       const root = document.querySelector('#messages');
-      // owner 2026-12-17: the card's one live line names the current call
+      // owner 2026-12-17: the card's header status names the current call
       const readSum = () => {
         const cards = root.querySelectorAll('.run-card');
         const last = cards[cards.length - 1];
         if (!last) return '';
-        return (last.querySelector('.run-live .run-wait')?.textContent ?? '').trim();
+        return (last.querySelector('.run-now')?.textContent ?? '').trim();
       };
       let found = false;
       let sample = '';
@@ -11370,8 +11373,9 @@ if (existsSync(APP_BIN)) {
         fires += 1;
         if (found) return;
         const t = readSum();
-        // the live line reads '<Verb> <file>... <elapsed>' for a running call
-        if (/\\.\\.\\. \\d/.test(t) && !/^(Reading your request|Writing|No answer yet|Waiting)/.test(t)) { found = true; sample = t; }
+        // the header's .run-now holds the open call's label while it runs
+        // ('Reading f01.txt'); it is empty between steps
+        if (t.length > 0) { found = true; sample = t; }
       });
       obs.observe(root, { childList: true, subtree: true, characterData: true });
       const t0 = performance.now();
@@ -11381,7 +11385,7 @@ if (existsSync(APP_BIN)) {
       obs.disconnect();
       return { found, sample, fires };
     })()`);
-    check('V48c (part 8): while running, the collapsed summary shows the current call (a running Verb-file... label)',
+    check('V48c (part 8): while running, the card header names the current call (a running Verb-file label)',
       midSummary.found === true, JSON.stringify(midSummary));
     const manyRun = await waitAgentRunFinal(60000);
     check('V48c (part 8): the twenty-call run finished', !manyRun.timeout, JSON.stringify({ timeout: manyRun.timeout }).slice(0, 80));
@@ -11389,16 +11393,17 @@ if (existsSync(APP_BIN)) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
       if (!last) return { none: true };
-      // owner 2026-12-17: four stage pills on the card; the calls are in the Trajectory
-      const steps = [...last.querySelectorAll('.rs-pill')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim());
+      // owner 2026-12-17 (6f10bb8): no stage pills and no call rows on the
+      // card; the calls are in the Trajectory
+      const steps = [...last.querySelectorAll('.rs-pill, .s-row')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim());
       return {
         steps,
         stepCount: steps.length,
         text: last.textContent,
       };
     })()`);
-    check('V48c (owner 2026-12-17): the card carries the four stage pills, not the 21 tool turns',
-      manyDom.stepCount === 4, JSON.stringify(manyDom.steps));
+    check('V48c (owner 2026-12-17): the card carries no stage pills and none of the 21 tool turns',
+      manyDom.stepCount === 0, JSON.stringify(manyDom.steps));
     check('V48c (part 8): no Step N label anywhere on the card',
       !/Step\\s*\\d/i.test(manyDom.text ?? ''), JSON.stringify({ text: String(manyDom.text).slice(0, 120) }));
     check('V48c (owner 2026-12-17): the Trajectory shows one row per read (20)',
@@ -11913,7 +11918,8 @@ if (existsSync(APP_BIN)) {
     await evalJs(`window.dispatchEvent(new Event('resize'))`).catch(() => undefined);
 
     // ---- parts 1 + 2: the run card header (local engine: the GB figure) ----
-    await r56Poll(`document.querySelector('#messages .run-card .run-meta b[data-role="vram"]')`, 12000);
+    // owner 2026-12-17 (6f10bb8): the header carries no VRAM figure any more
+    await r56Poll(`document.querySelector('#messages .run-card .run-mark svg')`, 12000);
     const r56Card = await evalJs(`(() => {
       const card = document.querySelector('#messages .run-card');
       if (!card) return null;
@@ -11921,7 +11927,8 @@ if (existsSync(APP_BIN)) {
       const mark = top?.querySelector('.agent-mark');
       const meta = top?.querySelector('.run-meta');
       return {
-        mark: !!mark && !!mark.querySelector('svg') && mark.textContent.trim() === 'purr',
+        // owner 2026-12-17 (6f10bb8): the mark is the logo alone, no 'purr' label
+        mark: !!mark && !!mark.querySelector('svg') && mark.textContent.trim() === '',
         noTitle: !top?.querySelector('.run-title') && !(top?.textContent ?? '').includes(${JSON.stringify(r56Prompt)}),
         metaRight: !!mark && !!meta && meta.getBoundingClientRect().left >= mark.getBoundingClientRect().right,
         speed: !!meta?.querySelector('b[data-role="speed"]'),
@@ -11930,7 +11937,7 @@ if (existsSync(APP_BIN)) {
         bubble: [...document.querySelectorAll('#messages .bubble-user')].filter((b) => b.textContent.includes(${JSON.stringify(r56Prompt)})).length,
       };
     })()`).catch((e) => ({ evalError: String(e) }));
-    check('V56a part 1: the run card header shows the purr mark + label, not the prompt; stats on the right',
+    check('V56a part 1: the run card header shows the purr logo mark, not the prompt; stats on the right',
       r56Card?.mark === true && r56Card.noTitle === true && r56Card.metaRight === true && r56Card.bubble === 1,
       JSON.stringify(r56Card));
     check('V56a part 2 (local control, owner 2026-12-17): the card shows tok/s only, no token count, no GB figure',
@@ -11957,6 +11964,7 @@ if (existsSync(APP_BIN)) {
       const probe = (css) => { const d = document.createElement('div'); d.style.color = css; document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; };
       const text3 = probe('var(--text-3)');
       const warn = probe('var(--warn)');
+      const accent = probe('var(--accent)');
       const root = document.querySelector('#permMode');
       const btn = root?.querySelector('.dd-btn');
       const reason = document.querySelector('#btnReason');
@@ -11979,15 +11987,16 @@ if (existsSync(APP_BIN)) {
       if (root) root.dataset.perm = before;
       return {
         shield: !!btn?.querySelector('.dd-ico svg'),
-        permNoOutline: !!perm && transparent(perm.border), permMuted: perm?.color === text3,
+        // owner 2026-12-17 (f019a34): every mode wears its badge colour; Ask is the accent
+        permNoOutline: !!perm && transparent(perm.border), permAsk: before === 'ask', permAccent: perm?.color === accent,
         permH: perm?.h ?? 0, ctxH: ctx ? Math.round(ctx.getBoundingClientRect().height) : 0,
         bypassWarn: byp?.color === warn && transparent(byp.border) && !transparent(byp.bg),
         reasonNoOutline: !!rsn && transparent(rsn.border), reasonMuted: rsn?.color === text3,
-        perm, rsn, byp, text3, warn,
+        perm, rsn, byp, text3, warn, accent,
       };
     })()`).catch((e) => ({ evalError: String(e) }));
-    check('V56a part 3: the permission pill is fine: shield icon, no outline, muted text, ring-row height; Bypass in --warn with no border',
-      r56Pills?.shield === true && r56Pills.permNoOutline === true && r56Pills.permMuted === true
+    check('V56a part 3: the permission pill is fine: shield icon, no outline, Ask in the accent, ring-row height; Bypass in --warn with no border',
+      r56Pills?.shield === true && r56Pills.permNoOutline === true && r56Pills.permAsk === true && r56Pills.permAccent === true
         && r56Pills.permH > 0 && r56Pills.permH <= 24 && r56Pills.bypassWarn === true,
       JSON.stringify(r56Pills).slice(0, 400));
     check('V56a part 5: the reasoning trigger in the sidebar footer has no outline and muted text',
@@ -13761,8 +13770,17 @@ if (existsSync(APP_BIN)) {
     if (await r67Restart('newer tag')) {
       // the pill: appears for a newer tag, left of the theme toggle, accent colours in both themes
       const p1 = await pillState('Update v99.0.0');
-      check('row67: the pill shows "Update v99.0.0" after the first check, left of the theme toggle',
-        p1.shown && p1.text === 'Update v99.0.0' && p1.next === 'btnTheme', JSON.stringify(p1));
+      // owner 2026-12-17 (f52815a): the session search icon sits between the pill and the theme toggle
+      check('row67: the pill shows "Update v99.0.0" after the first check, left of the search icon and the theme toggle',
+        p1.shown && p1.text === 'Update v99.0.0' && p1.next === 'btnSearch', JSON.stringify(p1));
+      // owner 2026-12-17: the About row shows the same offer next to 'Check now'
+      await openAbout();
+      const offer = await evalJs(`(() => { const el = document.querySelector('#btnAboutUpdate'); return { shown: !!el && el.style.display !== 'none', text: el?.textContent ?? '' }; })()`);
+      await evalJs(`document.querySelector('#btnAboutUpdate').click()`);
+      const offerOpened = await evalJs(`document.querySelector('#updateModal').classList.contains('open')`);
+      await evalJs(`document.querySelector('#updateClose').click()`);
+      check('row67: the About row shows the update button next to Check now and it opens the dialog',
+        offer.shown && offer.text === 'Update v99.0.0' && offerOpened === true, JSON.stringify({ ...offer, offerOpened }));
       const themes = await evalJs(`(async () => {
         // the .act colour transition does not advance in the hidden window
         // (no frames painted); the measurement reads the end state

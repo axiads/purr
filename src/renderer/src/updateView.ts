@@ -53,6 +53,19 @@ function renderAbout(): void {
     // row 83: the button says what it is doing (the mockup's Checking...)
     btn.textContent = status?.state === 'checking' ? 'Checking...' : 'Check now'
   }
+  // owner 2026-12-17: the update offer next to 'Check now': the same label
+  // as the title-bar pill ('Update v0.2.0', 'Updating 34%', 'Restart to
+  // update'); it opens the update dialog like the pill does
+  const upd = $<HTMLButtonElement>('#btnAboutUpdate')
+  if (upd) {
+    const v = status ? pillVersion(status, settings.skippedUpdateVersion) : null
+    if (status && v) {
+      upd.textContent = pillLabel(status, v)
+      upd.style.display = ''
+    } else {
+      upd.style.display = 'none'
+    }
+  }
 }
 
 let notesFor = ''
@@ -158,6 +171,11 @@ export function initUpdateView(): void {
   void api.update.status().then(apply, () => undefined)
 
   $('#btnUpdatePill').addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    openDialog()
+  })
+  // owner 2026-12-17: the About row's update button opens the same dialog
+  $('#btnAboutUpdate').addEventListener('click', (ev) => {
     ev.stopPropagation()
     openDialog()
   })

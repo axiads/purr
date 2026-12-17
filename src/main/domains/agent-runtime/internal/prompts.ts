@@ -44,6 +44,8 @@ export const ALL_TOOLS: ToolName[] = [
   'system_info',
   'remember_fact',
   'forget_fact',
+  // 2026-12-17: the read-only memory listing (ids the other two need)
+  'list_facts',
   'fetch_url',
   'update_plan',
   'web_search',
@@ -81,8 +83,10 @@ const TOOL_SCHEMAS: Record<ToolName, string> = {
   write_report: '{"tool": "write_report", "args": {"path": "file name (.md, .csv or .txt)", "content": "the full file content"}}',
   // row 03 (decision (a)): the model only ever sees "global" or "project";
   // the session project id is resolved in main, never handed to the model.
-  remember_fact: '{"tool": "remember_fact", "args": {"fact": "one short durable fact about the user or project", "scope": "optional global|project; default: the session project, else global"}}',
-  forget_fact: '{"tool": "forget_fact", "args": {"id": "the memory id", "orFact": "optional: the fact text instead"}}',
+  remember_fact: '{"tool": "remember_fact", "args": {"fact": "one short durable fact about the user or project", "scope": "optional global|project; default: the session project, else global", "id": "optional: an existing memory id from list_facts - its text is then REPLACED (update), not added"}}',
+  forget_fact: '{"tool": "forget_fact", "args": {"id": "the memory id", "orFact": "optional: fact text; a normalized substring removes every fact containing it"}}',
+  // 2026-12-17: the read-only listing the memory tools manage against
+  list_facts: '{"tool": "list_facts", "args": {}}. Read-only: every fact the session can see (global + the session project) with its id, text, scope and source.',
   // row 05 (plan 2.2, contract unchanged): run_shell takes one command line;
   // edit_file replaces an exact snippet inside one text file of the work folder.
   run_shell: '{"tool": "run_shell", "args": {"command": "single command line to run in the work folder; no shell is involved, so ; | && $() and backticks stay literal"}}',
@@ -238,7 +242,7 @@ export function toolsForSession(opts: { hasWorkFolder: boolean; attachedFiles: n
   if (opts.hasWorkFolder) return [...ALL_TOOLS]
   // row 63: the research helpers join web_search and fetch_url (the same
   // 'Allow web access' gate refuses them at run time when it is off)
-  const base: ToolName[] = ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'use_skill', 'read_skill_file']
+  const base: ToolName[] = ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'use_skill', 'read_skill_file']
   if (opts.attachedFiles > 0) base.push('read_document', 'search_in_documents', 'extract_table')
   return base
 }
@@ -373,7 +377,7 @@ export function systemPrompt(
   }
   // row 03: the memory facts block, right after the project instructions
   // (plan 1.3); the ONE formatter from shared/memory.ts (decision (d)), so
-  // the agent path and the sendReal path inject the identical block.
+  // every prompt path injects the identical block.
   const memoryBlock = formatFactsBlock(ctx.memoryFacts ?? [])
   if (memoryBlock) lines.push(memoryBlock)
   // row 25 (plan §3): the skills block, right after the memory facts

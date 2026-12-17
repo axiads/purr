@@ -21,7 +21,7 @@
     folds 'ține minte' to 'tine minte', so the folded form is the one
     listed). */
 export const MEMORY_INTENT_PHRASES: readonly string[] = [
-  'remember', 'tine minte', 'de acum', 'from now on', 'nu mai',
+  'remember', 'tine min', 'de acum', 'from now on', 'nu mai',
 ]
 
 /** The phrases that cancel an intent, checked FIRST: "don't remember ..."
@@ -60,8 +60,14 @@ export function detectMemoryIntent(text: string): string | null {
   for (const neg of MEMORY_INTENT_NEGATIONS) {
     if (norm.includes(neg)) return null
   }
+  // a phrase must start a word: the stem 'tine min' would otherwise fire
+  // inside 'contine minim' (conține minim) and save an ordinary message
   for (const phrase of MEMORY_INTENT_PHRASES) {
-    if (norm.includes(phrase)) return raw
+    let at = norm.indexOf(phrase)
+    while (at !== -1) {
+      if (at === 0 || !/[a-z0-9]/.test(norm[at - 1])) return raw
+      at = norm.indexOf(phrase, at + 1)
+    }
   }
   return null
 }

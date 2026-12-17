@@ -445,6 +445,19 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   }
 
   function wireTuningBlock(container: HTMLElement, engine: EngineId, modelId: string, refresh: () => void): void {
+    // owner 2026-12-17: the option fields are the dropdown component like
+    // everywhere else in the app; the native select left here was the last
+    // one. The root carries the select's data attributes and its value, and
+    // fires a bubbling change, so the save below keeps working as before.
+    for (const sel of [...container.querySelectorAll<HTMLSelectElement>('select[data-tuning-key]')]) {
+      const dd = createDropdown({
+        ariaLabel: sel.getAttribute('aria-label') ?? 'Tuning',
+        options: [...sel.options].map((o) => ({ value: o.value, label: o.textContent ?? o.value })),
+        value: sel.value,
+      })
+      for (const attr of [...sel.attributes]) if (attr.name.startsWith('data-')) dd.setAttribute(attr.name, attr.value)
+      sel.replaceWith(dd)
+    }
     container.querySelector('[data-tuning-toggle]')?.addEventListener('click', () => {
       tuningAdvancedOpen = !tuningAdvancedOpen
       refresh()
