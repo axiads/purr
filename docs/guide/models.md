@@ -118,8 +118,8 @@ very slow or the engine stops with an out-of-memory error, pick the next smaller
   purr assumes 8192 tokens.
 - For **Ollama**, purr asks for the window you set for the model; without one it uses the
   model's maximum, capped at 32768 tokens.
-- You can set your own value per model: **Settings > Connections**, open the model under its
-  connection, **Edit**, field **context window** (512 to 1048576). A bigger window lets the model
+- You can set your own value per model: **Settings > AI > Advanced**, click the connection to
+  list its models, **Edit** on the model, field **context window** (512 to 1048576). A bigger window lets the model
   see more but uses more memory and can be slower. It cannot go beyond what the model supports.
 - The ring next to the send button shows how full the window is; see
   [Chat and documents](chat-and-documents.md#the-context-meter).
@@ -128,7 +128,7 @@ very slow or the engine stops with an out-of-memory error, pick the next smaller
   model's weights (graphics memory, or RAM without a graphics card), capped at the model's
   window: up to 8192 for the llama.cpp and Basalt models of the catalog, up to 32768 for Ollama.
   For Ollama, when memory is the limit, purr saves that value as the model's **context window**
-  (shown as set in Connections); a value you set yourself there is never replaced. You can
+  (shown as set in **Settings > AI > Advanced**); a value you set yourself there is never replaced. You can
   change it before starting, see [Engines](engines.md#tuned-launch-settings).
 
 ## Models that see images
@@ -139,9 +139,12 @@ image shows "this model cannot see images" and is not sent. See
 
 ## Getting more models
 
-- **Ollama**: **Settings > Engines > Engines & models**, under **download a model**, choose
+- **From purr's list**: **+ Get more models** on an engine's card in **Settings > AI** (or
+  **Change model**) lists what purr can download for your engines. **Looking for a specific
+  model?** also searches the Strata model list and Hugging Face (GGUF files).
+- **Ollama**: **Settings > AI > Advanced**, under **Models folder and downloads**, choose
   **Ollama tag** and type a name from the Ollama library (for example `qwen3:8b`).
 - **llama.cpp**: in the same place choose **Hugging Face file**, type the repository and the
-  `.gguf` file name. Then click **Start** on its row.
+  `.gguf` file name. Then click **Use** on its row in the llama.cpp card.
 - **LM Studio and other servers**: download models in that app; purr lists what the server
   offers.

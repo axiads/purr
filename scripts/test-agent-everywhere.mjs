@@ -362,15 +362,15 @@ await check('E: the default shape is untouched (union tools, the classic lines)'
 
 // ---- F: the settings storage (part 2) ----
 
-await check('F: computerAccess defaults to false and protectedFolders to the empty list', () => {
-  assert.equal(settingsMod.DEFAULT_SETTINGS.computerAccess, false)
+await check('F: computerAccess defaults to true (owner 2026-12-17) and protectedFolders to the empty list', () => {
+  assert.equal(settingsMod.DEFAULT_SETTINGS.computerAccess, true)
   assert.deepEqual(settingsMod.DEFAULT_SETTINGS.protectedFolders, [])
 })
 
 await check('F: normalizeSettings falls back to false for a non-boolean switch', () => {
   assert.equal(settingsMod.normalizeSettings({ computerAccess: true }).computerAccess, true)
-  assert.equal(settingsMod.normalizeSettings({ computerAccess: 'yes' }).computerAccess, false)
-  assert.equal(settingsMod.normalizeSettings({}).computerAccess, false)
+  assert.equal(settingsMod.normalizeSettings({ computerAccess: 'yes' }).computerAccess, true)
+  assert.equal(settingsMod.normalizeSettings({}).computerAccess, true)
   assert.equal(settingsMod.normalizeSettings({ computerAccess: false }).computerAccess, false)
 })
 
@@ -410,7 +410,11 @@ await check('G: pruning keeps the home root while the switch holds it on, drops 
 
 await check('G: store.setSettings records the home root through the switch only', async () => {
   await store.loadState()
-  assert.deepEqual(store.getApprovals().roots, [], 'a fresh profile holds an empty record')
+  // 0.1.4 (owner 2026-12-17): the switch is on by default, so a fresh profile
+  // already holds the home root; switching off starts the classic sequence
+  assert.deepEqual(store.getApprovals().roots, [fakeHome], 'a fresh profile (switch on by default) approves only home')
+  await store.setSettings({ computerAccess: false })
+  assert.deepEqual(store.getApprovals().roots, [], 'the switch off takes it back')
   await store.setSettings({ computerAccess: true })
   assert.equal(store.getSettings().computerAccess, true)
   assert.ok(store.getApprovals().roots.includes(fakeHome), 'the switch on must approve the home root')

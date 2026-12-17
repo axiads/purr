@@ -34,7 +34,7 @@ copies, project skills). The agent itself cannot read or change that folder.
 
 ## Permissions: Ask, Auto-accept edits, Bypass
 
-The shield button in the message box (and **Settings > Agent > permission mode**) sets what the
+The shield button in the message box (and **Settings > Agent > Permission mode**) sets what the
 agent may do without asking you. The choice applies to every session until you change it.
 
 | Mode | File edits, writes, moves, renames | Commands (shell, background processes) | MCP tools |
@@ -55,14 +55,15 @@ recorded, so **Undo changes** works.
 
 ## Computer access and protected folders
 
-**Settings > Agent > Computer access** (off by default): when on, a session **without** a work
-folder gets file tools and a shell that start in your home folder. Turn it on if you want to ask
-things like "find the large files in my Downloads folder".
+**Settings > Agent > Computer access** (on by default): when on, a session **without** a work
+folder gets file tools and a shell that start in your home folder. It lets you ask things like
+"find the large files in my Downloads folder"; turn it off if you do not want that.
 
 **Protected folders** are never read, written or used as a work folder, in any mode, Bypass
 included. These are always protected: `~/.ssh`, `~/.gnupg`, your browser profiles, your
-keyrings and purr's own data folder. Add your own under **Settings > Agent > protected folders**
-(type an absolute path, for example `/home/user/Secrets`, and click **Add**).
+keyrings and purr's own data folder. Add your own under **Settings > Agent > Protected folders**
+(click **+ Add folder**, type an absolute path, for example `/home/user/Secrets`, and click
+**Add**).
 
 ## Following a run
 
@@ -74,8 +75,8 @@ A task shows as a **run card** in the chat:
 - the final answer;
 - **Stop** at any time ends the run.
 
-A run stops by itself after the maximum number of steps (**Settings > Agent > max agent steps**,
-40 by default).
+A run stops by itself after the maximum number of steps (**Settings > Agent > Advanced > Max agent
+steps**, 40 by default).
 
 ## Files changed and Undo
 

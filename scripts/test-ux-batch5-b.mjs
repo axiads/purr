@@ -261,7 +261,9 @@ await check('58/2 source: Settings > Agent has the same three-way choice, no che
   assert.ok(/persist\(\{ \.\.\.settings, permMode: v \}/.test(sv))
   assert.ok(/on\('settings:changed'/.test(sv), 'the open settings do not follow the pill')
   assert.ok(/permMode: 'auto-accept', maxStepsCode: 60/.test(sv))
-  assert.ok(/color:var\(--warn\);background:var\(--warn-soft\)/.test(sv), 'Bypass is not in the warning colour in Settings')
+  // row 83: the segmented choice; Bypass on takes the .st-tab.on.warn style
+  assert.ok(/btn\.classList\.toggle\('warn', on && bypass\)/.test(sv), 'Bypass is not in the warning colour in Settings')
+  assert.ok(/\.st-tab\.on\.warn\{border-color:var\(--warn\);background:var\(--warn-soft\);color:var\(--warn\);\}/.test(html))
   const main = src('src/renderer/src/main.ts')
   assert.ok(/onChange: \(s\) => \{ setSettings\(s\); scheduleComposerMeter\(\); syncPermUI\(\) \}/.test(main), 'Settings does not move the pill')
 })
@@ -272,10 +274,12 @@ await check('58/4 source: one Save button that tests, Save anyway on fail, Test 
   const sv = src('src/renderer/src/settingsView.ts')
   assert.ok(!/cwSaveAnyway/.test(sv), 'a second save button is still built')
   assert.equal((sv.match(/save\.id = 'cwSave'/g) ?? []).length, 1)
-  assert.ok(/'Testing\.\.\.' : failed \? 'Save anyway' : 'Save'/.test(sv))
-  assert.ok(/btn\.className = failed \? 'btn-ghost' : 'btn-primary'/.test(sv), 'Save anyway is not secondary')
+  // row 83: a new cloud key that answered says 'Save and use <model>'
+  assert.ok(/'Testing\.\.\.' : failed \? 'Save anyway' : useName \? `Save and use \$\{useName\}` : 'Save'/.test(sv))
+  assert.ok(/btn\.className = failed \? 'st-btn big' : 'st-btn big primary'/.test(sv), 'Save anyway is not secondary')
   assert.ok(/if \(wizardSaveState === 'failed' \|\| nameOnlyEdit\(\)\) \{\n\s*await saveConnWizard\(false\)/.test(sv))
-  assert.ok(/if \(connEditId === null\) \{\n\s*const back = /.test(sv), 'Back is not limited to the Add wizard')
+  // row 83: the wizard is a page of Settings > AI; '\u2190 AI' (and Cancel) go back, for Add and Edit alike
+  assert.ok(/id="connWizardBack"/.test(src('src/renderer/index.html')) && /\$\('#connWizardBack'\)\.addEventListener\('click', \(\) => closeConnWizard\(\)\)/.test(sv), 'no way back from the wizard page')
   assert.ok(/testBtn\.setAttribute\('data-role', 'cw-test-link'\)/.test(sv))
   assert.ok(/'Saved'\)/.test(sv), 'no Saved toast')
 })

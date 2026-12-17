@@ -84,7 +84,7 @@ export interface EngineSettingsSnapshot {
 }
 
 /** The server kinds purr identifies by their own documented shapes. */
-export type ServerKind = 'ollama' | 'llamacpp' | 'lmstudio' | 'vllm' | 'openai'
+export type ServerKind = 'ollama' | 'llamacpp' | 'lmstudio' | 'vllm' | 'openai' | 'strata'
 
 /** A JSON POST with the probe timeout (Ollama /api/show is a POST). */
 async function postJson(url: string, body: unknown, timeoutMs = PROBE_TIMEOUT_MS): Promise<unknown> {
@@ -252,6 +252,29 @@ export async function readVllmSettings(baseUrl: string): Promise<EngineSettingsS
   }
 }
 
+/** Row 82 part 3: Strata - GET /health ("service": "strata", "model",
+ *  "max_context", "loaded") and GET /v1/models (the loaded model only, with
+ *  max_model_len / context_length): Niko1221/Strata docs/DETAILS.md 'Using
+ *  it' (the endpoint table and 'Metadata') and the /health example of
+ *  the Strata README 'Hosts, ports, access'. */
+export async function readStrataSettings(baseUrl: string): Promise<EngineSettingsSnapshot> {
+  const [health, body] = await Promise.all([tryGet(`${baseUrl}/health`), tryGet(`${baseUrl}/v1/models`)])
+  const list = Array.isArray(body?.data) ? (body!.data as unknown[]) : []
+  const first = list.find(isRecord)
+  const name = str(first?.id) ?? str(health?.model)
+  const ctx = num(first?.max_model_len) ?? num(first?.context_length) ?? num(health?.max_context)
+  const models: LoadedModelSnapshot[] = name
+    ? [{ name, sizeBytes: 0, sizeVramBytes: 0, contextTokens: ctx, flashAttention: null }]
+    : []
+  return {
+    models,
+    contextTokens: null,
+    modelName: name,
+    ...(health === null && body === null ? { note: 'Strata did not answer /health or /v1/models' } : {}),
+    ...(health !== null && health.loaded === false ? { note: 'Strata has no model loaded right now (it loads on the next request)' } : {}),
+  }
+}
+
 /** The readers per engine kind, for the report assembly. */
 export function readSettingsFor(kind: ServerKind, baseUrl: string): Promise<EngineSettingsSnapshot> {
   switch (kind) {
@@ -263,6 +286,8 @@ export function readSettingsFor(kind: ServerKind, baseUrl: string): Promise<Engi
       return readLmStudioSettings(baseUrl)
     case 'vllm':
       return readVllmSettings(baseUrl)
+    case 'strata':
+      return readStrataSettings(baseUrl)
     default:
       // a plain OpenAI-compatible server: the models endpoint is all there is
       return readVllmSettings(baseUrl)

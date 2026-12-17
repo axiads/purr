@@ -139,7 +139,11 @@ await check('part 7: .help-q and the context ring use data-tip; cursor default; 
   // row 63: the GitHub token row added one help-q (6 -> 7); row 62 added two
   // of the same pattern (Computer access, Protected folders): 9. The count
   // tracks the real markup, it is not weakened
-  assert.equal((html.match(/class="help-q" data-tip="/g) ?? []).length, 9)
+  // row 83: the redesigned settings explain every row inline (the mockup's
+  // description line under each title), so the '?' tips of the old settings
+  // are gone; the rule that no help-q keeps a native title stays
+  assert.equal((html.match(/class="help-q" data-tip="/g) ?? []).length, 0)
+  assert.ok((html.match(/class="st-d"/g) ?? []).length >= 15, 'the settings rows carry their description line')
   assert.ok(/\.help-q\{[^}]*cursor:default;/.test(html))
   assert.ok(/#appTip\{position:fixed;[^}]*max-width:280px;[^}]*background:var\(--surface\);border:1px solid var\(--border-2\);color:var\(--text-2\);/.test(html.replace(/\n\s*/g, '')))
   assert.ok(/font-size:12px/.test(html.slice(html.indexOf('#appTip{'), html.indexOf('#appTip{') + 600)))

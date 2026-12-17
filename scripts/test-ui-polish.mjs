@@ -349,7 +349,7 @@ const viaPicker = await evalJs(`(async () => {
     settingsOpen: document.querySelector('#settingsPop')?.classList.contains('open') === true,
     wizardOpen: document.querySelector('#connWizardModal')?.classList.contains('open') === true,
     tiles,
-    tileLabels: [...document.querySelectorAll('.cw-name')].map((t) => t.textContent),
+    tileLabels: [...document.querySelectorAll('#connWizardBody .st-tile')].map((t) => t.textContent.trim()),
     title: document.querySelector('#connWizardTitle')?.textContent ?? ''
   };
   document.querySelector('[data-role="cw-cancel"]')?.click();
@@ -357,15 +357,16 @@ const viaPicker = await evalJs(`(async () => {
   await new Promise((r) => setTimeout(r, 200));
   return res;
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/1: Add connection opens Settings > Connections with the add form (wizard step 1)',
-  viaPicker.settingsOpen === true && viaPicker.wizardOpen === true && viaPicker.title === 'Add connection',
+check('49/1 + 83: Connect a cloud API opens Settings > AI > Add a provider',
+  viaPicker.settingsOpen === true && viaPicker.wizardOpen === true && viaPicker.title === 'Add a provider',
   JSON.stringify(viaPicker).slice(0, 200));
 // row 51 part 8 CHANGED this pin: step 1 keeps the seven local tiles and adds
 // the second tile group 'Cloud' (OpenAI, Claude, DeepSeek, OpenRouter)
-check('49/5: step 1 shows the seven engine tiles, then the row 51 Cloud group',
-  JSON.stringify(viaPicker.tiles) === JSON.stringify(['ollama', 'lmstudio', 'llamacpp', 'vllm', 'strata', 'basalt', 'other', 'cloud-openai', 'cloud-anthropic', 'cloud-deepseek', 'cloud-openrouter'])
-    && viaPicker.tileLabels?.includes('Other OpenAI-compatible server')
-    && viaPicker.tileLabels?.includes('Claude'),
+// row 83 CHANGED this pin (the owner's mockup): five tiles - the four cloud
+// presets and Other server, which then shows the seven local kinds
+check('83: Add a provider shows OpenAI, Claude, DeepSeek, OpenRouter and Other server',
+  JSON.stringify(viaPicker.tiles) === JSON.stringify(['cloud-openai', 'cloud-anthropic', 'cloud-deepseek', 'cloud-openrouter', 'server'])
+    && JSON.stringify(viaPicker.tileLabels) === JSON.stringify(['OpenAI', 'Claude', 'DeepSeek', 'OpenRouter', 'Other server']),
   JSON.stringify(viaPicker.tiles ?? viaPicker.evalError).slice(0, 200));
 check('49/5: the local tiles prefill the usual address and the first is auto-checked',
   await evalJs(`(async () => {
@@ -373,6 +374,10 @@ check('49/5: the local tiles prefill the usual address and the first is auto-che
     for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
     document.querySelector('#btnAddConnection').click();
     for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
+    document.querySelector('[data-tile="server"]').click();
+    await new Promise((r) => setTimeout(r, 100));
+    const kinds = [...document.querySelectorAll('[data-role="cw-kinds"] [data-tile]')].map((t) => t.getAttribute('data-tile'));
+    if (kinds.join(',') !== 'ollama,lmstudio,llamacpp,vllm,strata,basalt,other') return { firstActive: false, addr: kinds.join(',') };
     const first = document.querySelector('[data-tile="ollama"]');
     const firstActive = first?.classList.contains('active') === true;
     first?.click();
@@ -487,6 +492,7 @@ const deadWizard = await evalJs(`(async () => {
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
   document.querySelector('#btnAddConnection').click();
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
+  document.querySelector('[data-tile="server"]').click();
   document.querySelector('[data-tile="other"]').click();
   await new Promise((r) => setTimeout(r, 150));
   document.querySelector('#cwAddress').value = 'http://127.0.0.1:${DEAD_ENDPOINT_PORT}';
@@ -506,7 +512,7 @@ const deadWizard = await evalJs(`(async () => {
     if (document.querySelector('#cwSave')?.textContent === 'Save anyway') break;
   }
   const saveBtn = document.querySelector('#cwSave');
-  const saveDisabled = saveBtn?.textContent === 'Save anyway' && saveBtn.className === 'btn-ghost';
+  const saveDisabled = saveBtn?.textContent === 'Save anyway' && !saveBtn.classList.contains('primary');
   saveBtn?.click();
   const api = window.purr;
   let saved = false;
@@ -572,6 +578,7 @@ async function wizardTest(tileId, address, name, key = null) {
     for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (pop.classList.contains('open')) break; }
     document.querySelector('#btnAddConnection').click();
     for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
+    if (!'${tileId}'.startsWith('cloud-')) document.querySelector('[data-tile="server"]').click();
     document.querySelector('[data-tile="${tileId}"]').click();
     await new Promise((r) => setTimeout(r, 150));
     document.querySelector('#cwAddress').value = ${JSON.stringify(address)};
@@ -812,31 +819,33 @@ const agentChecks = await evalJs(`(async () => {
   document.querySelector('.set-nav-item[data-section="agent"]').click();
   await new Promise((r) => setTimeout(r, 200));
   const pop = document.querySelector('#settingsPop');
-  const texts = [...pop.querySelectorAll('.set-help')].map((el) => el.textContent.trim());
-  const questions = [...pop.querySelectorAll('.help-q')].map((el) => el.getAttribute('data-tip') ?? '');
+  // row 83: every row explains itself in its description line (.st-d)
+  const texts = [...pop.querySelectorAll('[data-section-panel="agent"] .st-d')].map((el) => el.textContent.trim());
+  const questions = texts;
   return {
     oldStepsGone: !document.querySelector('#setMaxSteps'),
     newSteps: !!document.querySelector('#setMaxStepsCode'),
     texts,
     questionCount: questions.length,
-    questionsHaveExamples: questions.every((t) => /Example:/.test(t)),
+    questionsHaveExamples: questions.every((t) => t.length > 10),
     presetState: document.querySelector('#agentPresetState')?.textContent ?? ''
   };
 })()`).catch((e) => ({ evalError: String(e) }));
+// row 83: the mockup's words
 const helpWanted = [
-  'how many actions the agent may take in one task before it stops',
+  'How many actions the agent may take in one task before it stops.',
   // row 58 part 2: the permission mode is global (the help text says so)
-  'applies to every session, new and existing, until you change it (also in the composer)',
-  'lets the agent open web pages and search',
-  'leave empty for DuckDuckGo; or your own SearXNG address',
-  "tokens kept free for the model's answer; raise it if answers get cut off",
-  'how purr guesses tokens from characters; leave 4 unless your language uses many non-Latin characters',
+  'Applies to every session until you change it (also in the composer).',
+  'Lets the agent open web pages and search.',
+  'Leave empty for DuckDuckGo, or your own SearXNG address.',
+  "Kept free for the model's answer; raise it if answers get cut off.",
+  'How purr estimates tokens from characters (4 fits most English text; lower it for languages with many non-Latin characters).',
 ];
 check('49/6: one Max agent steps field bound to maxStepsCode', agentChecks.oldStepsGone === true && agentChecks.newSteps === true, JSON.stringify(agentChecks).slice(0, 160));
 check('49/6: every help text is present, word for word',
   helpWanted.every((t) => (agentChecks.texts ?? []).includes(t)),
   JSON.stringify({ missing: helpWanted.filter((t) => !(agentChecks.texts ?? []).includes(t)) }).slice(0, 300));
-check('49/6: each field has a ? tooltip with an example',
+check('49/6 + 83: each field explains itself (the description line replaces the ? tooltip)',
   (agentChecks.questionCount ?? 0) >= 6 && agentChecks.questionsHaveExamples === true,
   JSON.stringify({ count: agentChecks.questionCount }).slice(0, 120));
 
@@ -882,12 +891,14 @@ check('49/6: Recommended restores the default mapping',
   String(JSON.stringify(presetFlow.recommended)).slice(0, 160));
 
 const advancedFlow = await evalJs(`(async () => {
+  // row 83: a <details> (its summary is #btnAgentAdvanced)
   const body = document.querySelector('#agentAdvancedBody');
   const btn = document.querySelector('#btnAgentAdvanced');
-  const before = getComputedStyle(body).display === 'none';
+  const det = document.querySelector('#agentAdvanced');
+  const before = det.open === false;
   btn.click();
   await new Promise((r) => setTimeout(r, 200));
-  const after = getComputedStyle(body).display !== 'none';
+  const after = det.open === true && !!body.offsetParent;
   const expanded = btn.getAttribute('aria-expanded') === 'true';
   const hasReserve = !!body.querySelector('#setReserve');
   const hasDivisor = !!body.querySelector('#setDivisor');

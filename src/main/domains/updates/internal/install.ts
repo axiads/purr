@@ -100,10 +100,21 @@ export async function installMac(verifiedZip: string, runningBundle: string, wor
     throw new InstallError('The new app is not signed by the same developer (Team ID) as this one; nothing was installed.')
   }
   const backup = join(dirname(runningBundle), `.${basename(runningBundle)}.backup-${rand()}`)
+  // row 85 (F21): the backup marker is written BEFORE the swap, so a failed
+  // write installs nothing; written after it, a failure left the bundle
+  // replaced with no tracked backup, no cleanup and no relaunch
+  const marker = join(workDir, 'mac-backup.json')
+  try {
+    await ops.writeFile(marker, JSON.stringify({ backup }))
+  } catch (e) {
+    await cleanup()
+    throw new InstallError(`Could not record the backup of the running app; nothing was installed: ${e instanceof Error ? e.message : String(e)}`)
+  }
   ops.log('update: swapping the app bundle')
   try {
     await ops.rename(runningBundle, backup)
   } catch (e) {
+    await ops.rm(marker).catch(() => undefined)
     await cleanup()
     throw new InstallError(`Could not move the running app aside: ${e instanceof Error ? e.message : String(e)}`)
   }
@@ -111,10 +122,10 @@ export async function installMac(verifiedZip: string, runningBundle: string, wor
     await moveOrCopy(fresh, runningBundle, ops)
   } catch (e) {
     await ops.rename(backup, runningBundle).catch(() => undefined)
+    await ops.rm(marker).catch(() => undefined)
     await cleanup()
     throw new InstallError(`Could not move the new app in (the old one was restored): ${e instanceof Error ? e.message : String(e)}`)
   }
-  await ops.writeFile(join(workDir, 'mac-backup.json'), JSON.stringify({ backup }))
   await cleanup()
   ops.log('update: app bundle replaced, relaunching')
   ops.relaunch({})

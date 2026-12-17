@@ -43,6 +43,10 @@ export function parseCsv(text: string, sep?: string): string[][] {
   let field = ''
   let inQuotes = false
   let i = 0
+  // row 85 (F28): whether the row being built had a quoted field; a final
+  // row of one empty QUOTED field ("") is data, not a blank trailing line
+  let rowQuoted = false
+  const quotedRows: boolean[] = []
   const pushField = (): void => {
     row.push(field)
     field = ''
@@ -50,7 +54,9 @@ export function parseCsv(text: string, sep?: string): string[][] {
   const pushRow = (): void => {
     pushField()
     rows.push(row)
+    quotedRows.push(rowQuoted)
     row = []
+    rowQuoted = false
   }
   while (i < text.length) {
     const ch = text[i]
@@ -71,6 +77,7 @@ export function parseCsv(text: string, sep?: string): string[][] {
     }
     if (ch === '"') {
       inQuotes = true
+      rowQuoted = true
       i++
       continue
     }
@@ -94,8 +101,8 @@ export function parseCsv(text: string, sep?: string): string[][] {
     i++
   }
   // ultima linie, daca nu s-a terminat cu newline
-  if (field.length > 0 || row.length > 0) pushRow()
+  if (field.length > 0 || row.length > 0 || rowQuoted) pushRow()
   // linii complet goale (doar un rand terminat de newline) sunt eliminate de la coada
-  while (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop()
+  while (rows.length > 0 && !quotedRows[rows.length - 1] && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop()
   return rows
 }

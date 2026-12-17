@@ -11,7 +11,7 @@ import type { ModelMeta, ProviderInfo, ProviderKind, EndpointStatusMap, Endpoint
 import type { MemoryFact } from '../../shared/memory'
 import type { Settings } from '../../shared/settings'
 import type { InvalidSkill, McpServerStatus, SkillMeta } from '../../shared/contracts/types'
-import { DEFAULT_SETTINGS, MCP_SERVERS_CAP, MCP_TOOLS_CAP, PROMPT_PRESETS, PROTECTED_FOLDERS_CAP, normalizeProtectedFolders, permModeToast, runningWizardTiles, stripTrailingV1, type McpServerConfig } from '../../shared/settings'
+import { DEFAULT_SETTINGS, autoCoveredBySaved, MCP_SERVERS_CAP, MCP_TOOLS_CAP, PROMPT_PRESETS, PROTECTED_FOLDERS_CAP, normalizeProtectedFolders, permModeToast, runningWizardTiles, stripTrailingV1, type McpServerConfig } from '../../shared/settings'
 import {
   MAX_MODEL_CONFIGS,
   REASONING_LEVELS,
@@ -36,8 +36,16 @@ import {
 } from '../../shared/providerPresets'
 import { buildAllModelsHead, buildModelSearch, buildPickCards, liveIdsOf, refocusModelSearch } from './modelPickCards'
 import { createDropdown, type DropdownRoot } from './dropdown'
-import { on } from './shell'
+import { on, LOGO_SVG } from './shell'
+import { ctlEngine, renderCtlInto } from './domains/providers'
 import { providerLogo } from './providerLogos'
+import { initAiSection, onOpen as aiOnOpen, render as aiRender, showMain as aiShowMain, syncAiPages } from './aiSection'
+
+const escHtml = (v: unknown): string =>
+  String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string)
+
+/** set by initSettingsView: shows one section of the modal */
+let showSectionRef: (id: string) => void = () => {}
 
 type Toast = (msg: string, icon?: string) => void
 
@@ -84,6 +92,8 @@ function setOpen(open: boolean): void {
   button().setAttribute('aria-expanded', open ? 'true' : 'false')
   if (open) {
     void reloadAndRender()
+    // row 83: Settings > AI reads the engines and models fresh
+    aiOnOpen()
     // row 46 part 1: the Connections status refreshes on open and every
     // window.purr.app.testSettingsRefreshMs (30 s) while the settings stay open
     void refreshEndpointStatuses()
@@ -159,6 +169,76 @@ function renderAll(): void {
   $<HTMLTextAreaElement>('#setSystemPrompt').value = settings.systemPrompt
   // row 49 part 6b: the preset chips follow the three mapped fields
   renderAgentPresets()
+  // row 83: Memory's switch, About's login switch (row 84) and theme
+  $<HTMLInputElement>('#setMemoryAuto').checked = settings.memoryAuto !== false
+  $<HTMLInputElement>('#setOpenAtLogin').checked = settings.openAtLogin === true
+  renderThemeChoice()
+}
+
+/* ---------------- row 83: About > Appearance (Dark / Light / Match system) ---------------- */
+
+const THEME_KEY = 'purr.themeMode'
+
+function themeMode(): 'dark' | 'light' | 'system' {
+  try {
+    const v = window.localStorage.getItem(THEME_KEY)
+    if (v === 'system' || v === 'light' || v === 'dark') return v
+  } catch { /* storage off: follow the document */ }
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+}
+
+function systemPrefersLight(): boolean {
+  return window.matchMedia?.('(prefers-color-scheme: light)').matches === true
+}
+
+/** The theme to show: the title bar's moon button does the switch (and its
+    persistence), so the two ways stay one. */
+function applyTheme(want: 'dark' | 'light'): void {
+  const now = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+  if (now !== want) $('#btnTheme').click()
+}
+
+function setThemeMode(mode: 'dark' | 'light' | 'system'): void {
+  try { window.localStorage.setItem(THEME_KEY, mode) } catch { /* the theme still applies now */ }
+  applyTheme(mode === 'system' ? (systemPrefersLight() ? 'light' : 'dark') : mode)
+  renderThemeChoice()
+}
+
+function renderThemeChoice(): void {
+  const mode = themeMode()
+  for (const b of document.querySelectorAll<HTMLElement>('[data-theme-mode]')) {
+    const on = b.getAttribute('data-theme-mode') === mode
+    b.classList.toggle('on', on)
+    b.setAttribute('aria-checked', on ? 'true' : 'false')
+  }
+}
+
+function wireAbout(): void {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-theme-mode]')) {
+    b.addEventListener('click', () => setThemeMode((b.getAttribute('data-theme-mode') as 'dark' | 'light' | 'system') ?? 'dark'))
+  }
+  // the moon button pressed by hand: a fixed theme from now on
+  $('#btnTheme').addEventListener('click', (ev) => {
+    if (!ev.isTrusted) return
+    try { window.localStorage.setItem(THEME_KEY, document.documentElement.dataset.theme === 'light' ? 'light' : 'dark') } catch { /* ignore */ }
+    renderThemeChoice()
+  })
+  const mq = window.matchMedia?.('(prefers-color-scheme: light)')
+  mq?.addEventListener('change', () => { if (themeMode() === 'system') applyTheme(systemPrefersLight() ? 'light' : 'dark') })
+  // the persisted theme lands during the boot; Match system wins after it
+  window.setTimeout(() => { if (themeMode() === 'system') applyTheme(systemPrefersLight() ? 'light' : 'dark') }, 1500)
+  $('#aboutLogo').innerHTML = LOGO_SVG
+  void window.purr.app.version().then((v) => {
+    if (typeof v === 'string' && v.trim()) $('#aboutApp').textContent = `purr ${v.trim()}`
+  }, () => undefined)
+  const open = (url: string): void => {
+    void window.purr.win.openExternal(url).then((ok) => { if (!ok) toastFn('That link cannot be opened', '!') }, () => undefined)
+  }
+  $('#btnOpenGuide').addEventListener('click', () => open('https://github.com/axiads/purr/blob/main/docs/guide/index.md'))
+  $('#btnOpenWebsite').addEventListener('click', () => open('https://purr.axiads.com'))
+  $('#btnOpenDataFolder').addEventListener('click', () => {
+    void window.purr.app.openDataFolder().then((ok) => { if (!ok) toastFn('The data folder could not be opened', '!') }, () => undefined)
+  })
 }
 
 /* ---------------- row 49 part 5: the Connections section ----------------
@@ -176,10 +256,10 @@ function renderAll(): void {
     icon-button style, muted, --bad on hover) and the pencil of the Edit
     button; the click opens the confirmation modal, nothing is removed before
     Delete. */
-const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
+export const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
 const PENCIL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
 
-interface ConfirmOpts {
+export interface ConfirmOpts {
   title: string
   text: string
   okLabel: string
@@ -191,7 +271,7 @@ let confirmOkFn: (() => void) | null = null
 /** row 49 part 4: the confirmation modal (#confirmModal in index.html); the
     ok button carries the label the caller names ('Delete', 'Remove',
     'Forget'). Esc and the backdrop close it as Cancel. */
-function openConfirm(opts: ConfirmOpts): void {
+export function openConfirm(opts: ConfirmOpts): void {
   $<HTMLElement>('#confirmTitle').textContent = opts.title
   $<HTMLElement>('#confirmText').textContent = opts.text
   $<HTMLElement>('#confirmOk').textContent = opts.okLabel
@@ -323,8 +403,10 @@ function renderConnections(opts: { keepDrafts?: boolean } = {}): void {
   box.innerHTML = ''
   const { providers, models } = getEngine()
   const manualIds = new Set(settings.endpoints.map((e) => e.id))
-  // the auto-detected providers of the last probe that no manual endpoint covers
-  const autoProviders = providers.filter((p) => !manualIds.has(p.id))
+  // the auto-detected providers of the last probe that no manual endpoint
+  // covers - by id, and (row 82 part 1) by server: an auto-detected address
+  // that a saved or purr-managed connection names is that connection
+  const autoProviders = providers.filter((p) => !manualIds.has(p.id) && !autoCoveredBySaved(p.baseUrl, settings.endpoints))
   for (const ep of settings.endpoints) box.appendChild(buildConnCard(ep, models, false))
   for (const p of autoProviders) box.appendChild(buildConnCard(p, models, true))
   if (settings.endpoints.length === 0 && autoProviders.length === 0) {
@@ -486,6 +568,43 @@ function buildConnCard(provider: ProviderInfo, models: ModelMeta[], isAuto: bool
     statusLine.appendChild(retry)
   }
   card.appendChild(statusLine)
+  // row 82: the server controls on the card of the engine purr manages (the
+  // same block as the model popover: one implementation); any other
+  // connection gets Test, since purr cannot start or stop it
+  const managedId = ctlEngine()
+  if (managedId && provider.id === `purr:${managedId}`) {
+    const ctlHost = document.createElement('div')
+    ctlHost.setAttribute('data-role', 'conn-server-ctl')
+    ctlHost.style.cssText = 'padding:0 2px 4px 24px;'
+    card.appendChild(ctlHost)
+    renderCtlInto(ctlHost, 'connCtl')
+  } else {
+    const test = document.createElement('button')
+    test.className = 'act'
+    test.setAttribute('data-role', 'conn-test')
+    test.style.cssText = 'padding:1px 8px;font-size:10px;flex:none;'
+    test.textContent = 'Test'
+    test.title = 'Check this connection now'
+    test.addEventListener('click', (ev) => {
+      ev.stopPropagation()
+      test.disabled = true
+      status.textContent = 'Testing...'
+      void window.purr.engine.testEndpoint({
+        baseUrl: provider.baseUrl,
+        providerId: provider.id,
+        ...(provider.preset ? { preset: provider.preset } : {}),
+      }).then((r) => {
+        status.textContent = r.online
+          ? `Test: connected - ${r.models.length} model${r.models.length === 1 ? '' : 's'}`
+          : `Test: ${r.reason ?? 'unreachable'}`
+        status.setAttribute('data-test', r.online ? 'ok' : 'failed')
+      }).catch(() => {
+        status.textContent = 'Test: the check failed'
+        status.setAttribute('data-test', 'failed')
+      }).finally(() => { test.disabled = false })
+    })
+    statusLine.appendChild(test)
+  }
   // the models of this provider, expandable inline with the per-model editor
   if (connModelsOpen.has(provider.id)) {
     const panel = document.createElement('div')
@@ -656,7 +775,26 @@ function defaultWizardName(tile: WizardTile, address: string): string {
   return 'My server'
 }
 
-function openConnWizard(editId: string | null): void {
+/** Row 83: the five tiles of the mockup's Add a provider page (the cloud
+    presets and "Other server", which opens the local kinds below it). */
+const PROVIDER_TILES: Array<{ id: string; label: string; logo: string }> = [
+  { id: 'cloud-openai', label: 'OpenAI', logo: 'cloud-openai' },
+  { id: 'cloud-anthropic', label: 'Claude', logo: 'cloud-anthropic' },
+  { id: 'cloud-deepseek', label: 'DeepSeek', logo: 'cloud-deepseek' },
+  { id: 'cloud-openrouter', label: 'OpenRouter', logo: 'cloud-openrouter' },
+  { id: 'server', label: 'Other server', logo: 'other' },
+]
+
+/** Row 83: the confirmation of "Remove connection" on the Edit page. */
+let wizardRemoveAsk = false
+
+function wizardOpenNow(): boolean {
+  return $('#connWizardModal').classList.contains('open')
+}
+
+/** Row 83: Add a provider (editId null) or Edit <connection> - a page of
+    Settings > AI (the old wizard modal, its logic unchanged). */
+export function openConnWizard(editId: string | null): void {
   connEditId = editId
   const ep = editId === null ? null : settings.endpoints.find((e) => e.id === editId) ?? null
   // row 57 part 5b: the key field never starts filled - the renderer has no key
@@ -670,6 +808,7 @@ function openConnWizard(editId: string | null): void {
   wizardKeyRowOpen = false
   wizardPicked = null
   wizardQuery = ''
+  wizardRemoveAsk = false
   if (ep) {
     // Edit: a preset connection opens on its preset's tile; else the tile
     // whose usual address matches, else by kind
@@ -678,15 +817,19 @@ function openConnWizard(editId: string | null): void {
     wizardTileId = byPreset?.id ?? byAddr?.id ?? (ep.kind === 'ollama' ? 'ollama' : 'other')
     wizardStep = 2
   } else {
-    // row 49 part 5: the local engines purr's own probe already found are
-    // checked first - the first one running is preselected (Ollama otherwise)
+    // row 83: nothing is picked until the user picks a tile (the mockup);
+    // "Other server" then preselects the local engine purr's probe found
     wizardTileId = runningWizardTiles(WIZARD_TILES.map((t) => t.id), getEngine().providers)[0] ?? 'ollama'
     wizardStep = 1
   }
-  // a fresh open renders ITS draft: the modal DOM can still hold the values
+  if (!isOpen()) setOpen(true)
+  showSectionRef('ai')
+  $('#connWizardModal').classList.add('open')
+  // a fresh open renders ITS draft: the page DOM can still hold the values
   // of the previous Edit/Add session, and the re-render must not read them
   renderConnWizard(false)
-  $('#connWizardModal').classList.add('open')
+  syncAiPages()
+  $('#settingsMain').scrollTo({ top: 0 })
 }
 
 function closeConnWizard(): void {
@@ -702,24 +845,33 @@ function closeConnWizard(): void {
   wizardQuery = ''
   wizardStep = 1
   wizardTileId = 'ollama'
+  wizardRemoveAsk = false
+  syncAiPages()
 }
 
-/** One labelled column row of step 2 (the old form's .set-row pattern). */
+/** One labelled field of the page (label above, the control below). */
 function wizardFieldRow(labelText: string, input: HTMLElement, extra?: HTMLElement): HTMLElement {
   const row = document.createElement('div')
-  row.className = 'set-row'
-  row.style.cssText = 'flex-direction:column;align-items:stretch;'
-  const lab = document.createElement('span')
-  lab.style.cssText = 'font-size:10px;color:var(--text-3);flex:none;'
+  row.style.cssText = 'margin-bottom:10px;'
+  const lab = document.createElement('label')
+  lab.className = 'st-label'
   lab.textContent = labelText
+  if (input.id) lab.htmlFor = input.id
   row.appendChild(lab)
   const line = document.createElement('div')
-  line.className = 'set-row'
-  line.style.marginTop = '0'
+  line.className = 'st-inline'
+  line.style.flexWrap = 'nowrap'
   line.appendChild(input)
   if (extra) line.appendChild(extra)
   row.appendChild(line)
   return row
+}
+
+/** The recommended model of a cloud key that answered (row 75 picks). */
+function wizardRecommended(): string | null {
+  const tile = wizardTile()
+  if (!tile.preset || wizardTested?.online !== true || wizardTested.models.length === 0) return null
+  return recommendedPickId(tile.preset, liveIdsOf(wizardTested.models)) ?? null
 }
 
 function renderConnWizard(preserveDraft = true): void {
@@ -737,114 +889,132 @@ function renderConnWizard(preserveDraft = true): void {
   }
   body.innerHTML = ''
   foot.innerHTML = ''
-  $<HTMLElement>('#connWizardTitle').textContent = connEditId === null ? 'Add connection' : 'Edit connection'
   const ep = connEditId === null ? null : settings.endpoints.find((e) => e.id === connEditId) ?? null
-  if (wizardStep === 1) {
-    const intro = document.createElement('div')
-    intro.className = 'empty-hint'
-    intro.style.cssText = 'margin-bottom:9px;'
-    intro.textContent = 'What do you run?'
-    body.appendChild(intro)
-    // row 51 part 8: one builder for both tile groups; the local group keeps
-    // the 'Running on this computer' marker, the Cloud group does not have one
-    const buildTile = (t: WizardTile, showRunning: boolean): HTMLElement => {
-      const tile = document.createElement('button')
-      tile.className = 'cw-tile' + (t.id === wizardTileId ? ' active' : '')
-      tile.setAttribute('data-tile', t.id)
-      tile.setAttribute('aria-pressed', t.id === wizardTileId ? 'true' : 'false')
-      const ico = document.createElement('span')
-      ico.className = 'cw-ico'
-      // row 56 part 9: the provider's official logo when its terms allow
-      // it (providerLogos.ts); 'Other' keeps its neutral glyph
-      const logo = providerLogo(t.id)
-      ico.innerHTML = logo ?? t.ico
-      ico.setAttribute('data-logo', logo ? 'official' : 'glyph')
-      const nm = document.createElement('span')
-      nm.className = 'cw-name'
-      nm.textContent = t.label
-      nm.title = t.label
-      if (showRunning) {
-        // row 49 part 5: found by the automatic local check
-        const txt = document.createElement('span')
-        txt.style.cssText = 'display:flex;flex-direction:column;min-width:0;'
-        const hint = document.createElement('span')
-        hint.className = 'cw-running'
-        hint.setAttribute('data-role', 'cw-running')
-        hint.textContent = 'Running on this computer'
-        txt.append(nm, hint)
-        tile.append(ico, txt)
-      } else {
-        tile.append(ico, nm)
-      }
-      tile.addEventListener('click', () => {
-        wizardTileId = t.id
+  $<HTMLElement>('#connWizardTitle').textContent = ep ? `Edit ${ep.label}` : 'Add a provider'
+  $<HTMLElement>('#connWizardSub').textContent = ep
+    ? 'Change the key, the address or the name. Remove takes the connection away; its per-model settings are kept.'
+    : 'Pick one. We fill in the address; you paste the key.'
+  const tile = wizardTile()
+  const serverPicked = !tile.preset
+  // the five tiles (Add only)
+  if (connEditId === null) {
+    const grid = document.createElement('div')
+    grid.className = 'st-tiles'
+    grid.setAttribute('data-role', 'cw-tiles')
+    for (const t of PROVIDER_TILES) {
+      const on = wizardStep === 2 && (t.id === 'server' ? serverPicked : t.id === tile.id)
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'st-tile' + (on ? ' on' : '')
+      b.setAttribute('data-tile', t.id)
+      b.setAttribute('aria-pressed', on ? 'true' : 'false')
+      const logo = document.createElement('span')
+      logo.className = 'st-tile-logo'
+      logo.setAttribute('aria-hidden', 'true')
+      const svg = providerLogo(t.logo)
+      logo.innerHTML = svg ?? WIZARD_TILES.find((x) => x.id === 'other')?.ico ?? ''
+      logo.setAttribute('data-logo', svg ? 'official' : 'glyph')
+      b.append(logo, document.createTextNode(t.label))
+      b.addEventListener('click', () => {
+        if (t.id !== 'server') wizardTileId = t.id
+        else if (!WIZARD_TILES.some((x) => x.id === wizardTileId)) {
+          wizardTileId = runningWizardTiles(WIZARD_TILES.map((x) => x.id), getEngine().providers)[0] ?? 'ollama'
+        }
         wizardStep = 2
+        wizardTested = null
+        wizardSaveState = 'idle'
+        wizardPicked = null
+        wizardDraft = { address: '', name: '', key: '' }
+        renderConnWizard(false)
+      })
+      grid.appendChild(b)
+    }
+    body.appendChild(grid)
+  }
+  if (wizardStep === 1) return
+  const panel = document.createElement('div')
+  panel.className = 'st-card'
+  panel.style.padding = '16px'
+  panel.setAttribute('data-role', 'cw-panel')
+  body.appendChild(panel)
+  // "Other server": the kind of server, as small tiles (the address follows)
+  if (serverPicked) {
+    const lab = document.createElement('div')
+    lab.className = 'st-label'
+    lab.textContent = 'What does it run?'
+    panel.appendChild(lab)
+    const kinds = document.createElement('div')
+    kinds.className = 'st-inline'
+    kinds.style.marginBottom = '12px'
+    kinds.setAttribute('data-role', 'cw-kinds')
+    const running = new Set(runningWizardTiles(WIZARD_TILES.map((t) => t.id), getEngine().providers))
+    for (const t of WIZARD_TILES) {
+      const k = document.createElement('button')
+      k.type = 'button'
+      k.className = 'st-chip sm cw-tile' + (t.id === wizardTileId ? ' on active' : '')
+      k.setAttribute('data-tile', t.id)
+      k.setAttribute('aria-pressed', t.id === wizardTileId ? 'true' : 'false')
+      k.textContent = t.id === 'other' ? 'Other (OpenAI-compatible)' : t.label
+      if (running.has(t.id)) {
+        k.title = 'Running on this computer'
+        k.setAttribute('data-running', '1')
+      }
+      k.addEventListener('click', () => {
+        wizardTileId = t.id
+        wizardTested = null
+        wizardSaveState = 'idle'
+        wizardDraft.address = ''
+        wizardDraft.name = ''
         renderConnWizard()
       })
-      return tile
+      kinds.appendChild(k)
     }
-    const grid = document.createElement('div')
-    grid.className = 'cw-tiles'
-    grid.setAttribute('data-role', 'cw-tiles')
-    const running = new Set(runningWizardTiles(WIZARD_TILES.map((t) => t.id), getEngine().providers))
-    for (const t of WIZARD_TILES) grid.appendChild(buildTile(t, running.has(t.id)))
-    body.appendChild(grid)
-    // row 51 part 8: the second tile group 'Cloud' - OpenAI, Claude
-    // (Anthropic), DeepSeek, OpenRouter; 'Other OpenAI-compatible server'
-    // stays as Custom in the first group
-    const cloudLab = document.createElement('div')
-    cloudLab.className = 'empty-hint'
-    cloudLab.style.cssText = 'margin:10px 0 6px 0;'
-    cloudLab.textContent = 'Cloud'
-    body.appendChild(cloudLab)
-    const cloudGrid = document.createElement('div')
-    cloudGrid.className = 'cw-tiles'
-    cloudGrid.setAttribute('data-role', 'cw-cloud-tiles')
-    for (const t of CLOUD_TILES) cloudGrid.appendChild(buildTile(t, false))
-    body.appendChild(cloudGrid)
-    const cancel = document.createElement('button')
-    cancel.className = 'btn-ghost'
-    cancel.setAttribute('data-role', 'cw-cancel')
-    cancel.textContent = 'Cancel'
-    cancel.addEventListener('click', () => closeConnWizard())
-    foot.appendChild(cancel)
-    return
+    panel.appendChild(kinds)
+    if (running.has(wizardTileId)) {
+      const hint = document.createElement('div')
+      hint.className = 'st-okline'
+      hint.setAttribute('data-role', 'cw-running')
+      hint.style.cssText = 'margin:-4px 0 10px;font-size:12px;'
+      hint.textContent = 'Running on this computer'
+      panel.appendChild(hint)
+    }
   }
-  const tile = wizardTile()
-  // row 51 part 8: a cloud tile's step 2 has NO address - the connection
-  // stores the preset's documented root; only the API key (eye toggle) and
-  // an optional name
+  // row 51 part 8: a cloud tile has NO address - the connection stores the
+  // preset's documented root; only the API key (eye toggle) and the name
   let wizardAddressValue = tile.address
   if (!tile.preset) {
     // address: prefilled, any trailing /v1 stripped automatically (row 49 part 2)
     const addressInput = document.createElement('input')
-    addressInput.className = 'set-input'
+    addressInput.className = 'st-input'
+    addressInput.style.flex = '1'
     addressInput.id = 'cwAddress'
     addressInput.setAttribute('aria-label', 'Server address')
-    addressInput.placeholder = 'http://localhost:1234'
+    addressInput.placeholder = 'http://192.0.2.20:8080'
     addressInput.value = wizardDraft.address || ep?.baseUrl || tile.address
     const stripNow = (): void => {
       addressInput.value = stripTrailingV1(addressInput.value.trim())
     }
     addressInput.addEventListener('blur', stripNow)
-    body.appendChild(wizardFieldRow('Address', addressInput))
+    panel.appendChild(wizardFieldRow('Address', addressInput))
     wizardAddressValue = addressInput.value
   }
   // the API key: for a cloud preset always (the whole step is the key), for a
   // local kind only when the kind usually needs one, the endpoint being
   // edited carries one, or the test answered 401 (show/hide eye)
   const needsKey = tile.keyed || tile.preset !== undefined || wizardKeyRowOpen || ep?.hasKey === true
+  const keyLabel = tile.preset ? `${tile.label} API key` : 'API key'
   // row 57 part 5b: a stored key shows as 'Key set' with Replace / Remove;
   // the key itself never reaches the renderer
   if (needsKey && ep?.hasKey === true && wizardKeyMode !== 'replace') {
     const state = document.createElement('span')
     state.setAttribute('data-role', 'cw-key-state')
-    state.style.cssText = 'flex:1;min-width:0;font-size:12px;color:var(--text-2);'
-    state.textContent = wizardKeyMode === 'remove' ? 'Key will be removed when you save' : 'Key set'
+    state.style.cssText = 'flex:1;min-width:0;font-size:13px;color:var(--st-text-2);'
+    state.textContent = wizardKeyMode === 'remove' ? 'Key will be removed when you save' : 'Key saved'
     const btns = document.createElement('span')
     btns.style.cssText = 'display:flex;gap:6px;flex:none;'
     const replace = document.createElement('button')
-    replace.className = 'act'
+    replace.type = 'button'
+    replace.className = 'st-btn sm'
     replace.setAttribute('data-role', 'cw-key-replace')
     replace.textContent = 'Replace'
     replace.addEventListener('click', () => {
@@ -853,7 +1023,8 @@ function renderConnWizard(preserveDraft = true): void {
       document.querySelector<HTMLInputElement>('#cwKey')?.focus()
     })
     const remove = document.createElement('button')
-    remove.className = 'act'
+    remove.type = 'button'
+    remove.className = 'st-btn ghost sm'
     remove.setAttribute('data-role', wizardKeyMode === 'remove' ? 'cw-key-keep' : 'cw-key-remove')
     remove.textContent = wizardKeyMode === 'remove' ? 'Keep' : 'Remove'
     remove.addEventListener('click', () => {
@@ -861,21 +1032,27 @@ function renderConnWizard(preserveDraft = true): void {
       renderConnWizard()
     })
     btns.append(replace, remove)
-    body.appendChild(wizardFieldRow('API key', state, btns))
+    panel.appendChild(wizardFieldRow(keyLabel, state, btns))
   } else if (needsKey) {
     const keyInput = document.createElement('input')
-    keyInput.className = 'set-input'
+    keyInput.className = 'st-input'
+    keyInput.style.flex = '1'
     keyInput.id = 'cwKey'
     keyInput.type = 'password'
     keyInput.setAttribute('aria-label', 'API key')
-    keyInput.placeholder = 'API key'
+    keyInput.placeholder = ep?.hasKey === true ? 'New API key' : 'Paste the key'
     keyInput.autocomplete = 'off'
     keyInput.value = wizardDraft.key
-    if (ep?.hasKey === true) keyInput.placeholder = 'New API key'
+    // row 83: a pasted cloud key is checked at once ("Key works - N models")
+    if (tile.preset) {
+      keyInput.addEventListener('change', () => {
+        if (keyInput.value.trim() && !wizardTesting && wizardSaveState !== 'testing') void runWizardTest()
+      })
+    }
     const eye = document.createElement('button')
-    eye.className = 'icon-btn'
+    eye.type = 'button'
+    eye.className = 'st-icon-btn'
     eye.id = 'cwEye'
-    eye.style.cssText = 'width:26px;height:26px;flex:none;'
     eye.setAttribute('aria-label', 'Show or hide the key')
     eye.title = 'Show or hide the key'
     const EYE_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'
@@ -887,19 +1064,20 @@ function renderConnWizard(preserveDraft = true): void {
       keyInput.type = shown ? 'text' : 'password'
       eye.innerHTML = shown ? EYE_ON : EYE_OFF
     })
-    body.appendChild(wizardFieldRow('API key', keyInput, eye))
+    panel.appendChild(wizardFieldRow(keyLabel, keyInput, eye))
   }
   // name: prefilled from the kind/host
   const nameInput = document.createElement('input')
-  nameInput.className = 'set-input'
+  nameInput.className = 'st-input'
+  nameInput.style.flex = '1'
   nameInput.id = 'cwName'
   nameInput.setAttribute('aria-label', 'Connection name')
   nameInput.placeholder = 'Name'
   nameInput.value = wizardDraft.name || ep?.label || defaultWizardName(tile, wizardAddressValue)
-  body.appendChild(wizardFieldRow('Name', nameInput))
+  panel.appendChild(wizardFieldRow('Name', nameInput))
   // row 58 part 4: any edit of a field ends a failed attempt - the button
   // turns back into Save (updated in place, the focus stays in the field)
-  for (const el of body.querySelectorAll<HTMLInputElement>('#cwAddress, #cwKey, #cwName')) {
+  for (const el of panel.querySelectorAll<HTMLInputElement>('#cwAddress, #cwKey, #cwName')) {
     el.addEventListener('input', () => {
       if (wizardSaveState !== 'failed') return
       wizardSaveState = 'idle'
@@ -907,23 +1085,23 @@ function renderConnWizard(preserveDraft = true): void {
       if (btn) paintWizardSave(btn)
     })
   }
-  // the plain-words answer line under the fields, and 'Test' as a small
-  // link-style action (row 58 part 4) for people who want to check first
+  // the plain-words answer line, and 'Test' as a small link-style action
   const testRow = document.createElement('div')
-  testRow.className = 'set-row'
+  testRow.className = 'st-inline'
   const testLine = document.createElement('span')
   testLine.className = 'cw-test-line'
   testLine.id = 'cwTestLine'
-  testLine.style.cssText = 'flex:1;min-width:0;'
+  testLine.style.cssText = 'flex:1;min-width:0;font-size:12.5px;'
   const testBtn = document.createElement('button')
+  testBtn.type = 'button'
   testBtn.id = 'cwTest'
+  testBtn.className = 'st-link sm'
   testBtn.setAttribute('data-role', 'cw-test-link')
-  testBtn.style.cssText = 'flex:none;background:transparent;border:none;padding:0;font-size:11.5px;color:var(--accent);cursor:pointer;text-decoration:underline;'
   testBtn.textContent = 'Test'
   testBtn.disabled = wizardTesting || wizardSaveState === 'testing'
   testBtn.addEventListener('click', () => { void runWizardTest() })
   testRow.append(testLine, testBtn)
-  body.appendChild(testRow)
+  panel.appendChild(testRow)
   if (wizardTesting) {
     testLine.textContent = 'Testing...'
   } else if (wizardTested !== null) {
@@ -931,39 +1109,71 @@ function renderConnWizard(preserveDraft = true): void {
     testLine.textContent = t.text
     testLine.classList.add(t.cls)
   }
-  // row 75: a cloud connection that answered shows its model choice here,
-  // the recommended picks first as cards, then 'All models'
+  // row 75: a cloud key that answered: the recommended pick is what Save
+  // uses; the other picks stay one click away
   if (tile.preset && wizardTested?.online === true && wizardTested.models.length > 0) {
-    body.appendChild(buildWizardModels(tile.preset, wizardTested.models))
+    const more = document.createElement('details')
+    more.className = 'st-details'
+    more.setAttribute('data-role', 'cw-models-more')
+    if (wizardPicked !== null || wizardQuery) more.open = true
+    const sum = document.createElement('summary')
+    sum.textContent = 'Choose another model'
+    more.append(sum, buildWizardModels(tile.preset, wizardTested.models))
+    panel.appendChild(more)
   }
-  // the foot: Edit has only Cancel; the Add wizard's step 2 has Back too;
-  // then the ONE Save (row 58 part 4)
-  const cancel = document.createElement('button')
-  cancel.className = 'btn-ghost'
-  cancel.setAttribute('data-role', 'cw-cancel')
-  cancel.textContent = 'Cancel'
-  cancel.addEventListener('click', () => closeConnWizard())
-  const spacer = document.createElement('span')
-  spacer.style.cssText = 'flex:1;'
+  // Edit: Remove connection, with its inline confirmation
+  if (ep) {
+    const rm = document.createElement('div')
+    rm.className = 'st-inline'
+    rm.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid var(--border);'
+    if (wizardRemoveAsk) {
+      rm.innerHTML = `<span class="st-confirm-text">Delete connection "${escHtml(ep.label)}"? Its per-model settings are kept and come back if you add it again.</span>`
+      const yes = document.createElement('button')
+      yes.type = 'button'
+      yes.className = 'st-btn danger sm'
+      yes.setAttribute('data-role', 'cw-remove-yes')
+      yes.textContent = 'Delete'
+      yes.addEventListener('click', () => {
+        const id = ep.id
+        const label = ep.label
+        closeConnWizard()
+        void persist({ ...settings, endpoints: settings.endpoints.filter((x) => x.id !== id) }, `Connection deleted: ${label}`).then(() => {
+          connModelsOpen.delete(id)
+          renderConnections()
+          void refreshEndpointStatuses()
+          aiRender()
+        })
+      })
+      const no = document.createElement('button')
+      no.type = 'button'
+      no.className = 'st-btn ghost'
+      no.textContent = 'Keep'
+      no.addEventListener('click', () => { wizardRemoveAsk = false; renderConnWizard() })
+      rm.append(yes, no)
+    } else {
+      const del = document.createElement('button')
+      del.type = 'button'
+      del.className = 'st-btn ghost'
+      del.setAttribute('data-role', 'cw-remove')
+      del.textContent = 'Remove connection'
+      del.addEventListener('click', () => { wizardRemoveAsk = true; renderConnWizard() })
+      rm.appendChild(del)
+    }
+    panel.appendChild(rm)
+  }
+  // the foot: the ONE Save (row 58 part 4), Cancel back to AI
   const save = document.createElement('button')
+  save.type = 'button'
   save.id = 'cwSave'
   paintWizardSave(save)
   save.addEventListener('click', () => { void onWizardSave() })
-  if (connEditId === null) {
-    const back = document.createElement('button')
-    back.className = 'btn-ghost'
-    back.setAttribute('data-role', 'cw-back')
-    back.textContent = 'Back'
-    back.addEventListener('click', () => {
-      wizardStep = 1
-      wizardSaveState = 'idle'
-      wizardTested = null
-      renderConnWizard()
-    })
-    foot.append(back, cancel, spacer, save)
-  } else {
-    foot.append(cancel, spacer, save)
-  }
+  const cancel = document.createElement('button')
+  cancel.type = 'button'
+  cancel.className = 'st-btn big ghost'
+  cancel.setAttribute('data-role', 'cw-cancel')
+  cancel.textContent = 'Cancel'
+  cancel.addEventListener('click', () => closeConnWizard())
+  foot.append(save, cancel)
 }
 
 /** Row 75: the wizard's model choice for a cloud connection that answered:
@@ -1022,8 +1232,10 @@ function buildWizardModels(preset: ProviderPreset, models: EndpointTestResult['m
     primary 'Save', disabled 'Testing...', or secondary 'Save anyway'. */
 function paintWizardSave(btn: HTMLButtonElement): void {
   const failed = wizardSaveState === 'failed'
-  btn.className = failed ? 'btn-ghost' : 'btn-primary'
-  btn.textContent = wizardSaveState === 'testing' ? 'Testing...' : failed ? 'Save anyway' : 'Save'
+  btn.className = failed ? 'st-btn big' : 'st-btn big primary'
+  // row 83: a new cloud key that answered saves and uses its model at once
+  const useName = connEditId === null ? (wizardPicked ?? wizardRecommended()) : wizardPicked
+  btn.textContent = wizardSaveState === 'testing' ? 'Testing...' : failed ? 'Save anyway' : useName ? `Save and use ${useName}` : 'Save'
   btn.disabled = wizardSaveState === 'testing' || wizardTesting
   btn.setAttribute('data-state', wizardSaveState)
   btn.setAttribute('aria-busy', wizardSaveState === 'testing' ? 'true' : 'false')
@@ -1065,7 +1277,7 @@ async function onWizardSave(): Promise<void> {
   renderConnWizard()
   const res = await testWizardInputs()
   // Cancel / Escape while the test ran: nothing more to do
-  if (!$('#connWizardModal').classList.contains('open') || wizardSaveState !== 'testing') return
+  if (!wizardOpenNow() || wizardSaveState !== 'testing') return
   if (res === null) {
     wizardSaveState = 'idle'
     renderConnWizard()
@@ -1077,10 +1289,7 @@ async function onWizardSave(): Promise<void> {
     // row 75: a new cloud connection shows its model choice (the picks as
     // cards, the Recommended one selected) before it is saved; the next
     // Save confirms. A choice already on screen saves at once.
-    if (wizardTile().preset && connEditId === null && !choiceShown && res.models.length > 0) {
-      renderConnWizard()
-      return
-    }
+    void choiceShown
     await saveConnWizard(true)
     return
   }
@@ -1097,6 +1306,8 @@ function wizardTestText(res: EndpointTestResult): { cls: string; text: string } 
   if (res.online) {
     const n = res.models.length
     if (n === 0) return { cls: 'ok', text: 'Connected - no models listed' }
+    const rec = wizardRecommended()
+    if (wizardTile().preset) return { cls: 'ok', text: `Key works · ${n} model${n === 1 ? '' : 's'} available${rec ? ` · recommended: ${rec}` : ''}` }
     const first = res.models[0]
     const ctx = first.contextLength !== undefined ? ` (${ctxK(first.contextLength)} context)` : ''
     return { cls: 'ok', text: `Connected - ${n} model${n === 1 ? '' : 's'}: ${first.name}${ctx}` }
@@ -1188,7 +1399,7 @@ async function runWizardTest(): Promise<void> {
   renderConnWizard()
   const res = await testWizardInputs()
   wizardTesting = false
-  if (!$('#connWizardModal').classList.contains('open')) return
+  if (!wizardOpenNow()) return
   wizardTested = res
   // the server answered 401: the key row shows itself now
   if (res && !res.online && res.reason === 'key rejected') wizardKeyRowOpen = true
@@ -1284,6 +1495,7 @@ async function saveConnWizard(tested: boolean): Promise<void> {
   renderConnections()
   // row 46 part 1: the live status map follows the new endpoint right away
   void refreshEndpointStatuses()
+  aiRender()
 }
 
 /* ---------------- row 03: memoria automata ---------------- */
@@ -1318,55 +1530,114 @@ async function loadMemoryFacts(): Promise<void> {
   }
 }
 
+/** row 83: the fact under the inline "Delete this fact? Delete / Keep" */
+let memoryConfirm: string | null = null
+let projectName: (id: string) => string | null = () => null
+
 function renderMemory(): void {
   const p = currentProject()
   const projChip = $<HTMLButtonElement>('#memFilterProject')
   projChip.textContent = p ? p.name : 'Project'
   projChip.disabled = p === null
+  projChip.title = p ? `The facts of ${p.name}` : 'Open a project chat to see its facts'
   const chips: Array<[string, 'all' | 'global' | 'project']> = [
     ['#memFilterAll', 'all'],
     ['#memFilterGlobal', 'global'],
     ['#memFilterProject', 'project'],
   ]
-  for (const [sel, f] of chips) $(sel).classList.toggle('primary', f === memoryFilter)
+  for (const [sel, f] of chips) {
+    $(sel).classList.toggle('on', f === memoryFilter)
+    $(sel).classList.toggle('primary', f === memoryFilter)
+    $(sel).setAttribute('aria-pressed', f === memoryFilter ? 'true' : 'false')
+  }
+  $<HTMLInputElement>('#setMemoryAuto').checked = settings.memoryAuto !== false
   const box = $('#settingsMemory')
   box.innerHTML = ''
   $<HTMLElement>('#memCount').textContent = `${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
   if (memoryFacts.length === 0) {
     const hint = document.createElement('div')
-    hint.className = 'empty-hint'
-    hint.textContent = 'No memory facts yet.'
+    hint.className = 'st-empty empty-hint'
+    hint.textContent = 'Nothing here yet. Say "remember that..." in a chat, or let purr learn from longer chats.'
     box.appendChild(hint)
     return
   }
   for (const f of memoryFacts) {
     const row = document.createElement('div')
-    row.className = 'ep-row'
+    row.className = 'st-item tight ep-row'
+    row.setAttribute('data-fact', f.id)
     const name = document.createElement('span')
     name.className = 'ep-name'
+    name.style.cssText = 'flex:1 1 280px;min-width:0;font-size:13.5px;color:var(--text);white-space:normal;'
     name.textContent = f.fact
-    name.title = f.fact
-    const scopeBadge = document.createElement('span')
-    scopeBadge.className = 'm-badge'
-    scopeBadge.textContent = f.scope === 'global' ? 'global' : 'project'
-    const srcBadge = document.createElement('span')
-    srcBadge.className = 'm-badge'
-    // row 42 part 18: the source badge reads 'manual' for an explicit save
-    // (remember_fact or an explicit chat request); the STORED value stays
-    // 'explicit' (a name stored data already holds is never renamed in place)
-    srcBadge.textContent = f.source === 'auto' ? 'auto' : 'manual'
-    srcBadge.title = f.source === 'auto' ? 'Extracted from a session' : 'Saved on an explicit request (remember_fact or plain chat)'
-    // row 49 part 4: the trash icon + the confirmation modal; the fact is
-    // removed only on Delete (Forget)
-    const del = buildTrashButton(
-      'mem-remove',
-      'Forget this fact',
-      { title: 'Forget fact', text: 'Forget this memory fact? purr will no longer use it.', okLabel: 'Forget' },
-      () => { void forgetMemoryFact(f.id) },
-    )
-    row.append(name, scopeBadge, srcBadge, del)
+    const scope = document.createElement('span')
+    const global = f.scope === 'global'
+    scope.className = 'st-pill scope' + (global ? ' muted' : '')
+    scope.setAttribute('data-role', 'mem-scope')
+    scope.textContent = global ? 'Global' : `Project: ${projectName(f.scope) ?? (currentProject()?.id === f.scope ? currentProject()?.name : null) ?? 'a project'}`
+    // row 42 part 18: the source stays readable (manual / auto) as the tip
+    scope.title = f.source === 'auto' ? 'Learned from a chat' : 'Saved on an explicit request (remember_fact or plain chat)'
+    row.append(name, scope)
+    if (memoryConfirm === f.id) {
+      const wrap = document.createElement('span')
+      wrap.className = 'st-confirm'
+      wrap.setAttribute('data-role', 'mem-confirm')
+      wrap.innerHTML = '<span class="st-confirm-text">Delete this fact?</span>'
+      const yes = document.createElement('button')
+      yes.type = 'button'
+      yes.className = 'st-btn danger sm'
+      yes.setAttribute('data-role', 'mem-confirm-yes')
+      yes.textContent = 'Delete'
+      yes.addEventListener('click', () => { memoryConfirm = null; void forgetMemoryFact(f.id) })
+      const no = document.createElement('button')
+      no.type = 'button'
+      no.className = 'st-btn ghost sm'
+      no.setAttribute('data-role', 'mem-confirm-no')
+      no.textContent = 'Keep'
+      no.addEventListener('click', () => { memoryConfirm = null; renderMemory() })
+      wrap.append(yes, no)
+      row.appendChild(wrap)
+    } else {
+      row.appendChild(inlineTrash('mem-remove', 'Delete fact', () => { memoryConfirm = f.id; renderMemory() }))
+    }
     box.appendChild(row)
   }
+}
+
+/** row 83: the trash button of a row whose delete confirms inline. */
+function inlineTrash(role: string, ariaLabel: string, onAsk: () => void): HTMLElement {
+  const del = document.createElement('button')
+  del.type = 'button'
+  del.className = 'st-icon-btn trash-btn'
+  del.setAttribute('data-role', role)
+  del.setAttribute('aria-label', ariaLabel)
+  del.title = ariaLabel
+  del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>'
+  del.addEventListener('click', (ev) => { ev.stopPropagation(); onAsk() })
+  return del
+}
+
+/** row 83: an inline "question? Yes / Keep" that replaces a row's trash. */
+function inlineConfirm(role: string, question: string, yesLabel: string, onYes: () => void, onNo: () => void): HTMLElement {
+  const wrap = document.createElement('span')
+  wrap.className = 'st-confirm'
+  wrap.setAttribute('data-role', `${role}-confirm`)
+  const q = document.createElement('span')
+  q.className = 'st-confirm-text'
+  q.textContent = question
+  const yes = document.createElement('button')
+  yes.type = 'button'
+  yes.className = 'st-btn danger sm'
+  yes.setAttribute('data-role', `${role}-confirm-yes`)
+  yes.textContent = yesLabel
+  yes.addEventListener('click', (ev) => { ev.stopPropagation(); onYes() })
+  const no = document.createElement('button')
+  no.type = 'button'
+  no.className = 'st-btn ghost sm'
+  no.setAttribute('data-role', `${role}-confirm-no`)
+  no.textContent = 'Keep'
+  no.addEventListener('click', (ev) => { ev.stopPropagation(); onNo() })
+  wrap.append(q, yes, no)
+  return wrap
 }
 
 async function forgetMemoryFact(id: string): Promise<void> {
@@ -1426,88 +1697,99 @@ async function loadSkills(): Promise<void> {
   }
 }
 
+/** row 83: the skill under the inline "Delete its folder?" */
+let skillConfirm: string | null = null
+
 function renderSkills(): void {
   const box = $('#settingsSkills')
   box.innerHTML = ''
   $<HTMLElement>('#skillCount').textContent = `${skills.length} skill${skills.length === 1 ? '' : 's'}`
   if (skills.length === 0 && invalidSkills.length === 0) {
     const hint = document.createElement('div')
-    hint.className = 'empty-hint'
-    hint.textContent = 'No skills found. Add one from a folder, a URL, or create it here.'
+    hint.className = 'st-empty empty-hint'
+    hint.textContent = 'No skills yet. Add one below: from a link, from a folder, or write it here.'
     box.appendChild(hint)
     return
   }
+  const project = currentProject()
   for (const s of skills) {
     const row = document.createElement('div')
-    row.className = 'ep-row'
+    row.className = 'st-item ep-row'
     row.setAttribute('data-skill', s.name)
+    const text = document.createElement('div')
+    text.className = 'st-item-text'
+    const head = document.createElement('div')
+    head.className = 'st-name sm'
     const name = document.createElement('span')
     name.className = 'ep-name'
+    name.style.cssText = 'font-size:14px;color:var(--text);'
     name.textContent = s.name
-    name.title = s.name
-    // row 46 part 3: the description on the row itself (muted, ellipsised;
-    // the full text stays reachable as the hover title)
-    const desc = document.createElement('span')
-    desc.style.cssText = 'font-size:10.5px;color:var(--text-3);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-    desc.textContent = s.description
-    desc.title = s.description
     const badge = document.createElement('span')
-    badge.className = 'm-badge'
-    badge.textContent = s.scope
-    // row 46 part 3: the source badge (folder/url/created, QUESTIONS.md 4)
-    const srcBadge = document.createElement('span')
-    srcBadge.className = 'm-badge'
-    srcBadge.textContent = s.source ?? 'folder'
-    srcBadge.title = s.source === 'url' ? 'Added from a URL' : s.source === 'created' ? 'Created in Settings' : 'Imported from a folder'
+    badge.className = 'st-pill badge' + (s.scope === 'global' ? ' muted' : '')
+    badge.setAttribute('data-role', 'skill-scope')
+    badge.textContent = s.scope === 'global' ? 'Global' : `Project${project ? `: ${project.name}` : ''}`
+    // row 46 part 3: the source (folder / url / created) stays as the tip
+    badge.title = s.source === 'url' ? 'Added from a link' : s.source === 'created' ? 'Created in Settings' : 'Added from a folder'
+    head.append(name, badge)
+    const desc = document.createElement('div')
+    desc.className = 'st-line'
+    desc.textContent = s.description
+    text.append(head, desc)
     const toggle = document.createElement('input')
     toggle.type = 'checkbox'
+    toggle.className = 'st-switch'
+    toggle.setAttribute('role', 'switch')
     toggle.checked = s.enabled
     toggle.setAttribute('aria-label', `Enable skill ${s.name}`)
     toggle.addEventListener('change', () => {
       void toggleSkillEnabled(s, toggle.checked)
     })
     const open = document.createElement('button')
-    open.className = 'act'
+    open.type = 'button'
+    open.className = 'st-btn ghost'
     open.setAttribute('data-role', 'skill-open')
     open.textContent = 'Open folder'
     open.addEventListener('click', () => {
       void openSkillFolder(s)
     })
-    row.append(name, desc, badge, srcBadge, toggle, open)
-    // row 46 part 3 (QUESTIONS.md 5): Remove is for the global skills only;
-    // a project skill lives in the user's repository folder. Row 49 part 4:
-    // the trash icon + the confirmation modal replace the row 47 inline
-    // confirm - the removal deletes the global skill folder from disk, so it
-    // is never one click.
+    row.append(text, toggle, open)
+    // row 46 part 3: Remove is for the global skills only (a project skill
+    // lives in the user's repository folder); row 83: inline confirmation
     if (s.scope === 'global') {
-      const del = buildTrashButton(
-        'skill-remove',
-        `Remove skill ${s.name}`,
-        { title: 'Remove skill', text: `Remove the skill "${s.name}"? Its folder is deleted from disk.`, okLabel: 'Remove' },
-        () => { void removeSkill(s) },
-      )
-      row.append(del)
+      if (skillConfirm === s.name) {
+        row.append(inlineConfirm('skill', 'Delete its folder?', 'Remove', () => { skillConfirm = null; void removeSkill(s) }, () => { skillConfirm = null; renderSkills() }))
+      } else {
+        row.append(inlineTrash('skill-remove', `Remove ${s.name}`, () => { skillConfirm = s.name; renderSkills() }))
+      }
     }
     box.appendChild(row)
   }
   // invalid skills: listed with the reason, never in the prompt (§6)
   for (const inv of invalidSkills) {
     const row = document.createElement('div')
-    row.className = 'ep-row'
+    row.className = 'st-item ep-row'
     row.setAttribute('data-skill-invalid', inv.folder ?? '')
-    const name = document.createElement('span')
-    name.className = 'ep-name'
-    name.textContent = inv.folder ?? '(unnamed folder)'
-    name.title = inv.dir
+    const text = document.createElement('div')
+    text.className = 'st-item-text'
+    const head = document.createElement('div')
+    head.className = 'st-name sm'
+    head.textContent = inv.folder ?? '(unnamed folder)'
+    head.title = inv.dir
     const badge = document.createElement('span')
-    badge.className = 'm-badge'
+    badge.className = 'st-pill badge warn'
     badge.textContent = 'invalid'
-    badge.title = inv.error
-    const why = document.createElement('span')
-    why.style.cssText = 'font-size:10.5px;color:var(--text-3);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-    why.textContent = inv.error
-    why.title = inv.error
-    row.append(name, badge, why)
+    head.appendChild(badge)
+    const why = document.createElement('div')
+    why.className = 'st-line'
+    why.style.color = 'var(--warn)'
+    why.textContent = `Not loaded: ${inv.error}. Fix it or remove the skill.`
+    text.append(head, why)
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.className = 'st-switch'
+    toggle.disabled = true
+    toggle.setAttribute('aria-label', `Skill ${inv.folder ?? ''} is not loaded`)
+    row.append(text, toggle)
     box.appendChild(row)
   }
 }
@@ -1559,18 +1841,23 @@ async function importSkillFolder(): Promise<void> {
 /* ---------------- row 46 part 3: Add skill (folder / URL / create) ---------------- */
 
 /** which Add-skill block is open right now (renderer UI state only) */
-let skillAddMode: 'none' | 'url' | 'create' = 'none'
+let skillAddMode: 'url' | 'folder' | 'create' = 'url'
 /** the fetched From-URL preview awaiting the user's Install click */
 let skillUrlPreview: { previewId: string; name: string; description: string; skillText: string; files: { path: string; size: number }[]; url: string } | null = null
 
-function setSkillAddMode(mode: 'none' | 'url' | 'create'): void {
-  skillAddMode = mode
-  $<HTMLElement>('#skillUrlBlock').style.display = mode === 'url' ? '' : 'none'
-  $<HTMLElement>('#skillCreateBlock').style.display = mode === 'create' ? '' : 'none'
-  $<HTMLElement>('#skillCreateBodyRow').style.display = mode === 'create' ? '' : 'none'
-  // review-1 F1: the Create skill / Cancel row shows with the Create new block
-  $<HTMLElement>('#skillCreateActions').style.display = mode === 'create' ? '' : 'none'
-  if (mode !== 'url') {
+/** row 83: the three tabs of Add a skill (From a link / From a folder /
+    Create one); 'none' (an old caller) means the link tab. */
+function setSkillAddMode(mode: 'none' | 'url' | 'folder' | 'create'): void {
+  skillAddMode = mode === 'none' ? 'url' : mode
+  $<HTMLElement>('#skillUrlBlock').style.display = skillAddMode === 'url' ? '' : 'none'
+  $<HTMLElement>('#skillFolderBlock').style.display = skillAddMode === 'folder' ? '' : 'none'
+  $<HTMLElement>('#skillCreateBlock').style.display = skillAddMode === 'create' ? '' : 'none'
+  for (const b of document.querySelectorAll<HTMLElement>('[data-skill-tab]')) {
+    const on = b.getAttribute('data-skill-tab') === skillAddMode
+    b.classList.toggle('on', on)
+    b.setAttribute('aria-selected', on ? 'true' : 'false')
+  }
+  if (skillAddMode !== 'url' || mode === 'none') {
     skillUrlPreview = null
     renderSkillUrlPreview()
   }
@@ -1589,47 +1876,15 @@ function renderSkillUrlPreview(): void {
   }
   box.style.display = ''
   actions.style.display = ''
-  const head = document.createElement('div')
-  head.className = 'ep-row'
-  const name = document.createElement('span')
-  name.className = 'ep-name'
-  name.textContent = skillUrlPreview.name
-  name.title = skillUrlPreview.name
-  const desc = document.createElement('span')
-  desc.style.cssText = 'font-size:10.5px;color:var(--text-3);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-  desc.textContent = skillUrlPreview.description
-  desc.title = skillUrlPreview.description
-  const srcBadge = document.createElement('span')
-  srcBadge.className = 'm-badge'
-  srcBadge.textContent = 'url'
-  const filesBadge = document.createElement('span')
-  filesBadge.className = 'm-badge'
-  filesBadge.textContent = `${skillUrlPreview.files.length} file${skillUrlPreview.files.length === 1 ? '' : 's'}`
-  head.append(name, desc, srcBadge, filesBadge)
-  box.appendChild(head)
-  const fileList = document.createElement('div')
-  fileList.setAttribute('data-role', 'skill-url-files')
-  fileList.style.cssText = 'padding:2px 2px 4px 20px;'
-  for (const f of skillUrlPreview.files) {
-    const r = document.createElement('div')
-    r.className = 'set-row'
-    r.style.marginTop = '2px'
-    const p = document.createElement('span')
-    p.style.cssText = 'font-size:10.5px;color:var(--text-2);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);'
-    p.textContent = f.path
-    p.title = f.path
-    const sz = document.createElement('span')
-    sz.className = 'm-badge'
-    sz.textContent = `${f.size} B`
-    r.append(p, sz)
-    fileList.appendChild(r)
-  }
-  box.appendChild(fileList)
-  const pre = document.createElement('div')
-  pre.setAttribute('data-role', 'skill-url-text')
-  pre.style.cssText = 'font-family:var(--mono);font-size:10px;color:var(--text-3);white-space:pre-wrap;max-height:140px;overflow:auto;padding:2px 2px 4px 20px;'
-  pre.textContent = skillUrlPreview.skillText
-  box.appendChild(pre)
+  const n = skillUrlPreview.files.length
+  box.innerHTML = `<div style="margin-top:12px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
+    <div class="st-name sm ep-row" style="padding:0;"><span class="ep-name" style="font-size:14px;color:var(--text);flex:none;">${escHtml(skillUrlPreview.name)}</span> <span class="st-pill badge muted">${n} file${n === 1 ? '' : 's'}</span></div>
+    <div class="st-line" style="margin-top:4px;">${escHtml(skillUrlPreview.description)} Checked: ${n === 1 ? 'one file' : `${n} files`}, all inside the skill folder.</div>
+    <details class="st-details"><summary>Files and SKILL.md</summary>
+      <div data-role="skill-url-files" class="st-log">${skillUrlPreview.files.map((f) => `${escHtml(f.path)}  ${f.size} B`).join('\n')}</div>
+      <div data-role="skill-url-text" class="st-log">${escHtml(skillUrlPreview.skillText)}</div>
+    </details>
+  </div>`
 }
 
 async function fetchSkillFromUrl(): Promise<void> {
@@ -1739,20 +1994,17 @@ function renderProtectedFolders(): void {
   const box = $('#settingsProtected')
   if (!box) return
   const list = settings.protectedFolders ?? []
-  $<HTMLElement>('#protectedCount').textContent = `${list.length} folder${list.length === 1 ? '' : 's'}`
+  $<HTMLElement>('#protectedCount').textContent = list.length ? `· ${list.length} folder${list.length === 1 ? '' : 's'} added` : ''
   box.innerHTML = ''
-  if (list.length === 0) {
-    const hint = document.createElement('div')
-    hint.className = 'empty-hint'
-    hint.textContent = 'No extra folders yet. The defaults (~/.ssh, ~/.gnupg, browser profiles, keyrings, purr\'s data) always apply; add absolute paths here on top.'
-    box.appendChild(hint)
-    return
-  }
+  box.style.display = list.length ? '' : 'none'
+  if (list.length === 0) return
   for (const p of list) {
     const row = document.createElement('div')
     row.className = 'ep-row'
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0;'
     const name = document.createElement('span')
-    name.className = 'ep-name'
+    name.className = 'ep-name mono-sm'
+    name.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere;color:var(--st-text-2);'
     name.textContent = p
     name.title = p
     const del = buildTrashButton(
@@ -1771,97 +2023,197 @@ function renderProtectedFolders(): void {
   }
 }
 
+/** row 83: the server under the inline delete confirmation, the one whose
+    Edit panel is open, and the last Test answer per server */
+let mcpConfirm: string | null = null
+let mcpEditOpen: string | null = null
+const mcpTestText = new Map<string, string>()
+
+function mcpStateOf(cfg: McpServerConfig, status: McpServerStatus | undefined): { text: string; cls: string } {
+  if (!cfg.enabled) return { text: 'Off', cls: 'muted' }
+  if (status?.connected) return { text: 'Running', cls: 'ok' }
+  if (status?.error) return { text: 'Error', cls: 'bad' }
+  return { text: 'Starts when needed', cls: 'muted' }
+}
+
 function renderMcp(): void {
   const box = $('#settingsMcp')
   box.innerHTML = ''
   const servers = settings.mcpServers ?? []
-  $<HTMLElement>('#mcpCount').textContent = `${servers.length} server${servers.length === 1 ? '' : 's'} · ${mcpEnabledToolCount()}/${MCP_TOOLS_CAP} tools`
+  $<HTMLElement>('#mcpCount').textContent = `${servers.length} server${servers.length === 1 ? '' : 's'} · ${mcpEnabledToolCount()}/${MCP_TOOLS_CAP} tools on`
   if (servers.length === 0) {
     const hint = document.createElement('div')
-    hint.className = 'empty-hint'
-    hint.textContent = 'No MCP servers. Add one below: servers you add may reach the network themselves; purr itself sends nothing new.'
+    hint.className = 'st-empty empty-hint'
+    hint.textContent = 'No servers yet. Add one below.'
     box.appendChild(hint)
     return
   }
   for (const cfg of servers) {
     const status = mcpStatus.find((s) => s.id === cfg.id)
     const row = document.createElement('div')
-    row.className = 'ep-row'
+    row.className = 'st-item ep-row'
     row.setAttribute('data-mcp-id', cfg.id)
-    const dot = document.createElement('span')
-    dot.className = 'ep-dot' + (status?.connected ? ' on' : '')
-    dot.title = status?.connected ? 'Connected' : (status?.error ?? 'Not connected')
+    const text = document.createElement('div')
+    text.className = 'st-item-text'
+    const head = document.createElement('div')
+    head.className = 'st-name sm'
     const name = document.createElement('span')
     name.className = 'ep-name'
+    name.style.cssText = 'font-size:14px;color:var(--text);'
     name.textContent = cfg.name
-    name.title = cfg.transport === 'stdio' ? `${cfg.command ?? ''} ${(cfg.args ?? []).join(' ')}`.trim() : (cfg.url ?? '')
-    const badge = document.createElement('span')
-    badge.className = 'm-badge'
-    badge.textContent = cfg.transport
-    row.append(dot, name, badge)
+    const st = mcpStateOf(cfg, status)
+    const pill = document.createElement('span')
+    pill.className = `st-pill badge ${st.cls}`
+    pill.setAttribute('data-role', 'mcp-state')
+    pill.textContent = st.text
+    pill.title = status?.error ?? ''
+    head.append(name, pill)
     if (cfg.trusted) {
-      const trustBadge = document.createElement('span')
-      trustBadge.className = 'm-badge'
-      trustBadge.textContent = 'trusted'
-      trustBadge.title = 'Trusted: read-only tools skip the confirmation'
-      row.append(trustBadge)
+      const trust = document.createElement('span')
+      trust.className = 'st-pill badge muted'
+      trust.textContent = 'trusted'
+      trust.title = 'Trusted: read-only tools skip the confirmation'
+      head.append(trust)
     }
-    const toolsBtn = document.createElement('button')
-    toolsBtn.className = 'act'
-    toolsBtn.setAttribute('data-role', 'mcp-tools')
-    toolsBtn.setAttribute('aria-expanded', mcpToolsOpen === cfg.id ? 'true' : 'false')
-    toolsBtn.textContent = `Tools (${(cfg.enabledTools ?? []).length})`
-    toolsBtn.addEventListener('click', () => {
+    const cmd = document.createElement('div')
+    cmd.className = 'st-line mono-sm'
+    cmd.textContent = cfg.transport === 'stdio' ? `${cfg.command ?? ''} ${(cfg.args ?? []).join(' ')}`.trim() : (cfg.url ?? '')
+    text.append(head, cmd)
+    const tested = mcpTestText.get(cfg.id)
+    if (tested) {
+      const tl = document.createElement('div')
+      tl.className = 'st-note'
+      tl.setAttribute('data-role', 'mcp-test-line')
+      tl.style.marginTop = '3px'
+      tl.textContent = tested
+      text.appendChild(tl)
+    }
+    const mk = (label: string, role: string, expanded: boolean | null, fn: () => void): HTMLButtonElement => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'st-btn ghost'
+      b.setAttribute('data-role', role)
+      if (expanded !== null) b.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+      b.textContent = label
+      b.addEventListener('click', fn)
+      return b
+    }
+    const toolsBtn = mk(`Tools (${(cfg.enabledTools ?? []).length})`, 'mcp-tools', mcpToolsOpen === cfg.id, () => {
       mcpToolsOpen = mcpToolsOpen === cfg.id ? null : cfg.id
       renderMcp()
     })
-    const logBtn = document.createElement('button')
-    logBtn.className = 'act'
-    logBtn.setAttribute('data-role', 'mcp-log')
-    logBtn.setAttribute('aria-expanded', mcpLogOpen === cfg.id ? 'true' : 'false')
-    logBtn.textContent = 'Log'
-    logBtn.addEventListener('click', () => {
-      mcpLogOpen = mcpLogOpen === cfg.id ? null : cfg.id
+    const testBtn = mk('Test', 'mcp-test', null, () => { void testMcpServer(cfg) })
+    const editBtn = mk('Edit', 'mcp-edit', mcpEditOpen === cfg.id, () => {
+      mcpEditOpen = mcpEditOpen === cfg.id ? null : cfg.id
+      mcpSecretReplacing = null
       renderMcp()
     })
-    // row 49 part 4: the trash icon + the confirmation modal; the server is
-    // removed only on Delete
-    const del = buildTrashButton(
-      'mcp-remove',
-      `Remove MCP server ${cfg.name}`,
-      { title: 'Delete MCP server', text: `Delete MCP server "${cfg.name}"? Its tools are no longer available to the agent.`, okLabel: 'Delete' },
-      () => {
+    row.append(text, toolsBtn, testBtn, editBtn)
+    if (mcpConfirm === cfg.id) {
+      row.append(inlineConfirm('mcp', 'Delete this server?', 'Delete', () => {
+        mcpConfirm = null
         void persist(
           { ...settings, mcpServers: servers.filter((x) => x.id !== cfg.id) },
           `MCP server removed: ${cfg.name}`,
         ).then(async () => {
           if (mcpToolsOpen === cfg.id) mcpToolsOpen = null
           if (mcpLogOpen === cfg.id) mcpLogOpen = null
-          if (mcpSecretsOpen === cfg.id) mcpSecretsOpen = null
+          if (mcpEditOpen === cfg.id) mcpEditOpen = null
           await loadMcpStatus()
           renderMcp()
         })
-      },
-    )
-    // row 59 part 1: the stored env (stdio) / headers (http): names only,
-    // 'set' with Replace / Remove; values stay in main
-    const secretCount = (cfg.transport === 'http' ? cfg.headersSet : cfg.envSet)?.length ?? 0
-    const secretsBtn = document.createElement('button')
-    secretsBtn.className = 'act'
-    secretsBtn.setAttribute('data-role', 'mcp-secrets')
-    secretsBtn.setAttribute('aria-expanded', mcpSecretsOpen === cfg.id ? 'true' : 'false')
-    secretsBtn.textContent = `${cfg.transport === 'http' ? 'Headers' : 'Env'} (${secretCount})`
-    secretsBtn.addEventListener('click', () => {
-      mcpSecretsOpen = mcpSecretsOpen === cfg.id ? null : cfg.id
-      mcpSecretReplacing = null
+      }, () => { mcpConfirm = null; renderMcp() }))
+    } else {
+      row.append(inlineTrash('mcp-remove', `Remove ${cfg.name}`, () => { mcpConfirm = cfg.id; renderMcp() }))
+    }
+    box.appendChild(row)
+    if (mcpEditOpen === cfg.id) box.appendChild(buildMcpEditPanel(cfg, status))
+    if (mcpToolsOpen === cfg.id) box.appendChild(buildMcpToolsPanel(cfg, status))
+  }
+}
+
+/** row 83: Test reads the server's state again (main starts an enabled
+    server that is not running yet) and says what it found. */
+async function testMcpServer(cfg: McpServerConfig): Promise<void> {
+  mcpTestText.set(cfg.id, 'Testing...')
+  renderMcp()
+  await loadMcpStatus()
+  const st = mcpStatus.find((x) => x.id === cfg.id)
+  const n = st?.tools.length ?? 0
+  mcpTestText.set(cfg.id, st?.connected
+    ? `Test: connected · ${n} tool${n === 1 ? '' : 's'} listed`
+    : `Test: not connected${st?.error ? ` · ${st.error}` : ''}`)
+  renderMcp()
+}
+
+/** row 83: Edit - the command (or address), the trust, the stored env /
+    headers (names only, write-only values) and the server's log. */
+function buildMcpEditPanel(cfg: McpServerConfig, status: McpServerStatus | undefined): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.className = 'st-card st-grid'
+  wrap.setAttribute('data-role', 'mcp-edit-panel')
+  wrap.setAttribute('data-mcp-id', cfg.id)
+  const cmdLab = document.createElement('label')
+  cmdLab.className = 'st-label'
+  cmdLab.textContent = cfg.transport === 'stdio' ? 'Command (runs on this computer)' : 'Address (http)'
+  const cmdIn = document.createElement('input')
+  cmdIn.className = 'st-input wide mono'
+  cmdIn.setAttribute('data-role', 'mcp-edit-command')
+  cmdIn.value = cfg.transport === 'stdio' ? `${cfg.command ?? ''} ${(cfg.args ?? []).join(' ')}`.trim() : (cfg.url ?? '')
+  cmdLab.appendChild(cmdIn)
+  const trust = document.createElement('label')
+  trust.className = 'st-check'
+  const trustBox = document.createElement('input')
+  trustBox.type = 'checkbox'
+  trustBox.checked = cfg.trusted === true
+  trustBox.setAttribute('data-role', 'mcp-edit-trusted')
+  trust.append(trustBox, document.createTextNode(' I trust this server (its read-only tools run without asking)'))
+  const enabled = document.createElement('label')
+  enabled.className = 'st-check'
+  const enBox = document.createElement('input')
+  enBox.type = 'checkbox'
+  enBox.checked = cfg.enabled
+  enBox.setAttribute('data-role', 'mcp-edit-enabled')
+  enabled.append(enBox, document.createTextNode(' On (the agent can use its tools)'))
+  const save = document.createElement('button')
+  save.type = 'button'
+  save.className = 'st-btn primary'
+  save.setAttribute('data-role', 'mcp-edit-save')
+  save.textContent = 'Save'
+  save.addEventListener('click', () => {
+    const raw = cmdIn.value.trim()
+    let patch: Partial<McpServerConfig>
+    if (cfg.transport === 'stdio') {
+      const parts = raw.split(/\s+/).filter(Boolean)
+      if (parts.length === 0) { toastFn('A stdio server needs a command', '!'); return }
+      patch = { command: parts[0], args: parts.slice(1) }
+    } else {
+      if (!/^https?:\/\/\S+$/i.test(raw)) { toastFn('An http server URL must start with http:// or https://', '!'); return }
+      patch = { url: raw }
+    }
+    const servers = settings.mcpServers ?? []
+    void persist({ ...settings, mcpServers: servers.map((c) => (c.id === cfg.id ? { ...c, ...patch, trusted: trustBox.checked, enabled: enBox.checked } : c)) }, `MCP server saved: ${cfg.name}`).then(async () => {
+      await loadMcpStatus()
       renderMcp()
     })
-    row.append(toolsBtn, secretsBtn, logBtn, del)
-    box.appendChild(row)
-    if (mcpSecretsOpen === cfg.id) box.appendChild(buildMcpSecretsPanel(cfg))
-    if (mcpToolsOpen === cfg.id) box.appendChild(buildMcpToolsPanel(cfg, status))
-    if (mcpLogOpen === cfg.id) box.appendChild(buildMcpLogPanel(status))
-  }
+  })
+  const saveRow = document.createElement('div')
+  saveRow.className = 'st-inline'
+  saveRow.appendChild(save)
+  const secLab = document.createElement('div')
+  secLab.className = 'st-label'
+  secLab.style.marginTop = '6px'
+  secLab.textContent = cfg.transport === 'http' ? 'Headers (stored only on this computer)' : 'Environment (stored only on this computer)'
+  const logDetails = document.createElement('details')
+  logDetails.className = 'st-details'
+  if (mcpLogOpen === cfg.id) logDetails.open = true
+  logDetails.addEventListener('toggle', () => { mcpLogOpen = logDetails.open ? cfg.id : (mcpLogOpen === cfg.id ? null : mcpLogOpen) })
+  const sum = document.createElement('summary')
+  sum.setAttribute('data-role', 'mcp-log')
+  sum.textContent = 'Log'
+  logDetails.append(sum, buildMcpLogPanel(status))
+  wrap.append(cmdLab, enabled, trust, saveRow, secLab, buildMcpSecretsPanel(cfg), logDetails)
+  return wrap
 }
 
 /** The per-tool checkbox panel of one server: opt-in (checked = the agent may
@@ -2102,9 +2454,7 @@ function parseEnvLines(text: string): { ok: true; env: Record<string, string> } 
 
 async function addMcpServer(): Promise<void> {
   const nameInput = $<HTMLInputElement>('#setMcpName')
-  const transportSel = $<DropdownRoot>('#setMcpTransport')
   const commandInput = $<HTMLInputElement>('#setMcpCommand')
-  const argsInput = $<HTMLInputElement>('#setMcpArgs')
   const envInput = $<HTMLTextAreaElement>('#setMcpEnv')
   const trustedInput = $<HTMLInputElement>('#setMcpTrusted')
   const servers = settings.mcpServers ?? []
@@ -2121,8 +2471,12 @@ async function addMcpServer(): Promise<void> {
     toastFn(`Server limit reached: at most ${MCP_SERVERS_CAP} MCP servers`, '!')
     return
   }
-  const transport = transportSel.value === 'http' ? 'http' : 'stdio'
-  const command = commandInput.value.trim()
+  // row 83: one field - an http(s) address is an http server, anything else
+  // a command line (the program, then its arguments)
+  const typed = commandInput.value.trim()
+  const transport = /^https?:\/\//i.test(typed) ? 'http' : 'stdio'
+  const words = typed.split(/\s+/).filter(Boolean)
+  const command = transport === 'http' ? typed : (words[0] ?? '')
   if (transport === 'stdio') {
     if (!command) {
       toastFn('A stdio server needs a command', '!')
@@ -2137,7 +2491,7 @@ async function addMcpServer(): Promise<void> {
     toastFn(parsedEnv.error, '!')
     return
   }
-  const args = argsInput.value.trim() === '' ? [] : argsInput.value.trim().split(/\s+/)
+  const args = transport === 'stdio' ? words.slice(1) : []
   const cfg: McpServerConfig = {
     // 'mcp-' + random, never from the name (the name is editable)
     id: `mcp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -2151,7 +2505,6 @@ async function addMcpServer(): Promise<void> {
   await persist({ ...settings, mcpServers: [...servers, cfg] }, `MCP server added: ${name}`)
   nameInput.value = ''
   commandInput.value = ''
-  argsInput.value = ''
   envInput.value = ''
   trustedInput.checked = false
   await loadMcpStatus()
@@ -2644,8 +2997,6 @@ const AGENT_PRESETS = [
   { btnId: 'Fast', label: 'Fast and autonomous', permMode: 'auto-accept', maxStepsCode: 60, fetchUrls: true },
 ] as const
 
-/** the 'Advanced' disclosure of the Agent section (UI state only) */
-let agentAdvancedOpen = false
 
 function activeAgentPreset(): (typeof AGENT_PRESETS)[number] | null {
   return AGENT_PRESETS.find((p) =>
@@ -2661,8 +3012,10 @@ function renderPermModeChoice(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('#setPermModeRow button[data-perm]')) {
     const on = btn.dataset.perm === settings.permMode
     const bypass = btn.dataset.perm === 'bypass'
+    // row 83: the mockup's segmented choice; Bypass on shows in amber
+    btn.classList.toggle('on', on)
+    btn.classList.toggle('warn', on && bypass)
     btn.classList.toggle('primary', on && !bypass)
-    btn.style.cssText = on && bypass ? 'color:var(--warn);background:var(--warn-soft);border-color:var(--warn);' : ''
     btn.setAttribute('aria-checked', on ? 'true' : 'false')
   }
 }
@@ -2673,9 +3026,11 @@ function renderAgentPresets(): void {
     const btn = document.getElementById(`presetAgent${p.btnId}`)
     if (!btn) continue
     const on = active?.btnId === p.btnId
+    btn.classList.toggle('on', on)
     btn.classList.toggle('primary', on)
     btn.setAttribute('aria-pressed', on ? 'true' : 'false')
   }
+  // the highlighted card says it; the state stays readable for assistive tech
   $<HTMLElement>('#agentPresetState').textContent = active ? active.label : 'Custom'
 }
 
@@ -2722,11 +3077,34 @@ function wireForm(): void {
     })
   }
 
-  // row 49 part 6c: the 'Advanced' disclosure (reserve + divisor), collapsed
-  $('#btnAgentAdvanced').addEventListener('click', () => {
-    agentAdvancedOpen = !agentAdvancedOpen
-    $<HTMLElement>('#agentAdvancedBody').style.display = agentAdvancedOpen ? '' : 'none'
-    $('#btnAgentAdvanced').setAttribute('aria-expanded', agentAdvancedOpen ? 'true' : 'false')
+  // row 49 part 6c / row 83: the 'Advanced' disclosure (a <details>)
+  const advDetails = $<HTMLDetailsElement>('#agentAdvanced')
+  advDetails.addEventListener('toggle', () => {
+    $('#btnAgentAdvanced').setAttribute('aria-expanded', advDetails.open ? 'true' : 'false')
+  })
+  $('#btnAgentAdvanced').setAttribute('aria-expanded', 'false')
+
+  // row 62 part 2 / row 83: '+ Add folder' shows the path field
+  $('#btnShowAddProtected').addEventListener('click', () => {
+    const row = $<HTMLElement>('#protectedAddRow')
+    const show = row.style.display === 'none'
+    row.style.display = show ? '' : 'none'
+    $('#btnShowAddProtected').setAttribute('aria-expanded', show ? 'true' : 'false')
+    if (show) $<HTMLInputElement>('#setProtectedPath').focus()
+  })
+  $<HTMLInputElement>('#setProtectedPath').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); $('#btnAddProtected').click() }
+  })
+
+  // row 83: Memory > Remember things automatically (main gates the extraction)
+  $<HTMLInputElement>('#setMemoryAuto').addEventListener('change', () => {
+    const onNow = $<HTMLInputElement>('#setMemoryAuto').checked
+    void persist({ ...settings, memoryAuto: onNow }, onNow ? 'purr remembers lasting facts from longer chats' : 'purr no longer learns facts by itself')
+  })
+  // row 83 (row 84 backend): About > Open purr when you log in
+  $<HTMLInputElement>('#setOpenAtLogin').addEventListener('change', () => {
+    const onNow = $<HTMLInputElement>('#setOpenAtLogin').checked
+    void persist({ ...settings, openAtLogin: onNow }, onNow ? 'purr opens when you log in' : 'purr no longer opens when you log in')
   })
 
   // row 58 part 2: the three-way permission choice (replaces the row 42
@@ -2863,28 +3241,46 @@ function wireForm(): void {
     })
   }
 
+  // row 83: Restore defaults confirms inline (Reset all settings? Reset / Cancel)
+  const askDefaults = (show: boolean): void => {
+    $<HTMLElement>('#restoreDefaultsAsk').style.display = show ? '' : 'none'
+    $<HTMLElement>('#btnSettingsDefaultsAsk').style.display = show ? 'none' : ''
+  }
+  $('#btnSettingsDefaultsAsk').addEventListener('click', () => askDefaults(true))
+  $('#btnSettingsDefaultsCancel').addEventListener('click', () => askDefaults(false))
   $('#btnSettingsDefaults').addEventListener('click', () => {
+    askDefaults(false)
     // renderAll dupa salvare: "Restore defaults" trebuie sa vada si campul de
     // prompt caut la default, nu doar setarile din spate
-    void persist(structuredCloneSafe(DEFAULT_SETTINGS), 'Defaults restored').then(() => renderAll())
+    void persist(structuredCloneSafe(DEFAULT_SETTINGS), 'Defaults restored').then(async () => {
+      renderAll()
+      await loadMcpStatus()
+      renderMcp()
+      aiRender()
+    })
   })
 }
 
+/** Row 83: opens the settings on a section (and, for AI, a page). */
+export function openSettingsAt(section: string): void {
+  if (!isOpen()) setOpen(true)
+  showSectionRef(section)
+}
+
 /**
- * Initializeaza popover-ul: butonul din header-ul sidebar-ului stang
- * (clasa .icon-btn), inchiderea pe butoane si in afara popover-ului.
+ * The settings modal: the gear button opens it, the Close button (X), Esc
+ * and a click outside close it.
  */
 export function initSettingsView(opts: {
   onChange: (s: Settings) => void
   toast: Toast
   /** row 03: the current session's project (id + name) for the memory chips */
   currentProject?: () => { id: string; name: string } | null
-  /** row 15: the last probe's providers + models for the models block, read
-      lazily at render time (the popover renders on open); no new IPC channel */
+  /** row 83: a project's name by id (the memory facts' scope pills) */
+  projectName?: (id: string) => string | null
+  /** row 15: the last probe's providers + models (connections, model editor) */
   getEngine?: () => { providers: ProviderInfo[]; models: ModelMeta[] }
-  /** row 25: the current session's project rootFolder (null without a
-      project), read lazily at render time: the skills discovery takes the
-      project's .purr/skills from it (addendum 2) */
+  /** row 25: the current session's project rootFolder (project skills) */
   getProjectRoot?: () => string | null
   /** row 75: selects a model for a connection the wizard just saved */
   selectConnectionModel?: (providerId: string, explicit: string | null, auto: boolean) => Promise<void>
@@ -2892,6 +3288,7 @@ export function initSettingsView(opts: {
   notify = opts.onChange
   toastFn = opts.toast
   if (opts.currentProject) currentProject = opts.currentProject
+  if (opts.projectName) projectName = opts.projectName
   if (opts.getEngine) getEngine = opts.getEngine
   if (opts.getProjectRoot) getProjectRoot = opts.getProjectRoot
   if (opts.selectConnectionModel) selectConnectionModel = opts.selectConnectionModel
@@ -2902,18 +3299,16 @@ export function initSettingsView(opts: {
     setOpen(!isOpen())
   })
   $('#btnSettingsPopClose').addEventListener('click', () => setOpen(false))
-  // row 42 part 17: Esc closes the settings modal (the old popover had no
-  // Escape handler at all; the row requires the close button and Esc).
-  // Row 49 part 4: the confirmation closes first, then the wizard.
+  // Esc: the confirmation first, then the Add a provider page, then the modal
   document.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape') return
     if ($('#confirmModal').classList.contains('open')) { closeConfirm(); return }
-    if ($('#connWizardModal').classList.contains('open')) { closeConnWizard(); return }
-    if (isOpen()) setOpen(false)
+    if (!isOpen()) return
+    if (wizardOpenNow()) { closeConnWizard(); return }
+    setOpen(false)
   })
-  // row 42 part 17: the section nav - the selected section shows on the
-  // right, scrolling on its own; the choice is renderer UI state (not
-  // persisted), General shows first
+  // the section menu: the selected section shows on the right, scrolling on
+  // its own; renderer UI state only, AI first
   const navItems = [...pop().querySelectorAll<HTMLElement>('.set-nav-item')]
   const showSection = (id: string): void => {
     for (const item of navItems) {
@@ -2924,66 +3319,35 @@ export function initSettingsView(opts: {
     for (const panel of [...pop().querySelectorAll<HTMLElement>('.set-section')]) {
       panel.style.display = panel.dataset.sectionPanel === id ? '' : 'none'
     }
+    $('#settingsMain').scrollTo({ top: 0 })
   }
+  showSectionRef = showSection
   for (const item of navItems) {
-    item.addEventListener('click', () => showSection(item.dataset.section ?? 'general'))
+    item.addEventListener('click', () => {
+      const id = item.dataset.section ?? 'ai'
+      // the AI item always lands on the AI main page
+      if (id === 'ai') {
+        if (wizardOpenNow()) closeConnWizard()
+        aiShowMain()
+      }
+      showSection(id)
+    })
   }
-  showSection('general')
-  document.addEventListener('click', (ev) => {
-    const target = ev.target as Node
-    if (!isOpen()) return
-    // composedPath is fixed at dispatch: a click whose handler re-rendered its
-    // own button (the models block's Edit) still counts as inside the popover
-    // although the button is detached by the time the event reaches document
-    const path = ev.composedPath()
-    // row 49: the wizard and the confirmation are body-level modals of their
-    // own; their clicks (and their backdrop closes) never count as "outside" -
-    // including the click whose own handler (Cancel, Delete) closed the modal
-    // in this same dispatch, which would otherwise find it closed below
-    if ($('#confirmModal').classList.contains('open') || $('#connWizardModal').classList.contains('open')
-      || path.includes($('#confirmModal')) || path.includes($('#connWizardModal'))) return
-    if (path.includes(pop()) || pop().contains(target) || button().contains(target)) return
-    setOpen(false)
+  showSection('ai')
+  // a click on the backdrop (outside the modal) closes it
+  pop().addEventListener('click', (ev) => {
+    if (ev.target === pop() && !$('#confirmModal').classList.contains('open')) setOpen(false)
   })
-
-  // row 34 (B): the custom dropdowns replace the native selects of the form;
-  // the roots keep the ids the rest of the code (and the tests) query. Row 49
-  // part 5 removed the endpoint-kind dropdown with the inline form - the
-  // wizard's tiles pick the kind now.
-  const mcpTransportDD = createDropdown({
-    id: 'setMcpTransport',
-    ariaLabel: 'MCP server transport',
-    options: [{ value: 'stdio', label: 'stdio' }, { value: 'http', label: 'http' }],
-    value: 'stdio',
-  })
-  const mcpCommand = $('#setMcpCommand')
-  mcpCommand.parentElement?.insertBefore(mcpTransportDD, mcpCommand)
+  $('#connWizardBack').addEventListener('click', () => closeConnWizard())
 
   wireForm()
   wireMemory()
-  // row 46 part 3: 'Import skill folder' becomes 'Add skill' - the dropdown
-  // component as a menu with the three options (the first entry is the
-  // button's own label and selects nothing)
-  const addSkillDD = createDropdown({
-    id: 'btnAddSkill',
-    ariaLabel: 'Add skill',
-    options: [
-      { value: '', label: 'Add skill' },
-      { value: 'folder', label: 'From folder' },
-      { value: 'url', label: 'From URL' },
-      { value: 'create', label: 'Create new' },
-    ],
-    value: '',
-    onChange: (v) => {
-      // review-1 F3: a menu, not a select - the button keeps reading
-      // 'Add skill' after a pick, and the same option can be picked again
-      addSkillDD.value = ''
-      if (v === 'folder') void importSkillFolder()
-      else if (v === 'url') setSkillAddMode('url')
-      else if (v === 'create') setSkillAddMode('create')
-    },
-  })
-  $('#addSkillSlot').replaceWith(addSkillDD)
+  wireAbout()
+  // row 83: the three tabs of Add a skill
+  for (const b of document.querySelectorAll<HTMLElement>('[data-skill-tab]')) {
+    b.addEventListener('click', () => setSkillAddMode((b.getAttribute('data-skill-tab') as 'url' | 'folder' | 'create') ?? 'url'))
+  }
+  $('#btnSkillFolder').addEventListener('click', () => { void importSkillFolder() })
   // row 49 part 4: the confirmation modal (Cancel / backdrop / Esc close it)
   $('#confirmCancel').addEventListener('click', () => closeConfirm())
   $('#confirmOk').addEventListener('click', () => {
@@ -2994,10 +3358,6 @@ export function initSettingsView(opts: {
   $('#confirmModal').addEventListener('click', (ev) => {
     if (ev.target === $('#confirmModal')) closeConfirm()
   })
-  // row 49 part 5: the wizard's backdrop closes it
-  $('#connWizardModal').addEventListener('click', (ev) => {
-    if (ev.target === $('#connWizardModal')) closeConnWizard()
-  })
   $('#btnSkillUrlFetch').addEventListener('click', () => { void fetchSkillFromUrl() })
   $<HTMLInputElement>('#setSkillUrl').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); void fetchSkillFromUrl() }
@@ -3006,33 +3366,44 @@ export function initSettingsView(opts: {
   $('#btnSkillUrlCancel').addEventListener('click', () => {
     skillUrlPreview = null
     $<HTMLInputElement>('#setSkillUrl').value = ''
-    setSkillAddMode('none')
+    renderSkillUrlPreview()
   })
   $('#btnSkillCreate').addEventListener('click', () => { void createSkillFromForm() })
-  $('#btnSkillCreateCancel').addEventListener('click', () => setSkillAddMode('none'))
+  $('#btnSkillCreateCancel').addEventListener('click', () => {
+    $<HTMLInputElement>('#setSkillName').value = ''
+    $<HTMLInputElement>('#setSkillDesc').value = ''
+    $<HTMLTextAreaElement>('#setSkillBody').value = ''
+  })
   // row 26: the Add server action (the name field also commits on Enter)
   $('#btnAddMcp').addEventListener('click', () => { void addMcpServer() })
   $<HTMLInputElement>('#setMcpName').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); void addMcpServer() }
+  })
+  // row 83: Settings > AI (aiSection.ts)
+  initAiSection({
+    toast: (m, i) => toastFn(m, i),
+    getSettings: () => settings,
+    persist: (patch, message) => persist({ ...settings, ...patch }, message),
+    openProvider: (id) => openConnWizard(id),
+    isOpen,
   })
   void window.purr.settings.get().then((s) => {
     settings = s
     notify(settings)
   })
 
-  // row 49 part 1: main.ts wires the model picker's 'Connect a cloud API' action (row 57 part 3)
-  // here - the settings open on Connections with the wizard open
   return {
-    // row 49 part 5: the cards read the live engine state (getEngine) at render
-    // time; this re-renders them while the settings are open so the status
-    // line follows the probe (the model name + context once the engine learns
-    // them, the dot once a server answers)
+    // the cards read the live engine state at render time; this follows the
+    // probe while the settings are open
     onEngineUpdate: () => {
-      if (isOpen()) renderConnections()
+      if (isOpen()) {
+        renderConnections({ keepDrafts: true })
+        aiRender()
+      }
     },
+    // row 49 part 1 / row 83: 'Connect a cloud API' opens Settings > AI >
+    // Add a provider
     openConnectionsAdd: () => {
-      setOpen(true)
-      showSection('general')
       openConnWizard(null)
     },
   }

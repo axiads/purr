@@ -31,6 +31,7 @@
  */
 import { registerHooks } from 'node:module'
 import { strict as assert } from 'node:assert'
+import { homedir } from 'node:os'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -117,7 +118,8 @@ writeFileSync(storeFile, JSON.stringify({
     { id: 's-old', title: 'Old', files: [join(oldOutside, 'a.txt')], messages: [], workFolder: oldWork, created: 1 },
     { id: 's-proj', title: 'In project', files: [], messages: [], workFolder: null, projectId: 'proj-old', created: 2 },
   ],
-  settings: { modelsDir: oldModels },
+  // computerAccess off: these checks are about the record, not the switch (on by default since 0.1.4)
+  settings: { modelsDir: oldModels, computerAccess: false },
   projects: [{ id: 'proj-old', name: 'Old project', rootFolder: oldProject, createdAt: 1 }],
   migrations: ['v1-to-v2', 'v2-to-v3'],
 }, null, 2))
@@ -285,13 +287,15 @@ await check('59/2c: the migration runs exactly once: a later edit of the file is
 await check('59/2c: a fresh profile gets the marker with its first write, so nothing it saves later is migrated', async () => {
   rmSync(storeFile, { force: true })
   assert.equal(await store.loadState(), null)
-  assert.deepEqual(store.getApprovals(), { roots: [], files: [] })
+  // 0.1.4: Computer access is on by default, so a fresh profile approves home and nothing else
+  const H = { roots: [homedir()], files: [] }
+  assert.deepEqual(store.getApprovals(), H)
   await store.saveState({ version: 3, theme: 'dark', selectedModel: null, currentId: 'n', sessions: [{ id: 'n', title: 'n', files: [], messages: [], workFolder: injected3, created: 5 }] })
   const disk = readStore()
   assert.ok(disk.migrations.includes(approvals.MIGRATION_APPROVALS))
-  assert.deepEqual(disk.approvals, { roots: [], files: [] })
+  assert.deepEqual(disk.approvals, H)
   await store.loadState()
-  assert.deepEqual(store.getApprovals(), { roots: [], files: [] }, 'the fresh profile was migrated')
+  assert.deepEqual(store.getApprovals(), H, 'the fresh profile was migrated')
   assert.equal(await readAllowed(join(injected3, 'a.txt')), false)
   assert.equal(await writable(join(injected3, 'out.csv')), false)
 })

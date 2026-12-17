@@ -482,7 +482,7 @@ await check('57/5b: a stored key never follows its connection to another host; a
 await check('57/5b: the renderer never reads a key: no apiKey read in the renderer, the wizard shows Key set with Replace / Remove', () => {
   const sv = src('src/renderer/src/settingsView.ts')
   assert.ok(!/\.apiKey\b(?!\s*=)/.test(sv.replace(/next\.apiKey = apiKey/g, '')), 'the renderer reads an apiKey')
-  assert.match(sv, /'Key set'/)
+  assert.match(sv, /'Key saved'/) // row 83: the mockup's wording
   assert.match(sv, /'cw-key-replace'/)
   assert.match(sv, /'cw-key-remove'/)
   assert.match(sv, /next\.clearKey = true/)

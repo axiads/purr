@@ -43,6 +43,7 @@ import { unapprovedModelsDirMessage } from './modelsDir'
 import { normalizeTuningOverrides, tuneBasalt, tuneLlamaCpp, tuneOllama, tuneStrata, tuningPreviewFor } from './tuning'
 import { saveTuningOverrides, tuningOverridesFor } from './tuningStore'
 import { type WarmUpOptions, warmUpSpeed } from './warmup'
+import { adoptEngineBinary, catalogIdForServed, ollamaPulledByPurr, ollamaTagKey, pickedEnginePaths, recordOllamaPull, recordStrataInstall, strataInstalledByPurr, strataServedId, type CheckResult } from './installed'
 export { parseCancelPayload, parseDownloadPayload, parseEnginePayload, parseRemovePayload, parseStartPayload, parseStopPayload, parseTuningPayload, parseTuningSetPayload, resolveDownloadTarget } from './managerPayloads'
 export type { DownloadPayload, InstallPayload, RemovePayload, ResolvedDownload, StartPayload, TuningPayload, TuningSetPayload } from './managerPayloads'
 export { PROGRESS_MIN_INTERVAL_MS, ProgressThrottler } from './progressThrottler'
@@ -175,6 +176,11 @@ export interface SetupManagerDeps {
   warmUp?: (opts: WarmUpOptions) => Promise<number | null>
   /** row 69: how often the macOS Ollama step looks for the user's install; default 3 s */
   ollamaInstallPollMs?: number
+  /** row 82: STRATA_DATA_DIR / STRATA_BIN_DIR / XDG_DATA_HOME for the Strata
+   *  location rule; default process.env (none of it when homeDir is injected) */
+  detectEnv?: Record<string, string | undefined>
+  /** row 82: the timeout of a picked binary's version check; default 15 s */
+  engineCheckTimeoutMs?: number
 }
 
 export interface SetupTaskResult {
@@ -200,6 +206,9 @@ export class SetupManager {
   private strataLaunchedByPurr = false
   private strataLaunchChild: ChildProcess | null = null
   private strataLaunching = false
+  /** row 82: the model each child purr started serves (llama.cpp, Basalt,
+   *  vLLM), so the models list can mark it Running */
+  private readonly loadedModel = new Map<EngineId, string>()
 
   constructor(deps: SetupManagerDeps) {
     this.deps = deps
@@ -408,6 +417,11 @@ export class SetupManager {
       homeDir: this.deps.homeDir ?? homedir(),
       ...(this.deps.pathEnv !== undefined ? { pathEnv: this.deps.pathEnv } : {}),
       ...(this.deps.localAppData !== undefined ? { localAppData: this.deps.localAppData } : {}),
+      // row 82: the binaries the user picked, the Strata installers'
+      // documented data/bin dirs and whether purr's own Strata install ran
+      pickedPaths: pickedEnginePaths(this.deps.enginesDir),
+      env: this.detectEnv(),
+      strataByPurr: strataInstalledByPurr(this.deps.enginesDir),
     })
     // Motoarele pornite de purr traiesc pe porturi dinamice (llamacpp/basalt/
     // vllm); detectEngines sondeaza doar porturile fixe ale lui ollama/strata,
@@ -430,6 +444,18 @@ export class SetupManager {
     const strata = statuses.find((s) => s.id === 'strata')
     if (strata && this.strataLaunchedByPurr === true) strata.startedByPurr = true
     return statuses
+  }
+
+  /** row 82: the environment the Strata location rule reads. The tests
+   *  (homeDir injected) never see the real machine's variables. */
+  private detectEnv(): Record<string, string | undefined> {
+    if (this.deps.detectEnv) return this.deps.detectEnv
+    if (this.deps.homeDir !== undefined) return { XDG_DATA_HOME: this.deps.xdgDataHome }
+    return {
+      STRATA_DATA_DIR: process.env['STRATA_DATA_DIR'],
+      STRATA_BIN_DIR: process.env['STRATA_BIN_DIR'],
+      XDG_DATA_HOME: this.deps.xdgDataHome ?? process.env['XDG_DATA_HOME'],
+    }
   }
 
   private hardware(): Promise<HardwareReport> {
@@ -544,6 +570,9 @@ export class SetupManager {
                 : engineInput === 'basalt'
                   ? await installBasalt(opts)
                   : await installVllm(opts)
+        // row 82 part 5: the Strata installer puts the CLI in Strata's own
+        // standard location (detected as 'system'); purr remembers it ran it
+        if (engineInput === 'strata') recordStrataInstall(this.deps.enginesDir)
         this.logTo(rec.taskId, `installed ${result.binary}`)
         this.emit(rec.taskId, kind, 'done', { message: `${engineInput} ${result.version} installed` })
       } catch (e) {
@@ -559,24 +588,34 @@ export class SetupManager {
   private async waitForSystemOllama(rec: TaskRecord, hardware: HardwareReport, signal: AbortSignal): Promise<string> {
     const pollMs = this.deps.ollamaInstallPollMs ?? 3000
     let announced = false
-    for (;;) {
-      if (signal.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' })
-      const ollama = (await this.detectWithRunner(hardware)).find((x) => x.id === 'ollama')
-      if (ollama && ollama.installed !== 'none' && ollama.binary) return ollama.binary
-      if (!announced) {
-        announced = true
-        this.emit(rec.taskId, rec.kind, 'install', {
-          message: OLLAMA_DARWIN_MESSAGE,
-          stage: 'Waiting for Ollama: install it from ollama.com; this step goes on by itself when it is installed',
-          indeterminate: true,
-          waitingForUser: true,
-          openUrl: OLLAMA_DOWNLOAD_URL,
+    // row 85 (F10): ONE abort listener for the whole wait (the wait can last
+    // hours; one listener per 3 s poll piled up on the signal)
+    let wake: () => void = () => undefined
+    const onAbort = (): void => wake()
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      for (;;) {
+        if (signal.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' })
+        const ollama = (await this.detectWithRunner(hardware)).find((x) => x.id === 'ollama')
+        if (ollama && ollama.installed !== 'none' && ollama.binary) return ollama.binary
+        if (!announced) {
+          announced = true
+          this.emit(rec.taskId, rec.kind, 'install', {
+            message: OLLAMA_DARWIN_MESSAGE,
+            stage: 'Waiting for Ollama: install it from ollama.com; this step goes on by itself when it is installed',
+            indeterminate: true,
+            waitingForUser: true,
+            openUrl: OLLAMA_DOWNLOAD_URL,
+          })
+        }
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) { resolve(); return }
+          const t = setTimeout(resolve, pollMs)
+          wake = () => { clearTimeout(t); resolve() }
         })
       }
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, pollMs)
-        signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
-      })
+    } finally {
+      signal.removeEventListener('abort', onAbort)
     }
   }
 
@@ -669,12 +708,15 @@ export class SetupManager {
           })
         },
       })
+      // row 82: an Ollama tag purr pulled is purr's to remove later
+      recordOllamaPull(this.deps.enginesDir, source.tag, true)
     } catch (e) {
       if ((e as Error)?.name === 'AbortError' || signal.aborted) {
         // §8: "User cancels an Ollama pull -> request aborted; the manager
         // shows the partial state from /api/tags" (row: pick-ul randului)
         try {
-          const names = await listOllamaModels(base)
+          // row 85 (F09): a wedged server must not keep the task 'running'
+          const names = await listOllamaModels(base, AbortSignal.timeout(3000))
           this.emit(rec.taskId, kind, 'cancelled', {
             message: `Pull cancelled; models in Ollama now: ${names.length > 0 ? names.join(', ') : 'none'}`,
           })
@@ -784,6 +826,15 @@ export class SetupManager {
 
   private async startOllama(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
     if (this.runner.busy('ollama')) {
+      // row 82: 'Use' on an installed model while purr's Ollama runs
+      // switches the connection to that model; nothing restarts
+      const run = this.runner.get('ollama')
+      const name = modelId ? this.ollamaModelName(modelId) : null
+      if (run && !run.stopping && name) {
+        this.connecting(rec)
+        await this.registerEndpoint({ id: 'purr:ollama', kind: 'ollama', baseUrl: run.baseUrl, label: 'purr Ollama' }, name, { engine: 'ollama', modelId: modelId ?? null })
+        return { message: `Using ${name} on the Ollama server purr started` }
+      }
       throw new Error('Ollama is already started by purr; stop it first')
     }
     this.emit(rec.taskId, rec.kind, 'start', { message: 'Checking for an Ollama server on the port' })
@@ -963,6 +1014,7 @@ export class SetupManager {
       modelName,
       { engine: 'llamacpp', modelId },
     )
+    this.loadedModel.set('llamacpp', modelId)
     const speed = await this.warmUpNote('llamacpp', engine.baseUrl, apiKey, modelName)
     return { message: `llama-server is running at ${engine.baseUrl}${doneNotes(retryNote, speed)}` }
   }
@@ -1039,13 +1091,16 @@ export class SetupManager {
     if (this.strataLaunching) {
       throw new Error('strata is already being launched by purr; wait for it')
     }
-    const statuses = await this.engineStatuses()
-    const status = statuses.find((s) => s.id === 'strata')
-    if (!status || !status.binary || status.installed === 'none') {
-      throw new Error('strata is not installed; install it first (setup:install strata)')
-    }
+    // row 85 (F05): check and set with no await in between; a second start
+    // that arrives during engineStatuses below is refused, never a second
+    // untracked `strata launch`
     this.strataLaunching = true
     try {
+      const statuses = await this.engineStatuses()
+      const status = statuses.find((s) => s.id === 'strata')
+      if (!status || !status.binary || status.installed === 'none') {
+        throw new Error('strata is not installed; install it first (setup:install strata)')
+      }
       const port = this.strataPort()
       // Row 70 (partea 1): tuning pentru masina + model (flag-urile din
       // TERMINAL_LAUNCH.md, citate in engineCommands.ts). MTP (--set spec=N)
@@ -1246,6 +1301,7 @@ export class SetupManager {
     }, 'basalt')
     this.connecting(rec)
     await this.registerEndpoint({ id: 'purr:basalt', kind: 'openai', baseUrl: engine.baseUrl, label: 'purr Basalt', apiKey }, alias, { engine: 'basalt', modelId })
+    this.loadedModel.set('basalt', modelId)
     const speed = await this.warmUpNote('basalt', engine.baseUrl, apiKey, alias)
     return { message: `basalt is running at ${engine.baseUrl}${doneNotes(retryNote, speed)}` }
   }
@@ -1263,7 +1319,10 @@ export class SetupManager {
       throw new Error(`Invalid Hugging Face repository id '${modelId}'; expected owner/name`)
     }
     const platform = hardware.platform
-    const vllmBinary = this.deps.vllmBinary ?? resolveVllmBinary(this.deps.enginesDir, platform)
+    // row 82: the vllm the user picked ('Use an existing install...') when
+    // purr's own venv has none
+    const ownVllm = this.deps.vllmBinary ?? resolveVllmBinary(this.deps.enginesDir, platform)
+    const vllmBinary = existsSync(ownVllm) ? ownVllm : (pickedEnginePaths(this.deps.enginesDir).vllm ?? ownVllm)
     if (!existsSync(vllmBinary)) {
       throw new Error('vLLM is not installed; install it first (setup:install vllm)')
     }
@@ -1432,6 +1491,11 @@ export class SetupManager {
   }
 
   private ollamaModelName(modelId: string): string | null {
+    // row 82: an installed tag outside the catalog
+    if (modelId.startsWith('ollama:')) {
+      const tag = modelId.slice('ollama:'.length)
+      return OLLAMA_TAG_PATTERN.test(tag) ? tag : null
+    }
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
     const model = catalog.find((m) => m.id === modelId)
     if (!model) return null
@@ -1450,7 +1514,21 @@ export class SetupManager {
     const extraBaseUrls = this.deps.getSettings().endpoints
       .map((ep) => ep.baseUrl)
       .filter((u) => isLoopbackUrl(u))
-    return buildOptimizeReport({ engines: probe.engines, hardware: probe.hardware, extraBaseUrls })
+    // row 82: what purr knows of the engines it manages, and what is on disk
+    const settings = this.deps.getSettings()
+    const managedEngine = settings.managedEngine
+    const managedInfo: NonNullable<Parameters<typeof buildOptimizeReport>[0]['managedInfo']> = {}
+    for (const id of ['llamacpp', 'basalt', 'vllm'] as EngineId[]) {
+      const run = this.runner.get(id)
+      if (run && !run.stopping) managedInfo[id] = { catalogId: this.loadedModel.get(id) ?? null }
+    }
+    if (managedInfo.basalt) managedInfo.basalt.basaltConfigPath = join(this.deps.enginesDir, 'run', 'basalt', 'basalt_config.json')
+    if (managedEngine?.engine === 'strata') {
+      const ov = tuningOverridesFor(this.deps.enginesDir, 'strata', managedEngine.modelId)
+      managedInfo.strata = { catalogId: managedEngine.modelId, draftingOff: ov['mtp'] === 'off' || ov['drafting'] === 'off' }
+    }
+    const installedIds = (await this.listModels().catch(() => [] as LocalModelInfo[])).filter((m) => m.downloaded && !m.custom).map((m) => m.id)
+    return buildOptimizeReport({ engines: probe.engines, hardware: probe.hardware, extraBaseUrls, managedInfo, installedIds })
   }
 
   /** Row 76 part 3: 'Apply' on an engine purr manages. Row 70's tuning
@@ -1476,19 +1554,30 @@ export class SetupManager {
     // them. Only a server purr started can be restarted: a server someone
     // else started (stop answers false) is left running and untouched.
     const restart: (engine: EngineId, modelId: string | null) => Promise<ApplyOptimizeResult> =
-      this.deps.restartEngine ??
-      (async (engine, mid) => {
-        const stopped = await this.stop(engine)
-        if (!stopped) {
-          return { applied: false, reason: 'purr did not start this server, so it cannot restart it with the tuned settings: stop it, then start it from purr' }
-        }
-        const task = this.start(engine, mid ?? undefined)
-        return { applied: true, taskId: task.taskId }
-      })
+      this.deps.restartEngine ?? ((engine, mid) => this.restartForApply(engine, mid))
     const tuningFor = this.deps.tuningFor ??
       ((engine: EngineId, hw: HardwareReport, mid: string | null) =>
         tunedLaunchFor(engine, hw, this.catalogModelFor(mid), tuningOverridesFor(this.deps.enginesDir, engine, mid)))
     return applyOptimizeFor(engineInput, { hardware, running, managed, tuningFor, restart }, modelId)
+  }
+
+  /** Row 70 + row 85 (F32): the Apply restart (stop + the normal start with
+      the tuned settings). An engine that needs a model starts with the one
+      the caller named, else the one purr knows it serves; with neither, it
+      is NOT stopped (the start would fail with "needs a model" and leave it
+      down while Apply reported success). */
+  private async restartForApply(engine: EngineId, mid: string | null): Promise<ApplyOptimizeResult> {
+    const managed = this.deps.getSettings().managedEngine
+    const model = mid ?? this.loadedModel.get(engine) ?? (managed && managed.engine === engine ? managed.modelId ?? null : null)
+    if (engine !== 'ollama' && !model) {
+      return { applied: false, reason: 'purr does not know which model this engine serves, so a restart could not start it again: start it with a model from purr, then Apply' }
+    }
+    const stopped = await this.stop(engine)
+    if (!stopped) {
+      return { applied: false, reason: 'purr did not start this server, so it cannot restart it with the tuned settings: stop it, then start it from purr' }
+    }
+    const task = this.start(engine, model ?? undefined)
+    return { applied: true, taskId: task.taskId }
   }
 
   /** §5: stop = omoara copilul pornit de purr (numai acela); altfel false. */
@@ -1512,11 +1601,20 @@ export class SetupManager {
     // `strata launch --stop` pentru serverul detached (productie); cel mai bun efort
     const statuses = await this.engineStatuses().catch(() => [] as EngineStatus[])
     const binary = statuses.find((s) => s.id === 'strata')?.binary
+    let stopped = false
     if (binary) {
       const cmd = this.deps.buildCommand
         ? this.deps.buildCommand('strata', { binary, port: this.strataPort(), stop: true })
         : strataStopCommand(binary)
-      await this.runStrataStop(cmd)
+      stopped = await this.runStrataStop(cmd)
+    }
+    // row 85 (F24): when the stop command failed (or there was no binary to
+    // run it) and the server purr started still answers, purr keeps its
+    // claim, so a later Stop or quit can try again (R04 still holds: only
+    // the server purr launched, never a foreign one, which was never claimed)
+    if (!stopped && !this.strataLaunching && !this.strataLaunchedByPurr) {
+      const probe = this.deps.probePort ?? defaultProbePort
+      if ((await probe(this.strataBase()).catch(() => null)) === 'openai') this.strataLaunchedByPurr = true
     }
     return true
   }
@@ -1526,7 +1624,7 @@ export class SetupManager {
    * unul care nu iese e omorat. Un esec al --stop nu il face pe purr sa esueze,
    * dar copilul nu e niciodata lasat in urma ne-urmarit.
    */
-  private runStrataStop(cmd: { binary: string; args: string[]; env?: Record<string, string> }): Promise<void> {
+  private runStrataStop(cmd: { binary: string; args: string[]; env?: Record<string, string> }): Promise<boolean> {
     return new Promise((resolve) => {
       let stopChild: ChildProcess
       try {
@@ -1536,18 +1634,18 @@ export class SetupManager {
           windowsHide: true,
         })
       } catch {
-        resolve()
+        resolve(false)
         return
       }
       const timer = setTimeout(() => {
         if (stopChild.exitCode === null && stopChild.signalCode === null) stopChild.kill('SIGKILL')
       }, this.deps.strataStopTimeoutMs ?? STRATA_STOP_TIMEOUT_MS)
-      const finish = (): void => {
+      const finish = (ok: boolean): void => {
         clearTimeout(timer)
-        resolve()
+        resolve(ok)
       }
-      stopChild.once('error', finish)
-      stopChild.once('exit', finish)
+      stopChild.once('error', () => finish(false))
+      stopChild.once('exit', (code) => finish(code === 0))
     })
   }
 
@@ -1568,6 +1666,17 @@ export class SetupManager {
     }
     const modelId = payload.modelId
     if (!modelId) throw new Error('Invalid setup remove payload')
+    // row 82: an Ollama tag outside the catalog (ollama:<tag>) and a Strata
+    // pack the server reports (strata:<id>)
+    if (modelId.startsWith('ollama:')) {
+      const tag = modelId.slice('ollama:'.length)
+      if (!OLLAMA_TAG_PATTERN.test(tag)) throw new Error(`Unknown model id '${modelId}'`)
+      return this.removeOllamaTag(tag)
+    }
+    if (modelId.startsWith('strata:')) return false
+    // row 82: a file without purr's sidecar (hf:local/<file>) was not
+    // downloaded by purr; purr never deletes a file it did not put there
+    if (modelId.startsWith('hf:local/')) return false
     // Row 21: un id `hf:<repo>/<fisier.gguf>` sterge fisierul din modelsDir
     // (cat si .part-ul si sidecar-ul lui); restul caii e ignorat.
     const customId = HF_FILE_ID.exec(modelId)
@@ -1578,6 +1687,8 @@ export class SetupManager {
       }
       const file = join(this.deps.modelsDir(), basename(filePath))
       if (!existsSync(file)) return false
+      if (readSidecarRepo(this.deps.modelsDir(), basename(filePath)) === null) return false
+      await this.stopIfServing('llamacpp', basename(filePath))
       await rm(file, { force: true })
       await rm(`${file}.part`, { force: true })
       await rm(`${file}.purr.json`, { force: true })
@@ -1586,51 +1697,227 @@ export class SetupManager {
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
     const model = catalog.find((m) => m.id === modelId)
     if (!model) throw new Error(`Unknown model id '${modelId}'`)
-    // un model Ollama traieste in depozitul partajat Ollama (decizia 1.2):
-    // purr nu il sterge; celelalte surse sunt fisiere in modelsDir, ale purr
+    // row 82: an Ollama tag purr pulled is deleted through Ollama's own
+    // documented DELETE /api/delete; one purr did not pull is never touched.
+    // Strata documents no delete command for its packs: no Remove.
+    if (model.source.kind === 'ollama') return this.removeOllamaTag(model.source.tag)
     if (model.source.kind !== 'hf') return false
     const base = basename(model.source.file)
     const file = join(this.deps.modelsDir(), base)
     if (!existsSync(file)) return false
+    // row 82: the running model's engine is stopped first (the confirmation
+    // says so)
+    await this.stopIfServing(model.engine, base, model.id)
     await rm(file, { force: true })
     await rm(`${file}.part`, { force: true })
     return true
   }
 
+  /** row 82: the child purr started that serves this file is stopped first. */
+  private async stopIfServing(engine: EngineId, fileBase: string, catalogId?: string): Promise<void> {
+    const run = this.runner.get(engine)
+    if (!run || run.stopping) return
+    const loaded = this.loadedModel.get(engine)
+    if (!loaded) return
+    if (loaded === catalogId || loaded.endsWith(`/${fileBase}`)) {
+      await this.stop(engine)
+      this.loadedModel.delete(engine)
+    }
+  }
+
+  /** The Ollama server purr talks to: the one it started, else one already
+   *  answering on the Ollama port; null when none answers. */
+  private async ollamaServer(): Promise<string | null> {
+    const running = this.runner.get('ollama')
+    if (running && !running.stopping) return running.baseUrl
+    // the Ollama port (the read itself says whether a server answers there,
+    // as the listing always did)
+    return this.ollamaBase()
+  }
+
+  /** row 82: Ollama's documented delete (docs/api.md 'Delete a Model':
+   *  DELETE /api/delete {"model": name}, 200 OK / 404 when it does not
+   *  exist), only for a tag purr pulled. A loaded model is unloaded first
+   *  (docs/api.md 'Unload a model': an empty request with keep_alive 0). */
+  private async removeOllamaTag(tag: string): Promise<boolean> {
+    if (!ollamaPulledByPurr(this.deps.enginesDir).has(ollamaTagKey(tag))) return false
+    const base = await this.ollamaServer()
+    if (!base) throw new Error('Ollama is not running: start it, then remove the model (Ollama deletes its models through its own server)')
+    try {
+      await fetch(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: tag, keep_alive: 0 }),
+        signal: AbortSignal.timeout(10_000),
+      })
+    } catch {
+      /* not loaded, or the unload failed: the delete below still runs */
+    }
+    let res: Response
+    try {
+      res = await fetch(`${base}/api/delete`, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: tag }),
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch {
+      throw new Error('Ollama is not running: start it, then remove the model (Ollama deletes its models through its own server)')
+    }
+    if (res.status === 404) {
+      recordOllamaPull(this.deps.enginesDir, tag, false)
+      return false
+    }
+    if (!res.ok) throw new Error(`Ollama refused to delete ${tag} (HTTP ${res.status})`)
+    recordOllamaPull(this.deps.enginesDir, tag, false)
+    return true
+  }
+
+  /** row 82: 'Use an existing install...' - the binary the user picked in
+   *  main's file dialog, checked with the engine's documented version/help
+   *  command before it is saved. */
+  async adoptEngineBinary(engine: EngineId, binary: string): Promise<CheckResult> {
+    if (!ENGINE_IDS.includes(engine)) throw new Error(`Invalid setup payload: unknown engine '${String(engine)}'`)
+    return adoptEngineBinary(this.deps.enginesDir, engine, binary, this.deps.engineCheckTimeoutMs)
+  }
+
+  /** row 82: Ollama's local models (GET /api/tags) and the loaded ones (GET
+   *  /api/ps), both documented in docs/api.md; null when no server answers. */
+  private async ollamaInventory(): Promise<{ tags: { name: string; size: number }[]; loaded: Set<string> } | null> {
+    const base = await this.ollamaServer()
+    if (!base) return null
+    const get = async (path: string): Promise<Record<string, unknown>[] | null> => {
+      try {
+        const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(1500) })
+        if (!res.ok) return null
+        const data = (await res.json()) as { models?: unknown }
+        return Array.isArray(data.models) ? data.models.filter(isPlainObject) : null
+      } catch {
+        return null
+      }
+    }
+    const [tags, ps] = await Promise.all([get('/api/tags'), get('/api/ps')])
+    if (!tags) return null
+    const name = (m: Record<string, unknown>): string =>
+      typeof m['name'] === 'string' ? m['name'] : typeof m['model'] === 'string' ? m['model'] : ''
+    return {
+      tags: tags.map((m) => ({ name: name(m), size: typeof m['size'] === 'number' ? m['size'] : 0 })).filter((t) => t.name),
+      loaded: new Set((ps ?? []).map(name).filter((n) => n).map(ollamaTagKey)),
+    }
+  }
+
+  /** row 82: the model a Strata server serves - GET /health ("service":
+   *  "strata", "loaded") and GET /v1/models, which lists only the loaded
+   *  model (Niko1221/Strata docs/DETAILS.md 'Using it'). The key of the
+   *  purr Strata connection goes along when one is set (the docs: these
+   *  endpoints need the API key when one is configured). */
+  async strataServed(): Promise<{ id: string; loaded: boolean; baseUrl: string } | null> {
+    const base = this.strataBase()
+    // the detection's port probe first (the tests stub it: no real port)
+    const probe = this.deps.probePort ?? defaultProbePort
+    if ((await probe(base).catch(() => null)) !== 'openai') return null
+    const key = this.deps.getSettings().endpoints.find((e) => e.id === 'purr:strata')?.apiKey
+    const headers: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {}
+    const json = async (path: string): Promise<Record<string, unknown> | null> => {
+      try {
+        const res = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(1500) })
+        if (!res.ok) return null
+        const body = (await res.json()) as unknown
+        return isPlainObject(body) ? body : null
+      } catch {
+        return null
+      }
+    }
+    const health = await json('/health')
+    if (!health || health['service'] !== 'strata') return null
+    const models = await json('/v1/models')
+    const first = Array.isArray(models?.['data']) ? (models!['data'] as unknown[]).find(isPlainObject) : undefined
+    const id = first && typeof first['id'] === 'string' ? first['id'] : typeof health['model'] === 'string' ? health['model'] : ''
+    if (!id) return null
+    return { id, loaded: health['loaded'] !== false, baseUrl: base }
+  }
+
   /**
-   * Row 21 (§7 managerul de motoare si modele): modelele cunoscute de purr -
-   * intrarile de catalog (downloaded: fisierul GGUF e in modelsDir, pentru
-   * Ollama un best-effort /api/tags al unui server pornit) + fisierele GGUF
-   * custom din modelsDir. Id-ul unui fisier custom e `hf:<repo>/<fisier>`
-   * cand sidecar-ul il cunoaste si `hf:local/<fisier>` cand nu; start/remove
-   * il accepta in ambele forme.
+   * Row 21 (§7 managerul de motoare si modele) + row 82: the models that are
+   * really there - the catalog entries (a GGUF/.basalt file in modelsDir, an
+   * Ollama tag in /api/tags, a Strata pack the server serves or purr
+   * launched) marked downloaded, plus what the engines hold outside the
+   * catalog (other Ollama tags, another Strata pack, custom GGUF files).
+   * running: the engine serves it now. removable: purr put it there (a file
+   * it downloaded, a tag it pulled); otherwise removeNote says why not.
    */
   async listModels(): Promise<LocalModelInfo[]> {
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
     const modelsDir = this.deps.modelsDir()
-    let ollamaTags: string[] = []
-    try {
-      const res = await fetch(`${this.ollamaBase()}/api/tags`, { signal: AbortSignal.timeout(1500) })
-      if (res.ok) {
-        const data = (await res.json()) as { models?: unknown }
-        if (Array.isArray(data.models)) {
-          ollamaTags = data.models
-            .map((m) => (isPlainObject(m) && typeof m['name'] === 'string' ? m['name'] : ''))
-            .filter((n) => n)
-        }
-      }
-    } catch {
-      /* un server Ollama pornit nu e obligatoriu pentru listare */
+    const [ollama, strata] = await Promise.all([this.ollamaInventory(), this.strataServed()])
+    const pulled = ollamaPulledByPurr(this.deps.enginesDir)
+    const managed = this.deps.getSettings().managedEngine
+    const ollamaTags = new Map((ollama?.tags ?? []).map((t) => [ollamaTagKey(t.name), t]))
+    const strataCatalogId = strata ? catalogIdForServed('strata', strata.id, catalog) : null
+    const servingFile = (engine: EngineId, id: string, fileBase: string): boolean => {
+      const run = this.runner.get(engine)
+      const loaded = this.loadedModel.get(engine)
+      return !!run && !run.stopping && !!loaded && (loaded === id || loaded.endsWith(`/${fileBase}`))
     }
+    const STRATA_NOTE = 'Strata keeps its packs in its own folder and documents no command that deletes one; remove it with Strata'
+    const OLLAMA_NOTE = 'purr did not pull this model; Ollama keeps it (remove it with ollama rm)'
     const out: LocalModelInfo[] = []
     for (const m of catalog) {
       let downloaded = false
+      let running = false
+      let removable = false
+      let removeNote: string | undefined
+      let fileName: string | undefined
+      let sizeBytes = m.sizeBytes
       if (m.source.kind === 'hf') {
-        downloaded = existsSync(join(modelsDir, basename(m.source.file)))
+        fileName = basename(m.source.file)
+        downloaded = existsSync(join(modelsDir, fileName))
+        running = downloaded && servingFile(m.engine, m.id, fileName)
+        removable = downloaded
       } else if (m.source.kind === 'ollama') {
-        downloaded = ollamaTags.includes(m.source.tag)
+        fileName = m.source.tag
+        const tag = ollamaTags.get(ollamaTagKey(m.source.tag))
+        downloaded = !!tag
+        if (tag && tag.size > 0) sizeBytes = tag.size
+        running = downloaded && !!ollama?.loaded.has(ollamaTagKey(m.source.tag))
+        removable = downloaded && pulled.has(ollamaTagKey(m.source.tag))
+        if (downloaded && !removable) removeNote = OLLAMA_NOTE
+      } else {
+        fileName = strataServedId(m) ?? m.id
+        const served = strataCatalogId === m.id
+        // a pack purr launched (managedEngine) is on disk too
+        downloaded = served || (managed?.engine === 'strata' && managed.modelId === m.id)
+        running = served && strata?.loaded === true
+        if (downloaded) removeNote = STRATA_NOTE
       }
-      out.push({ id: m.id, engine: m.engine, label: m.label, sizeBytes: m.sizeBytes, downloaded, custom: false })
+      out.push({
+        id: m.id, engine: m.engine, label: m.label, sizeBytes, downloaded, custom: false,
+        ...(running ? { running: true } : {}),
+        ...(removable ? { removable: true } : {}),
+        ...(removeNote ? { removeNote } : {}),
+        ...(fileName ? { fileName } : {}),
+      })
+    }
+    // the Ollama tags outside the catalog
+    const catalogTags = new Set(catalog.flatMap((m) => (m.source.kind === 'ollama' ? [ollamaTagKey(m.source.tag)] : [])))
+    for (const t of ollama?.tags ?? []) {
+      const key = ollamaTagKey(t.name)
+      if (catalogTags.has(key) || !OLLAMA_TAG_PATTERN.test(t.name)) continue
+      const removable = pulled.has(key)
+      out.push({
+        id: `ollama:${t.name}`, engine: 'ollama', label: t.name, sizeBytes: t.size, downloaded: true, custom: true,
+        fileName: t.name,
+        ...(ollama?.loaded.has(key) ? { running: true } : {}),
+        ...(removable ? { removable: true } : { removeNote: OLLAMA_NOTE }),
+      })
+    }
+    // a Strata pack the server serves that the catalog does not name
+    if (strata && !strataCatalogId) {
+      out.push({
+        id: `strata:${strata.id}`, engine: 'strata', label: strata.id, sizeBytes: 0, downloaded: true, custom: true,
+        fileName: strata.id, removeNote: STRATA_NOTE,
+        ...(strata.loaded ? { running: true } : {}),
+      })
     }
     let entries: string[] = []
     try {
@@ -1652,13 +1939,18 @@ export class SetupManager {
       } catch {
         /* fisier disparut intre readdir si stat */
       }
+      const id = `hf:${repo ?? 'local'}/${f}`
       out.push({
-        id: `hf:${repo ?? 'local'}/${f}`,
+        id,
         engine: 'llamacpp',
         label: f,
         sizeBytes,
         downloaded: true,
         custom: true,
+        fileName: f,
+        ...(servingFile('llamacpp', id, f) ? { running: true } : {}),
+        // row 82: only a file purr downloaded (its sidecar names the repo)
+        ...(repo ? { removable: true } : { removeNote: 'purr did not download this file; it stays where it is' }),
       })
     }
     return out

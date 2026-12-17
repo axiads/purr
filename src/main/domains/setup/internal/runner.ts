@@ -390,18 +390,30 @@ export class EngineRunner {
     const why = `exited with ${signal ?? `code ${code ?? '?'}`}`
     const spec = this.specs.get(rec.engine)
     if (!spec) return
-    if (rec.restarts < 1 && !(await tryBind(rec.port))) {
-      // portul a fost luat intre timp de alt proces: purr nu reporneste peste el
-      // (readiness-ul ar raspunde de la procesul strain)
-      this.specs.delete(rec.engine)
-      this.onEvent?.({
-        kind: 'crashed',
-        engine: rec.engine,
-        message: `${rec.engine} ${why}; port ${rec.port} is now used by another process, so purr does not restart it`,
-      })
-      return
-    }
     if (rec.restarts < 1) {
+      // row 85 (F12): the restart claims the engine BEFORE the port check
+      // awaits, so a start() landing in that window is refused instead of
+      // spawning a second child for the same engine and port
+      this.starting.add(rec.engine)
+      let portFree = false
+      try {
+        portFree = await tryBind(rec.port)
+      } catch {
+        portFree = false
+      }
+      if (!portFree || this.specs.get(rec.engine) !== spec) {
+        this.starting.delete(rec.engine)
+        if (this.specs.get(rec.engine) !== spec) return // stopped meanwhile
+        // portul a fost luat intre timp de alt proces: purr nu reporneste peste el
+        // (readiness-ul ar raspunde de la procesul strain)
+        this.specs.delete(rec.engine)
+        this.onEvent?.({
+          kind: 'crashed',
+          engine: rec.engine,
+          message: `${rec.engine} ${why}; port ${rec.port} is now used by another process, so purr does not restart it`,
+        })
+        return
+      }
       // §6: cel mult o repornire automata
       rec.restarts += 1
       this.onEvent?.({
@@ -409,7 +421,6 @@ export class EngineRunner {
         engine: rec.engine,
         message: `${rec.engine} ${why}; restarting it once (purr restarts a crashed engine at most once)`,
       })
-      this.starting.add(rec.engine)
       try {
         const next = await this.launch(spec, rec.restarts)
         if (this.specs.get(rec.engine) !== spec) {

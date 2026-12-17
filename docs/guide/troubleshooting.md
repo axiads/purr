@@ -26,14 +26,15 @@ dot on the model pill (bottom left) is red.
 
 1. Click the model pill. Under **No model connected.** you see the connections that do not answer
    and their reason, with **Retry**.
-2. If you used the setup wizard before: open **Settings > Engines > Engines & models** and look at
-   the engine row. If it says **Start**, click it (for llama.cpp and Basalt, click **Start** on a
-   model row). Engines stop when purr quits, unless **Keep engines running after purr quits** is on.
+2. If you used the setup wizard before: open **Settings > AI** and look at the engine's card
+   under **On this computer**. If its switch is **Off**, turn it on (for llama.cpp and Basalt,
+   click **Use** on one of its models). Engines stop when purr quits, unless **Keep running after
+   purr quits** is on in the engine's **Settings**.
 3. If you run the engine yourself (Ollama app, LM Studio, a terminal): make sure it is running.
    In LM Studio, the local server must be turned on.
 4. Click the telemetry button (next to the model pill) and **Retry connection**.
 5. Still nothing? Click **Set up a local model** to let the wizard check again, or add the server
-   by hand in **Settings > Connections > + Add connection** and press **Test**.
+   by hand in **Settings > AI > + Add a cloud provider or another server** and press **Test**.
 
 ## The setup wizard does not open
 
@@ -57,7 +58,8 @@ Open **Log** under the step to read the full output.
 
 ## The engine does not start
 
-1. Open **Log** under the failed step (in the wizard or the manager). The last lines usually say
+1. Open **Log** under the failed step (in the wizard), or **Log** on the engine's card in
+   **Settings > AI**. The last lines usually say
    why.
 2. Read the engine's own log in purr's data folder: `engines/logs/ollama.log`, `llamacpp.log`,
    `basalt.log` or `vllm.log` (see [Where are the logs?](#where-are-the-logs)).
@@ -65,21 +67,22 @@ Open **Log** under the step to read the full output.
 
 | Message | Meaning and fix |
 | --- | --- |
-| "... needs a model to start" | llama.cpp, Basalt, Strata and vLLM start with a model. Use **Start** on a downloaded model row (Strata: **Download** on a pack; vLLM: type the model in the vLLM field and click **Start vLLM**, see [Engines](engines.md#vllm)). |
-| "The model ... is not downloaded yet" | Click **Download** on the model row first. |
-| "... is not installed; install it first" | Click **Install** on the engine row. |
+| "... needs a model to start" | llama.cpp, Basalt, Strata and vLLM start with a model. Use **Use** on a downloaded model in **Settings > AI** (Strata: **Download** on a pack; vLLM: type the model in the vLLM field and click **Start vLLM**, see [Engines](engines.md#vllm)). |
+| "The model ... is not downloaded yet" | Download it first (**+ Get more models** on the engine's card, then **Download**). |
+| "... is not installed; install it first" | Install the engine first (**Settings > AI > + Add an engine on this computer**). |
 | "Port ... is already used by another server" | See [Port already in use](#port-already-in-use). |
 | "... exited before becoming ready" | The engine crashed while loading. Most often the model does not fit in memory: see [Out of memory](#out-of-memory). |
-| "The server at ... did not become ready within ..." | Loading a big model can be slow on a slow disk. Click **Start** again; if it keeps failing, try a smaller model. |
+| "The server at ... did not become ready within ..." | Loading a big model can be slow on a slow disk. Start it again; if it keeps failing, try a smaller model. |
 | "... restarting it once" | The engine crashed while running and purr restarted it once. If it crashes again, check the log and the memory. |
 
 4. On Linux with an NVIDIA card, make sure the NVIDIA driver is installed and `nvidia-smi` works
    in a terminal. For AMD on Linux, `rocm-smi` should work.
 
 5. If a tuned start failed, purr already tried once more with plain settings and said "retried once
-   with safe defaults". To change a tuned value for good, click **Tune** on the model row in the
-   manager, open **Advanced**, lower the context or set the GPU layers to `auto`, and **Save**;
-   **Reset to auto** goes back to the automatic values (see
+   with safe defaults". To change a tuned value for good, click **Settings** on the engine's card
+   in **Settings > AI**, lower the context or set the GPU layers to `auto` (under **More
+   settings**), and click **Save and restart**; **Reset to purr's values** goes back to the
+   automatic values (see
    [Tuned launch settings](engines.md#tuned-launch-settings)).
 
 ## Port already in use
@@ -113,7 +116,7 @@ To find which program uses a port:
 - After 45 seconds without any output the row says "Still working: no output for 45 s". After
   5 minutes it offers **Retry**, **Cancel** and **Show log**.
 - **Gated models** (Hugging Face models that ask you to accept terms): accept the terms on the
-  model's Hugging Face page, then set your Hugging Face token in the manager.
+  model's Hugging Face page, then set your Hugging Face token in **Settings > AI > Advanced**.
 - Check that the disk has enough free space (the wizard shows **Disk**).
 
 ## Out of memory
@@ -123,11 +126,11 @@ to allocate", or the whole computer becomes very slow.
 
 1. Pick a **smaller model** (fewer parameters, for example 4B instead of 8B). See
    [Models](models.md#how-much-memory-does-a-model-need).
-2. Use a **smaller context window**: **Settings > Connections**, **Edit** on the model, lower
-   **context window** (for example 8192). A large window needs a lot of memory.
+2. Use a **smaller context window**: **Settings > AI > Advanced**, click the connection, **Edit**
+   on the model, lower **context window** (for example 8192). A large window needs a lot of memory.
 3. **Close other programs** that use the graphics card (games, video editors, other AI apps,
    browsers with many tabs) or a lot of RAM.
-4. Make sure only **one engine** runs with a big model. Stop the others in the manager.
+4. Make sure only **one engine** runs with a big model. Turn the others off in **Settings > AI**.
 5. On a computer without a supported graphics card, the model runs from RAM: keep it well below
    your total RAM.
 
@@ -161,10 +164,10 @@ the measured speed. See [Tuned launch settings](engines.md#tuned-launch-settings
 
 | Message | Fix |
 | --- | --- |
-| "The answer was cut by the token limit" | Raise **agent turn tokens** for this model (**Settings > Connections > Edit**) or lower the reasoning level. |
+| "The answer was cut by the token limit" | Raise **agent turn tokens** for this model (**Settings > AI > Advanced**, **Edit** on the model) or lower the reasoning level. |
 | "The reply was cut off ... while writing a file" | Ask for smaller edits, or raise **agent turn tokens**. |
 | "Context budget exhausted ... the conversation no longer fits" | Start a new session or attach fewer files. If it says the server did not report a context window, set **context window** for the model. |
-| "Step limit reached" | The task needed more steps than allowed. Raise **max agent steps** in **Settings > Agent**, or split the task. |
+| "Step limit reached" | The task needed more steps than allowed. Raise **Max agent steps** in **Settings > Agent > Advanced**, or split the task. |
 | "The model reply was not a single valid JSON object" | The model did not follow the tool format. Try again, or use a larger model. Small models make this mistake more often. |
 
 ## The agent does not do what I asked
@@ -175,7 +178,7 @@ the measured speed. See [Tuned launch settings](engines.md#tuned-launch-settings
   **Reject**.
 - **It cannot open a folder**: the folder may be protected (see
   [Protected folders](coding-agent.md#computer-access-and-protected-folders)).
-- **It does not search the web**: check **Allow web access** in **Settings > Agent**.
+- **It does not search the web**: check **Web access** in **Settings > Agent**.
 - **It changed the wrong thing**: click **Undo changes** on the run card.
 
 ## A cloud connection fails

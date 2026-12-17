@@ -19,7 +19,15 @@ export function regStore(): void {
   })
   // row 42 part 9: the sidebar's version label is filled from here at boot
   ipcMain.handle('app:version', (): string => app.getVersion())
-  ipcMain.handle('store:save', (_ev, state: PersistedState) => saveState(state))
+  // row 85 (F14): the one channel that took any payload; a state without a
+  // sessions array would be written as-is and the next read would take the
+  // file for corrupt (every session lost)
+  ipcMain.handle('store:save', async (_ev, state: unknown) => {
+    if (!state || typeof state !== 'object' || Array.isArray(state) || !Array.isArray((state as PersistedState).sessions)) {
+      throw new Error('Invalid store:save payload: expected a state object with a sessions array')
+    }
+    return saveState(state as PersistedState)
+  })
 }
 
 /* ---------------- IPC: setari (M5) ---------------- */

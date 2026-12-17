@@ -5,11 +5,11 @@ look things up: search the web, read a page, check Wikipedia, GitHub or Stack Ov
 
 ## Turn it on or off
 
-**Settings > Agent > Allow web access (fetch_url, web_search)**. It is **on** by default. When it
+**Settings > Agent > Web access**. It is **on** by default. When it
 is off, the agent cannot open any web page or search, and nothing goes to the internet from these
 tools.
 
-The **Careful** preset in **Settings > Agent** turns web access off; **Recommended** and **Fast
+The **Careful** preset card in **Settings > Agent** turns web access off; **Recommended** and **Fast
 and autonomous** turn it on.
 
 ## What the agent can use
@@ -30,7 +30,7 @@ The searches a run made are listed under the run, so you can see what was looked
 
 ## Your own search server
 
-**Settings > Agent > search endpoint**: leave it empty to use DuckDuckGo, or enter the address of
+**Settings > Agent > Search engine**: leave it empty to use DuckDuckGo, or enter the address of
 your own [SearXNG](https://docs.searxng.org/) server, for example `http://localhost:8888/search`.
 Then searches go only to your server.
 

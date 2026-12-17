@@ -72,6 +72,9 @@ export interface ExplorerSaveResult {
       (part 3), via the existing agent:undo channel */
   runId?: string
   error?: string
+  /** row 85 (F19): the file was saved but its undo checkpoint could not be
+      recorded (no runId then); the editor shows it with the saved toast */
+  warning?: string
 }
 
 /** Row 43 part 6: git change colouring. A deleted file is no longer on
@@ -316,10 +319,16 @@ export async function saveExplorerFile(workFolder: string, rel: string, content:
     await checkpoint.beforeWrite(abs)
     // audit 55 zone 3 (F14a): the editor save is crash-safe too
     await writeUserFileAtomic(abs, content)
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'The save failed.' }
+  }
+  // row 85 (F19): the file is on disk now; a checkpoint failure after the
+  // write must not report the save as failed
+  try {
     await checkpoint.afterWrite(abs)
     await checkpoint.commit()
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'The save failed.' }
+    return { ok: true, warning: `Undo is not available for this save: ${e instanceof Error ? e.message : 'the checkpoint could not be written'}` }
   }
   // review 1 F8: the same retention as an agent run (loop.ts prunes after
   // every run), so a long editing session does not grow .purr/undo without

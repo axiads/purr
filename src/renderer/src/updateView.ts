@@ -48,7 +48,11 @@ function renderAbout(): void {
   const line = $('#aboutUpdateStatus')
   if (line) line.textContent = aboutStatusText(status)
   const btn = $<HTMLButtonElement>('#btnCheckUpdates')
-  if (btn) btn.disabled = !status || !status.enabled || status.state === 'checking'
+  if (btn) {
+    btn.disabled = !status || !status.enabled || status.state === 'checking'
+    // row 83: the button says what it is doing (the mockup's Checking...)
+    btn.textContent = status?.state === 'checking' ? 'Checking...' : 'Check now'
+  }
 }
 
 let notesFor = ''

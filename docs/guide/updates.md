@@ -35,7 +35,7 @@ a developer certificate, or when it runs from the disk image or a read-only fold
 
 ## Turning the check off
 
-**Settings > About > Check for updates**. When it is off, purr sends no request at all. **Check
+Turn off **Check for updates automatically** in **Settings > About**. When it is off, purr sends no request at all. **Check
 now** in the same place checks right away and shows the result next to the button.
 
 ## What the check sends

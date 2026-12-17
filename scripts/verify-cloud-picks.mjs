@@ -62,6 +62,10 @@ const cdpPort = await pickFreePort();
 const env = appEnv(privateHome);
 env.PURR_TEST_PRESET_URLS = `openai=http://127.0.0.1:${fake.port}`;
 env.PURR_TEST_NO_AUTO_PROBE = '1'; // no default-port probing (11434/1234/8080 untouched)
+// row 83: Settings > AI reads the engines (setup:probe) on every open; their
+// default ports are mapped onto a closed port too, so 11434/1234/8080 stay untouched
+const closedR75 = await pickFreePort();
+env.PURR_TEST_PROBE_PORTS = `11434=${closedR75},1234=${closedR75},8080=${closedR75}`;
 if (!env.DISPLAY && !env.WAYLAND_DISPLAY) env.DISPLAY = ':0';
 tracker.spawnTracked(APP_BIN, [`--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`], { tag: 'app-r75', env });
 
@@ -114,7 +118,9 @@ try {
   await sleep(3000);
   await evalJs(`document.querySelector('#setupSkip')?.click()`);
   await sleep(400);
-  // the wizard: Add connection > OpenAI > key > Save
+  // row 83: Settings > AI > + Add a cloud provider > OpenAI > key: the key is
+  // checked at once ('Key works · N models · recommended: X'), the button
+  // reads 'Save and use X' and 'Choose another model' holds the picks
   await evalJs(`document.querySelector('#btnSettings').click()`);
   await sleep(250);
   await evalJs(`document.querySelector('#btnAddConnection').click()`);
@@ -125,10 +131,14 @@ try {
     const k = document.querySelector('#cwKey');
     k.value = 'purr-test-good-key';
     k.dispatchEvent(new Event('input', { bubbles: true }));
+    k.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await evalJs(`document.querySelector('#cwSave').click()`);
   const shown = await waitFor(`!!document.querySelector('[data-role="cw-models"] [data-role="pick-card"]')`);
-  check('wizard: Save on a new cloud connection shows the model choice first (the modal stays open)', !!shown);
+  const works = await evalJs(`({ line: document.querySelector('#cwTestLine')?.textContent ?? '', save: document.querySelector('#cwSave')?.textContent ?? '' })`);
+  check('wizard: the pasted key is checked at once and the picks are ready (the page stays open)', !!shown);
+  check('wizard (row 83): Key works · N models · recommended, and Save and use <the recommended pick>',
+    /^Key works · \d+ models available · recommended: gpt-6\.2-sol$/.test(works.line) && works.save === 'Save and use gpt-6.2-sol', JSON.stringify(works));
+  await evalJs(`(() => { const d = document.querySelector('[data-role="cw-models-more"]'); if (d) d.open = true; return true; })()`);
   const wiz = await evalJs(`(() => {
     const box = document.querySelector('[data-role="cw-models"]');
     const kids = [...box.children];
@@ -166,10 +176,10 @@ try {
   await sleep(200);
   const filtered = await evalJs(`[...document.querySelectorAll('[data-role="cw-model-row"]')].map((r) => r.dataset.model)`);
   check('wizard: the search filters All models', filtered.length === 4 && filtered.every((m) => m.startsWith('fake-chat-b')), JSON.stringify(filtered));
-  // Save again: the connection is saved and selects the Recommended pick
+  // Save and use: the connection is saved and selects the Recommended pick
   await evalJs(`document.querySelector('#cwSave').click()`);
   const closed = await waitFor(`!document.querySelector('#connWizardModal').classList.contains('open')`, 40);
-  check('wizard: the second Save saves and closes', !!closed);
+  check('wizard: Save and use saves and closes the page', !!closed);
   const pill = await waitFor(`(() => { const t = document.querySelector('#modelPillText')?.textContent ?? ''; return t.includes('gpt-6.2-sol') ? t : ''; })()`, 40, 300);
   check('auto-select: the new connection selected the Recommended pick (gpt-6.2-sol)', /gpt-6\.2-sol/.test(pill ?? ''), String(pill));
   // the footer picker: the cards first, then All models and the search

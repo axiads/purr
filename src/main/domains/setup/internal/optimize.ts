@@ -25,11 +25,13 @@ import { applyProbePortOverride, probePortsFromEnv } from '../../../../shared/te
 import {
   identifyServer, isLoopbackUrl, readSettingsFor, type EngineSettingsSnapshot, type LoadedModelSnapshot, type ServerKind,
 } from './engineSettings'
-import { hasRtx30Series, isBasaltSupported, isBlackwellNvidia, isStrataSupported, ownerRuleWhy, recommend } from './recommend'
+import { hasRtx30Series, isBasaltSupported, isBlackwellNvidia, isStrataSupported, modelTooLargeReason, ownerRuleWhy, recommend } from './recommend'
+import { readFileSync } from 'node:fs'
 import { loadCatalog } from './catalog'
 import { estimateSpeed } from './speedEstimate'
 import { tuningPreviewFor } from './tuning'
 import { formatSpeed } from '../../../../shared/speedText'
+import { catalogIdForServed } from './installed'
 
 /** Row 76: 'purr's agent needs at least 16k' context (the row's example
  *  finding); the constant the small-context finding compares against. */
@@ -127,6 +129,14 @@ function contextStep(engineId: string): OptimizeFinding['step'] {
         copyText: 'Context Length: 16384',
         source: 'LM Studio docs (1_developer/2_rest/list.md): the loaded instance config field context_length',
       }
+    case 'strata':
+      // Niko1221/Strata docs/TERMINAL_LAUNCH.md, Flags: '--context SIZE |
+      // 32k, 64k, 128k, 256k or a number of tokens'
+      return {
+        label: 'Start Strata with a larger context: strata launch ... --context 32k',
+        copyText: '--context 32k',
+        source: 'Strata docs/TERMINAL_LAUNCH.md (Flags): --context SIZE',
+      }
     case 'vllm':
       return {
         label: 'Start vLLM with --max-model-len 16384',
@@ -215,6 +225,68 @@ export function fasterEngineFinding(engineId: string, hardware: HardwareReport, 
   }
 }
 
+/**
+ * Row 82 part 3: drafting (MTP) is off where the model supports it. Strata:
+ * the user's saved launch override for the model purr launched sets
+ * '--mtp off' or '--drafting off' (TERMINAL_LAUNCH.md, Flags: '--mtp on|off
+ * ... Default: on', '--drafting auto|mtp|dflash2|off'); docs/MAC.md: 'The
+ * output with MTP is the same as without it, token for token'. Basalt: the
+ * config purr wrote sets 'spec' 0 or 1 (docs/configuration/index.md,
+ * Drafting: '`0` or `1` turns it off'; the default is on for every pack purr
+ * ships). Only for an engine purr manages: purr reads its own launch.
+ */
+export function draftingOffFinding(engineId: string, off: boolean): OptimizeFinding | null {
+  if (!off) return null
+  if (engineId === 'strata') {
+    return {
+      kind: 'drafting-off',
+      text: 'MTP drafting is turned off in purr\'s launch settings for this model: the answers are the same with it on, and usually faster',
+      step: {
+        label: 'Open Tune for this model and set MTP back to on (or Reset)',
+        copyText: '--mtp on',
+        source: 'Strata docs/TERMINAL_LAUNCH.md (Flags): --mtp on|off, default on',
+      },
+    }
+  }
+  if (engineId === 'basalt') {
+    return {
+      kind: 'drafting-off',
+      text: 'Drafting is turned off (spec 0 or 1) in purr\'s Basalt config: the output is exactly the same with it on',
+      step: {
+        label: 'Open Tune for this model and clear the spec override (or Reset)',
+        copyText: 'spec: 8',
+        source: 'Basalt docs/configuration/index.md (Drafting): spec, 0 or 1 turns it off',
+      },
+    }
+  }
+  return null
+}
+
+/** Row 82 part 3: the model the engine serves does not fit this machine
+ *  (the row 71 fit rule, the same words as the 'Too large' list). */
+export function tooLargeFinding(model: CatalogModel | null, hardware: HardwareReport): OptimizeFinding | null {
+  if (!model) return null
+  const why = modelTooLargeReason(model, hardware)
+  if (!why) return null
+  return { kind: 'model-too-large', text: `${model.label} does not fit this machine: ${why.replace(/^Too large: /, '').replace(/\.$/, '')}. A smaller model runs faster` }
+}
+
+/** Row 82 part 3: what purr's own Basalt config says (the file purr wrote,
+ *  engineCommands.ts buildBasaltConfig): 'max-context' (default 8192,
+ *  docs/configuration/index.md 'Context and KV cache') and 'spec'. */
+export function readBasaltConfig(path: string): { contextTokens: number; spec: number | null } | null {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { models?: unknown }
+    const entry = Array.isArray(raw.models) ? (raw.models[0] as Record<string, unknown> | undefined) : undefined
+    if (!entry || typeof entry !== 'object') return null
+    const ctx = typeof entry['max-context'] === 'number' ? entry['max-context'] : 8192
+    const spec = typeof entry['spec'] === 'number' ? entry['spec'] : null
+    return { contextTokens: ctx, spec }
+  } catch {
+    return null
+  }
+}
+
 /* ---------------- the report assembly ---------------- */
 
 /** The documented default ports purr probes for the engines the user
@@ -234,6 +306,12 @@ export interface OptimizeReportInput {
   extraBaseUrls?: string[]
   /** default: DEFAULT_OPTIMIZE_PORTS; the tests pass [] and their fakes */
   defaultPorts?: number[]
+  /** row 82: what purr knows of the engines it manages - the catalog id of
+   *  the model each serves, the drafting state of its own launch, the
+   *  Basalt config it wrote */
+  managedInfo?: Partial<Record<EngineId, { catalogId?: string | null; draftingOff?: boolean; basaltConfigPath?: string }>>
+  /** row 82: catalog ids already on disk (the offer then says Use) */
+  installedIds?: string[]
 }
 
 const ENGINE_LABELS: Record<string, string> = {
@@ -252,10 +330,12 @@ function isManaged(e: EngineStatus): boolean {
   return e.installed === 'purr' || e.startedByPurr === true
 }
 
-function suggestionFrom(recs: Recommendation[]): OptimizeSuggestion | undefined {
-  const rec = recs[0]
+function suggestionFrom(recs: Recommendation[], loadedIds: ReadonlySet<string> = new Set(), installedIds: ReadonlySet<string> = new Set()): OptimizeSuggestion | undefined {
+  // row 82 part 2: Optimize never suggests the model an engine already serves
+  const rec = recs.find((r) => !loadedIds.has(r.model.id))
   if (!rec) return undefined
   return {
+    ...(installedIds.has(rec.model.id) ? { installed: true } : {}),
     modelId: rec.model.id,
     label: rec.model.label,
     engine: rec.engine,
@@ -307,9 +387,30 @@ export async function buildOptimizeReport(input: OptimizeReportInput): Promise<O
   const { engines, hardware } = input
   const catalog = input.catalog ?? loadCatalog()
   const recs: Recommendation[] = recommend({ hardware, engines, catalog })
-  const suggestion = suggestionFrom(recs)
   const entries: OptimizeEngineEntry[] = []
   const coveredBaseUrls = new Set<string>()
+  const info = input.managedInfo ?? {}
+  const installedIds = new Set(input.installedIds ?? [])
+  // the snapshots first: the loaded models decide the suggestion (row 82)
+  const snapshots = new Map<string, EngineSettingsSnapshot | 'failed'>()
+  const loadedIds = new Set<string>()
+  for (const e of engines) {
+    const known = info[e.id]?.catalogId
+    if (known && e.running) loadedIds.add(known)
+    if (!e.running || !e.baseUrl || e.id === 'basalt') continue
+    const kind: ServerKind = e.id === 'ollama' ? 'ollama' : e.id === 'llamacpp' ? 'llamacpp' : e.id === 'vllm' ? 'vllm' : e.id === 'strata' ? 'strata' : 'openai'
+    try {
+      const snap = await readSettingsFor(kind, e.baseUrl)
+      snapshots.set(e.id, snap)
+      for (const name of [...snap.models.map((m) => m.name), ...(snap.modelName ? [snap.modelName] : [])]) {
+        const id = catalogIdForServed(e.id, name, catalog)
+        if (id) loadedIds.add(id)
+      }
+    } catch {
+      snapshots.set(e.id, 'failed')
+    }
+  }
+  const suggestion = suggestionFrom(recs, loadedIds, installedIds)
 
   // 1. the engines the setup detection knows (running or installed)
   for (const e of engines) {
@@ -325,14 +426,47 @@ export async function buildOptimizeReport(input: OptimizeReportInput): Promise<O
       findings: [],
       ...(suggestion ? { suggestion } : {}),
     }
-    if (e.running && e.baseUrl) {
+    const mi = info[e.id]
+    const servedModel = (id: string | null | undefined): CatalogModel | null => (id ? catalog.find((m) => m.id === id) ?? null : null)
+    if (e.running && e.id === 'basalt') {
+      // row 82 part 3: Basalt's settings are the config purr wrote (its
+      // /health carries no context); an unmanaged Basalt has none to read
+      if (e.baseUrl) coveredBaseUrls.add(e.baseUrl)
+      const cfg = mi?.basaltConfigPath ? readBasaltConfig(mi.basaltConfigPath) : null
+      if (cfg) {
+        const ctx = contextFinding('basalt', cfg.contextTokens, managed)
+        if (ctx) entry.findings.push(ctx)
+        const d = draftingOffFinding('basalt', cfg.spec !== null && cfg.spec <= 1)
+        if (d) entry.findings.push(d)
+      } else {
+        entry.note = 'purr did not start this Basalt server, so it has no config of it to read'
+      }
+      const big = tooLargeFinding(servedModel(mi?.catalogId), hardware)
+      if (big) entry.findings.push(big)
+      const fe = fasterEngineFinding(e.id, hardware, recs)
+      if (fe) entry.findings.push(fe)
+      if (mi?.catalogId) {
+        const m = servedModel(mi.catalogId)
+        if (m) entry.loadedModel = m.label
+      }
+    } else if (e.running && e.baseUrl) {
       coveredBaseUrls.add(e.baseUrl)
-      const kind: ServerKind = e.id === 'ollama' ? 'ollama' : e.id === 'llamacpp' ? 'llamacpp' : e.id === 'vllm' ? 'vllm' : 'openai'
-      try {
-        const snapshot = await readSettingsFor(kind, e.baseUrl)
+      const snapshot = snapshots.get(e.id)
+      if (snapshot && snapshot !== 'failed') {
         entry.findings = findingsFor({ id: e.id, managed }, snapshot, hardware, recs)
         if (snapshot.note) entry.note = snapshot.note
-      } catch {
+        const served = snapshot.modelName ?? snapshot.models[0]?.name ?? null
+        if (served) entry.loadedModel = served
+        const servedId = served ? catalogIdForServed(e.id, served, catalog) : null
+        if (e.id === 'strata') {
+          const d = draftingOffFinding('strata', managed && mi?.draftingOff === true && (!mi.catalogId || !servedId || mi.catalogId === servedId))
+          if (d) entry.findings.push(d)
+        }
+        if (e.id === 'strata' || e.id === 'llamacpp') {
+          const big = tooLargeFinding(servedModel(servedId ?? mi?.catalogId), hardware)
+          if (big) entry.findings.push(big)
+        }
+      } else {
         entry.note = 'The engine did not answer its settings endpoint'
       }
     } else if (!e.running) {

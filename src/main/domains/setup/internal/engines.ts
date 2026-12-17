@@ -80,6 +80,14 @@ export interface DetectOptions {
   /** row 34 (C2): serverul de pe portul Strata isi dovedeste identitatea?
    *  default: defaultProbeStrataSignal (GET /health, "service": "strata") */
   probeStrataSignal?: (baseUrl: string) => Promise<boolean>
+  /** row 82: the binaries the user picked ('Use an existing install...'),
+   *  already checked by main; default none */
+  pickedPaths?: Partial<Record<EngineId, string>>
+  /** row 82: STRATA_DATA_DIR / STRATA_BIN_DIR / XDG_DATA_HOME; default
+   *  process.env (the tests pass their own) */
+  env?: Record<string, string | undefined>
+  /** row 82 part 5: purr's own Strata install ran (the system badge's tooltip) */
+  strataByPurr?: boolean
 }
 
 /** Sonda implicita de port: aceeasi forma ca detectia de provideri existenta. */
@@ -150,9 +158,26 @@ function documentedLocations(engine: EngineId, opts: DetectOptions): string[] {
       if (opts.platform === 'darwin') return ['/Applications/Ollama.app/Contents/Resources/ollama']
       return ['/usr/local/bin/ollama', '/usr/bin/ollama']
     case 'strata': {
-      if (win) return localAppData ? [join(localAppData, 'Strata', 'terminal', 'current', 'bin', 'strata.exe')] : []
+      // row 82: the official installers (Niko1221/Strata tools/packaging/
+      // install.sh :20-27, :179-180 and install.ps1 :8-18, :115, :202) put
+      // the CLI at <data>/terminal/current/bin/strata, with <data> =
+      // STRATA_DATA_DIR, else $XDG_DATA_HOME/strata or ~/.local/share/strata
+      // (Windows: %LOCALAPPDATA%\Strata), and link it from STRATA_BIN_DIR
+      // (default ~/.local/bin) on Linux and macOS
+      const env = opts.env ?? process.env
+      const dataEnv = env['STRATA_DATA_DIR']
+      if (win) {
+        const data = dataEnv || (localAppData ? join(localAppData, 'Strata') : '')
+        return data ? [join(data, 'terminal', 'current', 'bin', 'strata.exe')] : []
+      }
       const home = opts.homeDir ?? ''
-      return home ? [join(home, '.local', 'bin', 'strata')] : []
+      const out: string[] = []
+      const binDir = env['STRATA_BIN_DIR'] || (home ? join(home, '.local', 'bin') : '')
+      if (binDir) out.push(join(binDir, 'strata'))
+      const xdg = env['XDG_DATA_HOME']
+      const data = dataEnv || (xdg ? join(xdg, 'strata') : home ? join(home, '.local', 'share', 'strata') : '')
+      if (data) out.push(join(data, 'terminal', 'current', 'bin', 'strata'))
+      return out
     }
     default:
       // llama.cpp, basalt si vllm nu au locatii documentate de system-install
@@ -171,10 +196,18 @@ function detectOne(engine: EngineId, opts: DetectOptions, runningBaseUrl: string
   let installed: EngineStatus['installed'] = 'none'
   let version: string | undefined
   let binary: string | undefined
+  let picked = false
+  const pickedPath = opts.pickedPaths?.[engine]
   if (purr) {
     installed = 'purr'
     version = purr.version
     binary = purr.binary
+  } else if (pickedPath && isExecutableFile(pickedPath, opts.platform)) {
+    // row 82: the binary the user picked (checked by main before it was
+    // saved) counts like a found install
+    installed = 'system'
+    binary = pickedPath
+    picked = true
   } else {
     const pathEnv = opts.pathEnv ?? process.env.PATH ?? ''
     for (const name of binaryNames(engine, opts.platform)) {
@@ -207,6 +240,8 @@ function detectOne(engine: EngineId, opts: DetectOptions, runningBaseUrl: string
     ...(running ? { baseUrl: runningBaseUrl as string } : {}),
     supported: supportedByHw,
     ...(supportedByHw ? {} : { unsupportedReason: unsupportedReasonFor(engine, opts.hardware) }),
+    ...(picked ? { pickedByUser: true } : {}),
+    ...(engine === 'strata' && installed === 'system' && !picked && opts.strataByPurr === true ? { systemByPurr: true } : {}),
   }
 }
 

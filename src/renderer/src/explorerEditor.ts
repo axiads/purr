@@ -1587,7 +1587,7 @@ async function saveActiveTab(): Promise<void> {
   tab.draft = tab.dirty ? live : undefined
   tab.lastRunId = res.runId ?? null
   tab.conflict = false
-  h.toast(`${tab.name} saved`)
+  h.toast(res.warning ? `${tab.name} saved. ${res.warning}` : `${tab.name} saved`, res.warning ? '!' : undefined)
   h.schedulePersist()
   renderTabs()
   renderEditorToolbar()

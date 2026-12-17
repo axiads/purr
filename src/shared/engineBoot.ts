@@ -31,6 +31,9 @@ export interface BootInput {
   managedEngine: ManagedEngine | null
   setupCompleted: boolean
   setupDismissed: boolean
+  /** row 84: 'Start <engine> when purr opens' for the managed engine
+      (engineStartsOnOpen); absent = on, the default */
+  managedStartOnOpen?: boolean
 }
 
 export type BootDecision =
@@ -41,13 +44,17 @@ export type BootDecision =
 
 export function bootDecision(i: BootInput): BootDecision {
   const m = i.managedEngine
-  if (m) {
-    const id = `purr:${m.engine}`
-    const saved = i.endpoints.some((e) => e.id === id)
-    if (saved && !i.onlineProviderIds.includes(id)) return { kind: 'autostart', engine: m.engine, modelId: m.modelId }
+  const startOnOpen = i.managedStartOnOpen !== false
+  const managedId = m ? `purr:${m.engine}` : null
+  if (m && startOnOpen) {
+    const saved = i.endpoints.some((e) => e.id === managedId)
+    if (saved && !i.onlineProviderIds.includes(managedId as string)) return { kind: 'autostart', engine: m.engine, modelId: m.modelId }
   }
   if (i.probeOnline) return { kind: 'none' }
-  if (i.endpoints.length > 0) return { kind: 'remote-offline', name: i.endpoints[0].label || i.endpoints[0].id }
+  // row 84: with 'Start <engine> when purr opens' off, the managed engine
+  // stays stopped on purpose: its own connection is not an offline remote
+  const remotes = startOnOpen ? i.endpoints : i.endpoints.filter((e) => e.id !== managedId)
+  if (remotes.length > 0) return { kind: 'remote-offline', name: remotes[0].label || remotes[0].id }
   if (m || i.setupCompleted || i.setupDismissed) return { kind: 'none' }
   return { kind: 'wizard' }
 }
@@ -75,4 +82,13 @@ export function statusFromStage(stage: string | undefined, current: EngineCtlSta
   if (/^Loading the model/i.test(stage)) return 'loading'
   if (/^Connecting purr/i.test(stage)) return 'loading'
   return current === 'loading' ? 'loading' : 'starting'
+}
+
+/**
+ * Row 84: the per-engine 'Start <engine> when purr opens' switch
+ * (Settings.engineStartOnOpen). Absent means on (the default); only an
+ * explicit false keeps that engine stopped at launch.
+ */
+export function engineStartsOnOpen(map: Partial<Record<EngineId, boolean>> | null | undefined, engine: EngineId): boolean {
+  return !map || map[engine] !== false
 }

@@ -16,10 +16,11 @@
    Existing classes only (.pop-lab, .m-badge, .act, .codebox, .mono). */
 import type { EngineId, SetupProgress } from '../../../../../shared/contracts/types'
 import {
-  REMOTE_RETRY_DELAYS_MS, bootDecision, statusFromStage, statusWords, type EngineCtlStatus,
+  REMOTE_RETRY_DELAYS_MS, bootDecision, engineStartsOnOpen, statusFromStage, statusWords, type EngineCtlStatus,
 } from '../../../../../shared/engineBoot'
-import { api, settings, $, esc } from '../../../shell'
+import { settings, $, esc } from '../../../shell'
 import { ENGINE_LABELS } from '../../../setupPlan'
+import { setupApi } from '../../../backendSeams'
 import { engine, setupViewRef } from './state'
 import { refreshEngineStatus, selectStartedEngine } from './engine'
 import { renderEngine } from './footer'
@@ -32,13 +33,42 @@ interface CtlState {
   reason: string
   taskId: string
   remoteName: string
-  logOpen: boolean
 }
 
-const ctl: CtlState = { engine: null, modelId: null, status: null, reason: '', taskId: '', remoteName: '', logOpen: false }
+const ctl: CtlState = { engine: null, modelId: null, status: null, reason: '', taskId: '', remoteName: '' }
 let logTimer: number | null = null
-let listening = false
-let lastSig = ''
+/** the onProgress functions already subscribed to (the real one, or a test
+    fake laid over it in the hidden test mode only) */
+const listeningTo = new WeakSet<object>()
+
+/** Row 83: what the start in flight shows (the loading bar of the model row
+    and of the Now using card, the chat's opening banner): the percent when
+    the engine prints one, the stage, the start time, and the warm-up speed
+    each engine measured in this app session. */
+interface CtlProgress {
+  pct: number | null
+  stage: string
+  startedAt: number
+  /** the model shown before this start (a switch says "Switching to") */
+  previous: string | null
+}
+const progress: CtlProgress = { pct: null, stage: '', startedAt: 0, previous: null }
+const measured = new Map<EngineId, number>()
+
+export function ctlProgress(): { engine: EngineId | null; modelId: string | null; status: EngineCtlStatus | null; pct: number | null; stage: string; startedAt: number; previous: string | null } {
+  return { engine: ctlEngine(), modelId: ctl.modelId ?? managed()?.modelId ?? null, status: ctlStatus(), ...progress }
+}
+
+/** The warm-up speed an engine measured after its last start in this app
+    session (tok/s), or null. */
+export function measuredSpeed(id: EngineId): number | null {
+  return measured.get(id) ?? null
+}
+
+/** Row 83: notes a warm-up speed seen elsewhere (the AI section's install). */
+export function noteMeasuredSpeed(id: EngineId, tokS: number): void {
+  if (Number.isFinite(tokS) && tokS > 0) measured.set(id, tokS)
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -74,11 +104,17 @@ export function ctlPill(): { text: string; state: 'offline' | 'starting' } | nul
 }
 
 function ensureListening(): void {
-  if (listening) return
-  listening = true
-  api.setup.onProgress((p: SetupProgress) => {
+  const on = setupApi().onProgress
+  if (listeningTo.has(on)) return
+  listeningTo.add(on)
+  on((p: SetupProgress) => {
     if (!ctl.taskId || p.taskId !== ctl.taskId) return
+    if (typeof p.percent === 'number') progress.pct = Math.max(0, Math.min(100, p.percent))
+    else if (typeof p.bytesDone === 'number' && typeof p.bytesTotal === 'number' && p.bytesTotal > 0) progress.pct = Math.max(0, Math.min(100, (p.bytesDone / p.bytesTotal) * 100))
+    if (p.stage) progress.stage = p.stage
     if (p.phase === 'done') {
+      const speed = /warm-up ([\d.]+) tok\/s/.exec(p.message ?? '')?.[1]
+      if (speed && ctl.engine) noteMeasuredSpeed(ctl.engine, Number(speed))
       ctl.taskId = ''
       ctl.status = 'running'
       ctl.reason = ''
@@ -111,10 +147,14 @@ export async function startManaged(id?: EngineId, modelId?: string | null): Prom
   ctl.status = 'starting'
   ctl.reason = ''
   ctl.remoteName = ''
+  progress.pct = null
+  progress.stage = ''
+  progress.startedAt = Date.now()
+  progress.previous = engine.selected
   ensureListening()
   renderAllCtl()
   try {
-    const r = await api.setup.start({ engine: target, ...(ctl.modelId ? { modelId: ctl.modelId } : {}) })
+    const r = await setupApi().start({ engine: target, ...(ctl.modelId ? { modelId: ctl.modelId } : {}) })
     ctl.taskId = r.taskId
   } catch (e) {
     ctl.status = 'failed'
@@ -128,11 +168,26 @@ export async function stopManaged(): Promise<void> {
   if (!id) return
   ctl.engine = id
   try {
-    await api.setup.stop({ engine: id })
+    await setupApi().stop({ engine: id })
   } catch { /* the state below still says stopped */ }
   ctl.status = 'stopped'
   ctl.reason = ''
   await refreshEngineStatus()
+}
+
+/** Row 83: the engine card's Off switch - the managed engine through the
+    server controls, any other engine purr started through setup:stop. */
+export async function stopEngine(id: EngineId): Promise<boolean> {
+  if (ctlEngine() === id) {
+    await stopManaged()
+    return true
+  }
+  let stopped = false
+  try {
+    stopped = await setupApi().stop({ engine: id })
+  } catch { /* the probe below says what is running */ }
+  await refreshEngineStatus()
+  return stopped
 }
 
 export async function restartManaged(): Promise<void> {
@@ -161,102 +216,155 @@ export async function bootEngines(openWizard: () => void): Promise<void> {
     managedEngine: managed(),
     setupCompleted: settings.setupCompleted === true,
     setupDismissed: settings.setupDismissed === true,
+    // row 84: 'Start <engine> when purr opens' (default on)
+    managedStartOnOpen: (() => { const m = managed(); return m ? engineStartsOnOpen(settings.engineStartOnOpen, m.engine) : true })(),
   })
   if (d.kind === 'wizard') openWizard()
   else if (d.kind === 'autostart') await startManaged(d.engine, d.modelId)
   else if (d.kind === 'remote-offline') await retryRemote(d.name)
 }
 
+/* row 82: the same controls block (state words, Start / Stop / Restart,
+   Show log) is rendered into several hosts - the model popover (#engineCtl,
+   prefix 'engineCtl'), the managed connection's card in Settings >
+   Connections - from this one implementation; each host has its own id
+   prefix and its own Show log state. */
+const ctlHosts = new Map<string, HTMLElement>()
+const logOpenFor = new Set<string>()
+const hostSigs = new Map<string, string>()
+
+/** The engine the controls act on (the managed one, or the one being started). */
+export function ctlEngine(): EngineId | null {
+  return ctl.engine ?? managed()?.engine ?? null
+}
+
 async function refreshLog(): Promise<void> {
-  const id = ctl.engine ?? managed()?.engine
-  const box = document.querySelector<HTMLElement>('#engineCtlLog')
-  if (!id || !box || !ctl.logOpen) return
+  const id = ctlEngine()
+  if (!id || logOpenFor.size === 0) return
+  let lines: string[]
   try {
-    const lines = await api.setup.engineLog({ engine: id })
+    lines = await setupApi().engineLog({ engine: id })
+  } catch {
+    return // the next tick tries again
+  }
+  for (const prefix of logOpenFor) {
+    const box = document.querySelector<HTMLElement>(`#${prefix}Log`)
+    if (!box) continue
     const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4
     box.textContent = lines.length ? lines.join('\n') : 'No output yet.'
     if (atEnd) box.scrollTop = box.scrollHeight
-  } catch { /* the next tick tries again */ }
+  }
 }
 
-function setLogOpen(open: boolean): void {
-  ctl.logOpen = open
+function setLogOpen(prefix: string, open: boolean): void {
+  if (open) logOpenFor.add(prefix)
+  else logOpenFor.delete(prefix)
   if (logTimer !== null) {
     window.clearInterval(logTimer)
     logTimer = null
   }
-  if (open) {
+  if (logOpenFor.size > 0) {
     void refreshLog()
-    // live while it is open
+    // live while one is open
     logTimer = window.setInterval(() => void refreshLog(), 1000)
   }
-  renderEngineCtl()
+  rerenderHost(prefix)
+}
+
+function rerenderHost(prefix: string): void {
+  if (prefix === 'engineCtl') { renderEngineCtl(); return }
+  const host = ctlHosts.get(prefix)
+  if (host) renderCtlInto(host, prefix)
+}
+
+/** Row 82: the controls of the managed engine inside a host element (the
+    connection card); the same block the model popover shows. The host is
+    remembered and re-rendered when the state changes. */
+export function renderCtlInto(host: HTMLElement, prefix: string): void {
+  ctlHosts.set(prefix, host)
+  renderCtlBlock(host, prefix, true)
 }
 
 /** The controls block at the top of the model popover. */
 export function renderEngineCtl(): void {
   const host = document.querySelector<HTMLElement>('#engineCtl')
-  if (!host) return
+  if (host) renderCtlBlock(host, 'engineCtl', false)
+  // the other hosts follow the same state
+  for (const [prefix, h] of ctlHosts) {
+    if (!h.isConnected) { ctlHosts.delete(prefix); logOpenFor.delete(prefix); continue }
+    renderCtlBlock(h, prefix, true)
+  }
+}
+
+function renderCtlBlock(host: HTMLElement, p: string, compact: boolean): void {
   const st = ctlStatus()
-  if (st === null) {
+  if (st === null || (compact && st === 'unreachable')) {
     host.style.display = 'none'
     host.innerHTML = ''
+    hostSigs.delete(p)
     return
   }
   host.style.display = ''
+  const logOpen = logOpenFor.has(p)
   // re-rendered on every probe: unchanged state keeps the DOM (and a log
   // selection being copied) as it is
-  const sig = JSON.stringify([st, ctl.reason, ctl.remoteName, ctl.logOpen, ctl.engine, engine.selected, engine.selectedProvider])
-  if (sig === lastSig && host.childElementCount > 0) return
-  lastSig = sig
+  const sig = JSON.stringify([st, ctl.reason, ctl.remoteName, logOpen, ctl.engine, engine.selected, engine.selectedProvider])
+  if (sig === hostSigs.get(p) && host.childElementCount > 0) return
+  hostSigs.set(p, sig)
   const btn = (id: string, label: string) =>
-    `<button class="act" id="${id}" style="padding:2px 8px;font-size:10.5px;">${esc(label)}</button>`
+    `<button class="act" id="${p}${id}" style="padding:2px 8px;font-size:10.5px;">${esc(label)}</button>`
+  const on = (id: string, fn: () => void) => host.querySelector(`#${p}${id}`)?.addEventListener('click', (ev) => { ev.stopPropagation(); fn() })
   if (st === 'unreachable') {
     host.innerHTML = `
       <div class="pop-lab"><span>connection</span></div>
-      <div style="font-size:12px;color:var(--text);margin-bottom:6px;" id="engineCtlState" data-state="unreachable">Can't reach ${esc(ctl.remoteName)}</div>
+      <div style="font-size:12px;color:var(--text);margin-bottom:6px;" id="${p}State" data-state="unreachable">Can't reach ${esc(ctl.remoteName)}</div>
       <div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">purr tried a few times. Check that the server is on and reachable, then Retry.</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${btn('engineCtlRetryRemote', 'Retry')}</div>`
-    $('#engineCtlRetryRemote').addEventListener('click', () => {
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${btn('RetryRemote', 'Retry')}</div>`
+    on('RetryRemote', () => {
       const name = ctl.remoteName
       ctl.remoteName = ''
       void refreshEngineStatus().then(() => { if (!engine.online) { ctl.remoteName = name; renderAllCtl() } })
     })
     return
   }
-  const id = (ctl.engine ?? managed()?.engine) as EngineId
+  const id = ctlEngine() as EngineId
   const busy = st === 'starting' || st === 'loading'
   const model = engine.selectedProvider === `purr:${id}` && engine.selected ? engine.selected : (ctl.modelId ?? managed()?.modelId ?? '')
   const buttons: string[] = []
-  if (st === 'failed') buttons.push(btn('engineCtlRetry', 'Retry'))
-  if (st === 'stopped') buttons.push(btn('engineCtlStart', 'Start'))
-  if (st === 'running' || busy) buttons.push(btn('engineCtlStop', 'Stop'))
-  if (st === 'running') buttons.push(btn('engineCtlRestart', 'Restart'))
-  buttons.push(btn('engineCtlLogBtn', ctl.logOpen ? 'Hide log' : 'Show log'))
-  if (st === 'failed') buttons.push(btn('engineCtlSetup', 'Open setup'))
+  if (st === 'failed') buttons.push(btn('Retry', 'Retry'))
+  if (st === 'stopped') buttons.push(btn('Start', 'Start'))
+  if (st === 'running' || busy) buttons.push(btn('Stop', 'Stop'))
+  if (st === 'running') buttons.push(btn('Restart', 'Restart'))
+  buttons.push(btn('LogBtn', logOpen ? 'Hide log' : 'Show log'))
+  if (st === 'failed') buttons.push(btn('Setup', 'Open setup'))
   const dot = st === 'running' ? 'var(--ok)' : busy ? 'var(--warn)' : 'var(--bad)'
-  host.innerHTML = `
-    <div class="pop-lab"><span>local server</span></div>
+  const head = compact
+    ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+      <span style="font-size:11px;color:var(--text-3);flex:1;">Server purr manages</span>
+      <span class="m-badge" id="${p}State" data-state="${st}">${esc(statusWords(st))}</span>
+    </div>`
+    : `<div class="pop-lab"><span>local server</span></div>
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
       <span style="width:6px;height:6px;border-radius:50%;background:${dot};flex:none;"></span>
       <span style="font-size:12px;color:var(--text);flex:1;">${esc(ENGINE_LABELS[id])}</span>
-      <span class="m-badge" id="engineCtlState" data-state="${st}">${esc(statusWords(st))}</span>
+      <span class="m-badge" id="${p}State" data-state="${st}">${esc(statusWords(st))}</span>
     </div>
-    ${model ? `<div class="mono" id="engineCtlModel" style="font-size:10.5px;color:var(--text-3);margin-bottom:4px;">${esc(model)}</div>` : ''}
-    ${st === 'failed' && ctl.reason ? `<div id="engineCtlReason" style="font-size:11px;color:var(--text-2);margin-bottom:6px;">${esc(ctl.reason)}</div>` : ''}
+    ${model ? `<div class="mono" id="${p}Model" style="font-size:10.5px;color:var(--text-3);margin-bottom:4px;">${esc(model)}</div>` : ''}`
+  host.innerHTML = `
+    ${head}
+    ${st === 'failed' && ctl.reason ? `<div id="${p}Reason" style="font-size:11px;color:var(--text-2);margin-bottom:6px;">${esc(ctl.reason)}</div>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${buttons.join('')}</div>
-    ${ctl.logOpen ? `<div class="codebox" id="engineCtlLog" style="margin:0 0 6px;max-height:160px;overflow:auto;white-space:pre-wrap;user-select:text;font-size:10.5px;"></div>
-    <div style="margin-bottom:8px;">${btn('engineCtlCopy', 'Copy log')}</div>` : ''}`
-  const on = (sel: string, fn: () => void) => document.querySelector(sel)?.addEventListener('click', (ev) => { ev.stopPropagation(); fn() })
-  on('#engineCtlRetry', () => void startManaged())
-  on('#engineCtlStart', () => void startManaged())
-  on('#engineCtlStop', () => void stopManaged())
-  on('#engineCtlRestart', () => void restartManaged())
-  on('#engineCtlLogBtn', () => setLogOpen(!ctl.logOpen))
-  on('#engineCtlSetup', () => setupViewRef?.openManager())
-  on('#engineCtlCopy', () => {
-    const text = document.querySelector('#engineCtlLog')?.textContent ?? ''
+    ${logOpen ? `<div class="codebox" id="${p}Log" style="margin:0 0 6px;max-height:160px;overflow:auto;white-space:pre-wrap;user-select:text;font-size:10.5px;"></div>
+    <div style="margin-bottom:8px;">${btn('Copy', 'Copy log')}</div>` : ''}`
+  on('Retry', () => void startManaged())
+  on('Start', () => void startManaged())
+  on('Stop', () => void stopManaged())
+  on('Restart', () => void restartManaged())
+  on('LogBtn', () => setLogOpen(p, !logOpenFor.has(p)))
+  on('Setup', () => setupViewRef?.openManager())
+  on('Copy', () => {
+    const text = host.querySelector(`#${p}Log`)?.textContent ?? ''
     void navigator.clipboard?.writeText(text)
   })
-  if (ctl.logOpen) void refreshLog()
+  if (logOpen) void refreshLog()
 }

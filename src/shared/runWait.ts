@@ -30,6 +30,12 @@
 export const FIRST_BYTE_TIMEOUT_LOOPBACK_MS = 600_000
 export const FIRST_BYTE_TIMEOUT_REMOTE_MS = 60_000
 export const STREAM_IDLE_BETWEEN_CHUNKS_MS = 60_000
+/** 0.1.4 (owner, macOS, local Strata at 11 tok/s): a local engine may send
+    nothing while the model writes a long tool call, because the server
+    parses the model's own call format (Strata turns the model's XML call
+    into tool_calls) before it streams it. 60 s cut such runs mid-file.
+    Local engines get 280 s, just under undici's own 300 s bodyTimeout. */
+export const STREAM_IDLE_LOOPBACK_MS = 280_000
 /** after this long without a first token the waiting line adds a calm hint */
 export const STILL_WAITING_AFTER_MS = 30_000
 /** a model request that timed out is sent once more, then the run ends */
@@ -53,6 +59,11 @@ export function isLoopbackBaseUrl(baseUrl: unknown): boolean {
 /** The first-token deadline for a provider base URL. */
 export function firstByteTimeoutFor(baseUrl: unknown): number {
   return isLoopbackBaseUrl(baseUrl) ? FIRST_BYTE_TIMEOUT_LOOPBACK_MS : FIRST_BYTE_TIMEOUT_REMOTE_MS
+}
+
+/** The silence allowed between chunks for a provider base URL. */
+export function idleTimeoutFor(baseUrl: unknown): number {
+  return isLoopbackBaseUrl(baseUrl) ? STREAM_IDLE_LOOPBACK_MS : STREAM_IDLE_BETWEEN_CHUNKS_MS
 }
 
 /** The terminal error text of a timed-out stream. */

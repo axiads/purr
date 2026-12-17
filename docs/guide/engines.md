@@ -101,7 +101,8 @@ programs cannot use the same port at the same time.
 - **Start**: runs `ollama serve` on `127.0.0.1:11434`. If an Ollama server already answers
   there (for example the Ollama app), purr uses it as it is.
 - **Models**: purr downloads ("pulls") Ollama models through the running Ollama server, into
-  Ollama's own model store. purr does not delete Ollama models; use `ollama rm <name>` for that.
+  Ollama's own model store. A model purr pulled can be removed with the trash icon on its row in
+  **Settings > AI** (purr asks Ollama to delete it); a model you pulled yourself stays, use `ollama rm <name>` for that.
 - An Ollama installed outside purr is used as it is; purr never updates or removes it.
 
 ### llama.cpp
@@ -110,14 +111,14 @@ programs cannot use the same port at the same time.
   NVIDIA (with the matching CUDA runtime), ROCm for AMD on supported systems, Vulkan for other
   GPUs, or the CPU build when there is no GPU.
 - **Models**: single `.gguf` files. purr downloads them from Hugging Face into the models folder.
-- **Start**: llama.cpp needs a model to start, so its **Start** button stays grey ("Choose a
-  model below"). Click **Start** on a downloaded model row instead. purr runs `llama-server` on a
+- **Start**: llama.cpp needs a model to start, so its **On/Off** switch stays grey ("Get a model
+  for it first") until it has one. Click **Use** on a downloaded model in its card. purr runs `llama-server` on a
   free local port with a private access key it creates.
 
 - **Tuned start**: when the model fits in the graphics card (or in an Apple silicon Mac's
   memory), purr puts all of it there (`-ngl all`) and turns flash attention on (`-fa on`); the
   context (`-c`) comes from the memory left after the model. The CPU threads are left to
-  llama.cpp unless you set them in **Advanced**. See [Tuned launch settings](#tuned-launch-settings).
+  llama.cpp unless you set them in the engine's **Settings**. See [Tuned launch settings](#tuned-launch-settings).
 
 ### Strata
 
@@ -139,10 +140,10 @@ programs cannot use the same port at the same time.
 
 - **Install**: downloads Basalt from its GitHub releases. Only offered on supported hardware.
 - **Models**: Basalt packs from Hugging Face, downloaded into the models folder.
-- **Start**: like llama.cpp, start it from a downloaded model row. purr writes Basalt's config,
+- **Start**: like llama.cpp, start it with **Use** on a downloaded model. purr writes Basalt's config,
   creates a private access key and waits until the model is loaded.
-- If you run Basalt yourself, it needs an API key; the **Basalt** tile in
-  [Add connection](connections.md) asks for it.
+- If you run Basalt yourself, it needs an API key; the **Basalt** kind under **Other server** in
+  [Add a provider](connections.md#add-a-connection) asks for it.
 
 - **Tuned start**: the KV cache format Basalt's documentation gives for the model (`int8` for
   Qwen4-35B-A3B and Qwen3.8-27B, `fp16` otherwise; Gemma 4 accepts only `fp16` or `fp8`) and a
@@ -152,11 +153,16 @@ programs cannot use the same port at the same time.
 
 When purr starts an engine, it chooses the settings from your hardware (graphics card and its
 memory, RAM, platform) and the model. The wizard shows them in one line before you install, and
-the manager has a **Tune** button on each model row with the same line.
+the engine's **Settings** page in **Settings > AI** shows the same line.
 
-- **Advanced** lists each setting with the engine's own name for it. Change a value and click
-  **Save**: purr remembers it for that engine and model. **Reset to auto** goes back to the
-  automatic values.
+- **Simple** lists the main settings (context length, MTP, port) and **More settings** the rest,
+  with the engine's own name for each. **Edit as text** shows the whole command purr starts the
+  engine with; it is checked before it is saved. Change a value and click **Save and restart**
+  (**Save** while the engine is off): purr remembers it for that engine and model. **Reset to
+  purr's values** goes back to the automatic values.
+- **Optimize** on the engine's card: **Auto-tune for my hardware** restarts the engine with
+  settings picked for your machine and shows the speed before and after; the findings below have
+  **Apply**, or for an engine purr does not manage the exact setting with a copy button.
 - **Ollama**: purr sets the context, turns flash attention on and stores the conversation memory
   in 8 bits (`q8_0`) when there is a graphics card. These are server settings, so they apply when
   purr starts `ollama serve`, not to an Ollama that was already running.
@@ -170,64 +176,94 @@ the manager has a **Tune** button on each model row with the same line.
 - **Install**: purr downloads `uv`, which sets up a private Python and installs vLLM from PyPI
   (the Python package index). This download is large and can take a while.
 - vLLM downloads the model weights itself the first time it serves a model.
-- **Start**: vLLM serves a Hugging Face model you name. Once vLLM is installed, the manager
-  shows a field under the vLLM row: type the model as `owner/name` (for example
-  `Qwen/Qwen3-8B`) and click **Start vLLM**. The grey **Start** on the vLLM row points to that
-  field.
+- **Start**: vLLM serves a Hugging Face model you name. Once vLLM is installed, its card in
+  **Settings > AI** shows a field: type the model as `owner/name` (for example
+  `Qwen/Qwen3-8B`) and click **Start vLLM**. The grey **On/Off** switch on the vLLM card points
+  to that field.
 
 ### LM Studio and other servers
 
 purr does not install these. Start the server in the other app (in LM Studio: turn on the local
 server), then purr finds it on its usual port, or you add its address in
-**Settings > Connections > + Add connection**. See [Connections](connections.md).
+**Settings > AI > + Add a cloud provider or another server**. See [Connections](connections.md).
 
-## The Engines and models manager
+## Engines in the AI settings
 
-Open it with **Settings > Engines > Engines & models**. It has four parts, and above them a row
-for every task in progress (install, download, start) with its progress bar, **Log** and
-**Cancel**. Tasks keep running when you close the window.
+Open **Settings > AI**. Each engine installed on this computer has a card under **On this
+computer**. A task in progress (install, download) shows as a card with its progress bar, the
+live log under **Details** and **Cancel**. Tasks keep running when you close Settings.
 
-### engines
-
-One row per engine with its state and the buttons that make sense right now:
+### The engine card
 
 | You see | Meaning |
 | --- | --- |
-| **Install** | Not installed and not running |
-| **Update** | Installed by purr: fetch the newest version |
-| **Start** | Installed and not running |
-| **Stop** | Running, and started by purr |
-| **Remove** | Installed by purr: delete purr's copy |
-| **running** | The engine answers on its port |
-| **system** | Found on your computer, installed outside purr |
-| **external** | Answers on its port but was not installed or started by purr. purr does not stop it. |
-| **unsupported** | Your hardware does not fit; hover it for the reason |
+| **On/Off** switch | Starts or stops the engine. It is grey when purr cannot do it; hover it for the reason (for example an engine started outside purr, which purr does not stop). |
+| **Optimize** | Auto-tune and findings; see [Tuned launch settings](#tuned-launch-settings) |
+| **Settings** | The engine's launch settings (**Simple**, **Edit as text**), **Start ... when purr opens** (with the engine's name), **Keep running after purr quits** and **Advanced** |
+| **Log** | The engine's output |
+| **system** | Found on your computer: installed outside purr, or (Strata) by purr with Strata's own installer into its standard folder. Hover it to see which. |
 
-### models
+Under it, the models of that engine that are on disk. **In use** marks the one the chat uses
+(**Selected** while the engine is off); **Use** switches to another (the row shows a loading bar
+while it loads). The trash icon deletes a model from disk: it asks first, naming the model and
+its size, and a running model's engine is stopped (Ollama: the model is unloaded) before the
+delete. It is offered only for what purr put there: a file purr downloaded, an Ollama model purr
+pulled. Strata keeps its packs in its own folder and has no delete command, so remove those with
+Strata.
 
-The models purr knows, grouped by engine, with their size, **downloaded** when they are on disk,
-and the buttons **Download**, **Start** and **Delete**. A GGUF you downloaded yourself through
-the field below also shows up here.
+**+ Get more models for** (the engine's name) opens **Change model**: one list with the models
+on this computer, the ones purr can download for your engines, your AI servers and cloud models.
+**Looking for a specific model?** searches purr's list, the Strata model list and Hugging Face
+(GGUF files); each result says if it fits your computer, and fitting results have
+**Download**.
 
-### download a model
+### Starting an engine
 
-Pick **Ollama tag** or **Hugging Face file** in the small menu:
+While purr starts the engine it manages (when purr opens, or after **Use**), a banner above the
+chat says "Starting Strata...", then "Loading Inkling-2-Mini SQ-10 into memory... 40%". You can
+type meanwhile: the message is sent when the model is ready. Then a green line says
+"Inkling-2-Mini SQ-10 is ready on Strata. Ask anything." If the engine is off, the chat shows a
+card ("Strata is off") with **Start Strata** and **Or use a model that is ready now**. The
+message box shows the model and its state (ready, loading N% or off).
 
-- **Ollama tag**: type a name from the Ollama library, for example `qwen3:4b`, and click
-  **Download**. Ollama must be running.
-- **Hugging Face file**: type the repository (`owner/name`) and the file inside it (for
-  example `Qwen2.5-3B-Instruct-Q4_K_M.gguf`), then **Download**. The file lands in the models
-  folder and can be started with llama.cpp.
+### Add an engine
 
-### purr settings
+**+ Add an engine on this computer** opens **Add an engine**. The first line names your hardware.
+**Recommended for your PC** (or Mac) is purr's pick, with **Install**. **Other options** lists
+the other engines and models with **Fits your PC**, **Installed** (Connect), **Too large** or
+**Not for this PC**.
+**Use an existing install...** lets you choose the engine program you already have; purr runs its
+version check before it uses it.
+
+The install shows **Step N of 3** with the progress, the time left, a live log under **Details**
+and **Cancel**. It ends with, for example, "Ready: Inkling-2-Mini SQ-10 on Strata" and **Done**.
+
+### Update or remove an engine
+
+In the engine's **Settings** page, **Advanced** has **Update** (installed by purr: fetch the
+newest version), **Remove** (installed by purr: delete purr's copy, after asking) and **Use an
+existing install...**. An engine installed outside purr is used as it is; purr never updates or
+removes it.
+
+### Models folder and downloads
+
+In **Settings > AI > Advanced**, under **Models folder and downloads**:
 
 - **Models folder**: where model files are saved. **Choose...** picks another folder. purr only
-  uses a folder you picked in this dialog; otherwise it keeps the default and says so.
-- **Keep engines running after purr quits**: off by default, so purr stops the engines it
-  started when you quit. Turn it on if other apps use the same engine.
+  uses a folder you picked in its folder picker; otherwise it keeps the default and says so.
 - **Hugging Face token**: optional. Some models on Hugging Face are "gated" (you accept their
   terms on the website first); a token from your Hugging Face account lets purr download them.
   After you save it, the field shows **Token set** with **Replace** and **Remove**.
+- **Download a model by name**: pick **Ollama tag** or **Hugging Face file**:
+  - **Ollama tag**: type a name from the Ollama library, for example `qwen3:4b`, and click
+    **Download**. Ollama must be running.
+  - **Hugging Face file**: type the repository (`owner/name`) and the file inside it (for
+    example `Qwen2.5-3B-Instruct-Q4_K_M.gguf`), then **Download**. The file lands in the models
+    folder and can be started with llama.cpp.
+
+**Keep running after purr quits** is in each engine's **Settings** page: off by default, so purr
+stops the engines it started when you quit. It applies to every engine purr starts. Turn it on if
+other apps use the same engine.
 
 ## Where engines and models are stored
 

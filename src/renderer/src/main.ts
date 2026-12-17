@@ -102,6 +102,7 @@ async function boot(): Promise<void> {
     onChange: (s) => { setSettings(s); scheduleComposerMeter(); syncPermUI() },
     currentProject: currentSessionProject,
     getProjectRoot: currentSessionProjectRoot,
+    projectName: (id) => projects.find((p) => p.id === id)?.name ?? null,
   })
   initUpdateView()
 

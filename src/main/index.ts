@@ -4,8 +4,10 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron'
 import { promises as fs } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 import type { AgentEvent, AgentStartRequest, UndoResult } from '../shared/contracts/agent'
+import type { Settings } from '../shared/contracts/types'
 import { safeExternalUrl } from '../shared/links'
 import { allowSubframeNavigation } from '../shared/pdfView'
 import { isTerminalAgentEvent } from '../shared/runLifecycle'
@@ -44,6 +46,7 @@ import { regSetup } from './domains/setup/ipc'
 import { applyUpdateSetting, stopUpdates } from './domains/updates/index'
 import { initUpdates } from './domains/updates/ipc'
 import { appMenuTemplate } from './lib/appMenu'
+import { applyLoginItem, linuxLaunchPath, shouldStartHidden, xdgAutostartDir, type LoginItemDeps } from './lib/loginItem'
 import { withMacToolPaths } from './lib/macPath'
 import { createQuitSequence } from './lib/quitSequence'
 
@@ -64,6 +67,10 @@ const isDev = !!process.env['ELECTRON_RENDERER_URL']
 // (backgroundThrottling off, paintWhenInitiallyHidden on) and the window is
 // never focused. The PDF export window is show: false in both modes.
 const hiddenTestMode = process.env['PURR_TEST_HIDDEN'] === '1'
+// row 84 part 1: the menu is set in whenReady before any window is created;
+// the second-instance handler (below) creates one only after that, so a
+// second launch during the start never shows a window before the menu
+let menuReady = false
 /** row 47 part 6: the queued answers of the folder dialog (test mode only) */
 const testPickFolderQueue: Array<string | null> = []
 /** row 59 part 2: the queued answers of the open-files dialog (test mode only) */
@@ -197,6 +204,16 @@ function regWinControls(): void {
   ipcMain.handle('win:is-maximized', (ev) => BrowserWindow.fromWebContents(ev.sender)?.isMaximized() ?? false)
   // row 47 part 2: a chat link click; false when the scheme check refuses it
   ipcMain.handle('win:open-external', (_ev, url: unknown): boolean => openExternalChecked(url))
+  // row 83: Settings > About > Open folder (the data folder, userData); the
+  // hidden test mode records it instead of opening a file manager
+  ipcMain.handle('app:open-data-folder', async (): Promise<boolean> => {
+    const dir = app.getPath('userData')
+    if (hiddenTestMode) {
+      testExternalOpens.push(`data-folder:${dir}`)
+      return true
+    }
+    return (await shell.openPath(dir)) === ''
+  })
   if (hiddenTestMode) {
     // row 30 acceptance: the runtime suite asserts the hidden window never
     // became visible. Exposed ONLY in test mode (PURR_TEST_HIDDEN=1); the
@@ -265,7 +282,7 @@ function regAgent(): void {
         // background. Best-effort (decision (c)): the run's own answer may not
         // be persisted yet and then counts at the next trigger; a failure is
         // silent and never delays the done event already sent above.
-        void extractFactsForSession(req.sessionId).catch(() => undefined)
+        if (getSettings().memoryAuto !== false) void extractFactsForSession(req.sessionId).catch(() => undefined)
       }
     }
     const runId = startAgentRun(req, send)
@@ -535,6 +552,8 @@ function regMemory(): void {
     const sessionId = req && typeof req === 'object' && typeof (req as { sessionId?: unknown }).sessionId === 'string'
       ? (req as { sessionId: string }).sessionId
       : ''
+    // row 83: 'Remember things automatically' off = no automatic extraction
+    if (getSettings().memoryAuto === false) return Promise.resolve({ extracted: 0 })
     return extractFactsForSession(sessionId)
   })
 }
@@ -559,8 +578,14 @@ if (!singleInstance) {
   app.quit()
 } else {
   app.on('second-instance', () => {
+    if (hiddenTestMode) return
     const win = mainWindow
-    if (!win || win.isDestroyed() || hiddenTestMode) return
+    if (!win || win.isDestroyed()) {
+      // row 84 part 1: a --hidden start never created a window; the next
+      // launch (the user clicking purr again) shows one. Only after the
+      // menu is set (whenReady), so the window never appears without it.
+      if (menuReady) createWindow(); return
+    }
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
@@ -575,6 +600,7 @@ if (singleInstance) void app.whenReady().then(async () => {
   // Reload, devtools or Close accelerators in the shipped app; the Edit
   // roles and the macOS app menu stay), lib/appMenu.ts
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(process.platform, app.isPackaged)))
+  menuReady = true
   regWinControls()
   regEngine(applyChatSummary)
   regAgent()
@@ -614,6 +640,31 @@ if (singleInstance) void app.whenReady().then(async () => {
   // zone 3 (F7): awaited before the window exists, so no settings/projects
   // IPC can write over the file before it was read (loadState never throws)
   await loadState()
+  // row 84 part 1: sync 'Open purr when you log in' with the OS; the stored
+  // value is the truth (settings:get / settings:set carry it) and every
+  // later settings save applies a change (the same listener the update
+  // check uses). The OS side is injected per platform (lib/loginItem.ts)
+  // Only the packaged app registers itself: a dev run's execPath is the
+  // Electron binary (a login entry would start a bare Electron) and hidden
+  // test mode never touches the OS login state.
+  if (app.isPackaged && !hiddenTestMode) {
+    const loginItemDeps = (): LoginItemDeps => ({
+      platform: process.platform,
+      launchPath: process.platform === 'linux' ? linuxLaunchPath(process.env, process.execPath) : process.execPath,
+      autostartDir: xdgAutostartDir(process.env, homedir()),
+      setLoginItemSettings: (s) => app.setLoginItemSettings(s),
+    })
+    let lastOpenAtLogin: boolean | null = null
+    const applyLoginItemSetting = (s: Settings): void => {
+      if (s.openAtLogin === lastOpenAtLogin) return
+      // best effort: a platform without a mechanism, or a failed write, keeps
+      // the stored value as the truth; it is not recorded as applied, so the
+      // next settings save retries (main logs nothing, row 33)
+      if (applyLoginItem(s.openAtLogin, loginItemDeps()).applied) lastOpenAtLogin = s.openAtLogin
+    }
+    applyLoginItemSetting(getSettings())
+    onSettingsSaved(applyLoginItemSetting)
+  }
   ipcMain.handle('export:pdf', (_ev, req: { html: string; defaultName: string; baseDir: string | null }) =>
     exportPdf(req.html, req.defaultName, req.baseDir),
   )
@@ -631,7 +682,17 @@ if (singleInstance) void app.whenReady().then(async () => {
   // external-open path as chat links (recorded, never opened, in test mode).
   initUpdates({ enabled: () => getSettings().checkUpdates !== false, openExternal: (url) => openExternalChecked(url), testMode: hiddenTestMode })
   onSettingsSaved((s) => applyUpdateSetting(s.checkUpdates !== false))
-  createWindow()
+  // row 84 part 1: the login launch keeps the window away: no window until
+  // a dock click ('activate' below) or the next launch (the second-instance
+  // handler creates one). Linux / Windows: the --hidden flag of the
+  // autostart Exec line and of the Run entry; macOS: Electron's
+  // wasOpenedAtLogin, as Electron 45 has no login arguments there. Hidden
+  // test mode always gets its window.
+  const startHidden = !hiddenTestMode && shouldStartHidden(
+    process.argv,
+    process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin === true,
+  )
+  if (!startHidden) createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

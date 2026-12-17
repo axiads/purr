@@ -248,7 +248,7 @@ function readCaps(m: RawAnthropicModel): AnthropicModelCaps | null {
  * The caps of every entry also feed the chat body (max_tokens ceiling,
  * thinking types).
  */
-export async function listModels(baseUrl: string, providerId: string, apiKey?: string): Promise<ModelMeta[]> {
+export async function listModels(baseUrl: string, providerId: string, apiKey?: string, signal?: AbortSignal): Promise<ModelMeta[]> {
   const base = presetBaseUrl('anthropic', baseUrl, process.env)
   const spec = presetSpec('anthropic')
   const headers: Record<string, string> = {
@@ -259,7 +259,8 @@ export async function listModels(baseUrl: string, providerId: string, apiKey?: s
   let lastId: string | undefined
   for (let page = 0; page < 20; page++) {
     const qs = lastId ? `?limit=1000&last_id=${encodeURIComponent(lastId)}` : '?limit=1000'
-    const res = await fetch(`${base}${spec.modelsPath}${qs}`, { headers, signal: AbortSignal.timeout(10000) })
+    const pageSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)
+    const res = await fetch(`${base}${spec.modelsPath}${qs}`, { headers, signal: pageSignal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const body = (await res.json()) as { data?: RawAnthropicModel[]; has_more?: unknown; last_id?: unknown }
     for (const entry of body.data ?? []) {
@@ -287,15 +288,29 @@ export async function listModels(baseUrl: string, providerId: string, apiKey?: s
 /** The caps of a model, fetching the list once when the cache does not know
     the model yet; a failed fetch leaves the caps unknown (the thinking
     fields are then omitted, like Auto). */
-async function ensureCaps(base: string, model: string, apiKey?: string): Promise<AnthropicModelCaps | undefined> {
+/* Row 85 (F07): the caps listing runs inside the chat request's cancellable
+   path (Stop and the first-token watchdog abort it), with one deadline for
+   every page, and a root whose listing failed (or did not know the model)
+   is not listed again for CAPS_RELIST_AFTER_MS: a black-holed /v1/models no
+   longer stalls every turn. A listing cut by the caller's abort is not
+   remembered. */
+const CAPS_FETCH_DEADLINE_MS = 10_000
+const CAPS_RELIST_AFTER_MS = 10 * 60_000
+const capsListedAt = new Map<string, number>()
+
+async function ensureCaps(base: string, model: string, apiKey?: string, signal?: AbortSignal): Promise<AnthropicModelCaps | undefined> {
   const hit = capsCache.get(capsKey(base, model))
   if (hit) return hit
+  const listedAt = capsListedAt.get(base)
+  if (listedAt !== undefined && Date.now() - listedAt < CAPS_RELIST_AFTER_MS) return undefined
+  const deadline = AbortSignal.timeout(CAPS_FETCH_DEADLINE_MS)
   try {
     // GET /v1/models needs the key like every Anthropic call (review 1 R3)
-    await listModels(base, 'anthropic-caps', apiKey)
+    await listModels(base, 'anthropic-caps', apiKey, signal ? AbortSignal.any([signal, deadline]) : deadline)
   } catch {
     /* the caps stay unknown */
   }
+  if (!signal?.aborted) capsListedAt.set(base, Date.now())
   return capsCache.get(capsKey(base, model))
 }
 
@@ -336,7 +351,7 @@ export async function streamChat(
 
   const base = presetBaseUrl('anthropic', baseUrl, process.env)
   const spec = presetSpec('anthropic')
-  const caps = await ensureCaps(base, req.model, apiKey)
+  const caps = await ensureCaps(base, req.model, apiKey, ctrl.signal)
   const maxTokens = anthropicMaxTokens(req, caps)
   const level = isReasoningLevel(req.reasoning) ? req.reasoning : undefined
   const thinking = anthropicThinkingFields(level, caps?.thinkingTypes, maxTokens)

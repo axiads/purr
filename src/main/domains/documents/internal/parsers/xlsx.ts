@@ -47,7 +47,9 @@ export function parseXlsx(buf: Buffer): XlsxResult {
   }
   if (sheetList.length === 0) {
     // fallback: the first sheetN.xml of the archive, as before
-    const fallback = [...zip.keys()].filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()
+    // row 85 (F26): by sheet NUMBER (sheet2 before sheet10), not as text
+    const sheetNo = (k: string): number => Number(/(\d+)\.xml$/.exec(k)?.[1] ?? Infinity)
+    const fallback = [...zip.keys()].filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort((a, b) => sheetNo(a) - sheetNo(b))
     if (!fallback[0]) throw new Error('XLSX: no worksheet found in the archive')
     sheetList.push({ name: 'Sheet1', rows: parseWorksheet(zip.get(fallback[0])!.toString('utf8'), shared, budget) })
   }

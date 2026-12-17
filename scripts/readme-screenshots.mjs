@@ -877,10 +877,11 @@ try {
     await capture('chat-light.png', false, '(the dark chat failed first)');
   }
 
-  // ---- (e) Settings > Connections with the provider tiles ----
-  console.log('.. Settings > Connections with the provider tiles');
-  await evalJs(`(async () => { document.querySelector('#btnSettings').click(); await __demo.sleep(1200); document.querySelector('#btnAddConnection').click(); await __demo.sleep(1000); return true; })()`);
-  const connOk = await waitFor(`(() => { const t = document.body.innerText; return t.includes('Add connection') && t.includes('Ollama') && t.includes('OpenRouter'); })()`, 10000);
+  // ---- (e) row 83: Settings > AI > Add a provider (the five tiles, Other
+  // server open on its kinds) ----
+  console.log('.. Settings > AI > Add a provider');
+  await evalJs(`(async () => { document.querySelector('#btnSettings').click(); await __demo.sleep(1200); document.querySelector('#aiAddProvider').click(); await __demo.sleep(600); document.querySelector('[data-tile="server"]').click(); await __demo.sleep(600); return true; })()`);
+  const connOk = await waitFor(`(() => { const t = document.body.innerText; return t.includes('Add a provider') && t.includes('Ollama') && t.includes('OpenRouter'); })()`, 10000);
   await capture('connections.png', !!connOk);
 } catch (e) {
   failures++;

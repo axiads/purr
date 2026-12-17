@@ -132,6 +132,11 @@ await check('80 runWait: loopback vs remote decides the first-token deadline (no
   assert.equal(runWait.FIRST_BYTE_TIMEOUT_LOOPBACK_MS, 600_000)
   assert.equal(runWait.FIRST_BYTE_TIMEOUT_REMOTE_MS, 60_000)
   assert.equal(runWait.STREAM_IDLE_BETWEEN_CHUNKS_MS, 60_000)
+  // 0.1.4: a local engine may stay silent while it parses a long tool call
+  assert.equal(runWait.idleTimeoutFor('http://127.0.0.1:8080/v1'), 280_000)
+  assert.equal(runWait.idleTimeoutFor('http://localhost:11434'), 280_000)
+  assert.equal(runWait.idleTimeoutFor('https://api.deepseek.com'), 60_000)
+  assert.ok(runWait.STREAM_IDLE_LOOPBACK_MS < 300_000, 'below undici bodyTimeout')
   for (const u of ['http://127.0.0.1:8080', 'http://localhost:11434', 'http://[::1]:1234', 'http://127.0.0.5:9']) {
     assert.equal(runWait.firstByteTimeoutFor(u), 600_000, u)
   }

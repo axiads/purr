@@ -5,6 +5,8 @@ import { activeAgentRun } from './agentRuns'
 import { scheduleComposerMeter } from './meter'
 import { slashIdx, updateSlashMenu, slashMenuOpen, slashItems, pickSlash, closeSlashMenu, setSlashIdx } from './slash'
 import { send } from './send'
+import { composerHint, setEngineStateHooks, syncEngineStates } from './engineStates'
+import { renderMessages } from './messages'
 /* ---------------- sending a message ---------------- */
 
 export function updateSendState(): void {
@@ -17,7 +19,8 @@ export function updateSendState(): void {
   btn.disabled = !input.value.trim() || (engine.running && !steer)
   btn.title = steer ? 'Steer' : 'Send message'
   btn.setAttribute('aria-label', steer ? 'Steer the running task' : 'Send message')
-  input.placeholder = steer ? 'Add a note for the running task...' : 'Write a request... (Enter sends, Shift+Enter new line)'
+  // row 83: the hint follows the engine (sent when ready / start it / ready)
+  input.placeholder = steer ? 'Add a note for the running task...' : composerHint()
   const stopBtn = $('#btnStopRun')
   if (stopBtn) stopBtn.style.display = steer ? 'inline-flex' : 'none'
   // row 80: the steer hint and the calm accent frame while a run is active
@@ -41,6 +44,9 @@ export function stopActiveRun(): boolean {
 }
 // row 45 part 8: the Compact button is gone from the composer; /compact
 // (part 9) runs the same compactConversation()
+// row 83: the chat states (engineStates.ts) re-render through these
+setEngineStateHooks({ renderMessages, updateSendState })
+queueMicrotask(() => syncEngineStates())
 export const composerInput = $<HTMLTextAreaElement>('#composerInput')
 composerInput.addEventListener('input', () => {
   updateSendState()

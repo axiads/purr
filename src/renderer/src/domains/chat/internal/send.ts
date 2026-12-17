@@ -12,6 +12,7 @@ import { closeSlashMenu, runSlashCommand } from './slash'
 import { activeAgentRun, startAgentRun } from './agentRuns'
 import { markRunInactive } from './runActivity'
 import { takePendingImages } from './images'
+import { queueWhileBooting } from './engineStates'
 export const CONTEXT_EXTENSIONS = ['txt', 'md', 'csv', 'json', 'pdf', 'docx', 'xlsx']
 
 export async function send(): Promise<void> {
@@ -77,6 +78,10 @@ export async function send(): Promise<void> {
   }
   renderSessions()
   schedulePersist()
+
+  // row 83: the engine purr manages is starting: the message waits and goes
+  // out when the model answers ("You can type now; sent when ready")
+  if (queueWhileBooting(s, text, s.messages.indexOf(userMsg), pending.images, startAgentRun)) return
 
   if (engine.online) {
     // row 29 (plan 2.6 item 7): the automatic session-summary check runs in the

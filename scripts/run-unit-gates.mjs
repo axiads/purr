@@ -50,11 +50,15 @@ export const UNIT_GATES = [
   // row 80: no silent hangs (stream deadlines, phase events, Stop, steer)
   'node scripts/test-no-silent-hangs.mjs',
   'node scripts/test-model-config.mjs',
+  // row 84: the login item and the model search, main side only
+  'node scripts/test-settings-backend.mjs',
   'node scripts/test-setup.mjs',
   'node scripts/test-installer-recommend.mjs',
   'node scripts/test-engine-tuning.mjs',
   'node scripts/test-speed-estimates.mjs',
   'node scripts/test-optimize.mjs',
+  // row 82: the engines manager shows what is really installed
+  'node scripts/test-engines-truth.mjs',
   'node scripts/test-setup-ui.mjs',
   'node scripts/test-setup-progress.mjs',
   'node scripts/test-dropdown.mjs',
@@ -77,6 +81,8 @@ export const UNIT_GATES = [
   'node scripts/test-update-check.mjs',
   'node scripts/test-cloud-model-picks.mjs',
   'node scripts/test-cross-platform.mjs',
+  // row 85: the bug hunt regressions (fetch_url SSRF, Stop, installs, store)
+  'node scripts/test-bug-hunt-85.mjs',
 ];
 
 /** The gates that launch the Electron binary and drive its UI over CDP. */

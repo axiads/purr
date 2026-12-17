@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { RM_RETRY } from '../../../lib/fsRetry'
+import { detachForTree, endChildTree, killTree } from '../../../lib/osCommand'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { binaryNames, findInPath, isExecutableFile } from './engines'
@@ -39,7 +40,25 @@ export interface RunCommandResult {
  * (ENOENT) respinge cu numele binarului; abort-ul omora copilul. Nu e timer de
  * timeout aici, deci capcana spawn-timeout-ENOENT nu se aplica.
  */
-function runCommand(opts: RunCommandOptions): Promise<RunCommandResult> {
+export interface RunCommandDeps {
+  /** injected by the unit gate; defaults to process.platform */
+  platform?: NodeJS.Platform
+  /** the Windows tree kill (taskkill /t), injectable */
+  killTreeFn?: (pid: number) => boolean
+  /** after the process exited, how long its pipes may stay open (a
+      grandchild that inherited them) before the call settles anyway */
+  pipeGraceMs?: number
+  /** after a cancel, how long before the tree gets SIGKILL */
+  killGraceMs?: number
+}
+
+/** Row 85 (F04): after the process exits, the call settles within this
+    much even when a grandchild still holds stdout/stderr open. */
+export const RUN_COMMAND_PIPE_GRACE_MS = 2000
+const RUN_COMMAND_KILL_GRACE_MS = 3000
+
+export function runCommand(opts: RunCommandOptions, deps: RunCommandDeps = {}): Promise<RunCommandResult> {
+  const platform = deps.platform ?? process.platform
   return new Promise((resolve, reject) => {
     let child: ChildProcess
     try {
@@ -48,6 +67,9 @@ function runCommand(opts: RunCommandOptions): Promise<RunCommandResult> {
         env: opts.env ? { ...process.env, ...opts.env } : process.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        // row 85 (F04): POSIX: the installer leads its own process group, so
+        // a cancel reaches uv / install.sh / pip and their children too
+        detached: detachForTree(platform),
       })
     } catch (e) {
       reject(e as Error)
@@ -56,13 +78,31 @@ function runCommand(opts: RunCommandOptions): Promise<RunCommandResult> {
     const maxOutput = opts.maxOutputChars ?? 100_000
     let output = ''
     let settled = false
+    let exitCode: number | null = null
+    let pipeTimer: ReturnType<typeof setTimeout> | null = null
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+    const endTree = (signal: NodeJS.Signals): void => {
+      if (platform === 'win32') {
+        // taskkill /pid N /t /f: the whole tree, always forceful
+        endChildTree(child, signal, { platform, ...(deps.killTreeFn ? { killTreeFn: deps.killTreeFn } : {}) })
+      } else if (typeof child.pid === 'number' && !killTree(child.pid, signal, { platform })) {
+        try { child.kill(signal) } catch { /* already gone */ }
+      }
+    }
     const onAbort = (): void => {
-      child.kill()
+      endTree('SIGTERM')
+      if (platform !== 'win32') {
+        killTimer = setTimeout(() => endTree('SIGKILL'), deps.killGraceMs ?? RUN_COMMAND_KILL_GRACE_MS)
+        killTimer.unref?.()
+      }
     }
     const done = (fn: () => void): void => {
       if (settled) return
       settled = true
       opts.signal?.removeEventListener('abort', onAbort)
+      if (pipeTimer) clearTimeout(pipeTimer)
+      // a pending SIGKILL escalation (killTimer) stays armed: group members
+      // that ignored SIGTERM outlive the direct child
       fn()
     }
     child.stdout?.setEncoding('utf8')
@@ -76,6 +116,17 @@ function runCommand(opts: RunCommandOptions): Promise<RunCommandResult> {
     streamLogs(child, opts.onLog)
     child.once('error', (e) => {
       done(() => reject(new Error(`${opts.binary} could not be started: ${(e as Error).message}`)))
+    })
+    child.once('exit', (code) => {
+      exitCode = code
+      // row 85 (F04): 'close' waits for every holder of the pipes; a
+      // grandchild that inherited them would keep it pending forever
+      pipeTimer = setTimeout(() => {
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        done(() => resolve({ code: exitCode, output }))
+      }, deps.pipeGraceMs ?? RUN_COMMAND_PIPE_GRACE_MS)
+      pipeTimer.unref?.()
     })
     child.once('close', (code) => {
       done(() => resolve({ code, output }))

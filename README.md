@@ -97,11 +97,11 @@ machine or with a cloud API you connect yourself. It runs on Linux, Windows and 
   </tr>
   <tr>
     <td><img src="docs/assets/screenshots/coding-agent-diff.png" alt="The diff of a file the agent changed, opened from the Files changed block"></td>
-    <td><img src="docs/assets/screenshots/connections.png" alt="Settings, Add connection: local engines and cloud providers"></td>
+    <td><img src="docs/assets/screenshots/connections.png" alt="Settings, Add a provider: cloud providers and other servers"></td>
   </tr>
   <tr>
     <td><sub>Every change the agent makes opens as a diff, and the run can be undone.</sub></td>
-    <td><sub>Connections: local engines and cloud APIs with your own key.</sub></td>
+    <td><sub>Settings > AI: local engines, cloud APIs with your own key and other servers.</sub></td>
   </tr>
 </table>
 
@@ -204,7 +204,7 @@ toggle. Click it to see the version, the date and the release notes.
   file in your browser (for the deb, update with your package manager).
 - **Skip this version** hides the pill until a newer version comes out.
 
-Turn the check off in Settings > About (**Check for updates**); off, purr sends no request at
+Turn the check off in Settings > About (**Check for updates automatically**); off, purr sends no request at
 all. **Check now** in the same place asks right away. The check asks
 `api.github.com` for the latest release, with a plain User-Agent and nothing about you.
 GitHub allows 60 such requests per hour for everyone behind the same internet address; when

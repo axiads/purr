@@ -32,20 +32,31 @@ function writable(p: string): boolean {
 /** The update log: one line per step in <userData>/updates/update.log (no
     secrets: versions, file names, reasons). Kept under 256 KB. */
 let logFile = ''
-const log = (msg: string): void => {
-  if (!logFile) return
-  const line = `${new Date().toISOString()} ${msg}\n`
-  void (async () => {
-    try {
-      await fs.mkdir(dirname(logFile), { recursive: true })
-      const st = await fs.stat(logFile).catch(() => null)
-      if (st && st.size > 256 * 1024) await fs.rename(logFile, logFile + '.1').catch(() => undefined)
-      await fs.appendFile(logFile, line)
-    } catch {
-      /* logging never breaks an update */
-    }
-  })()
+
+/** Row 85 (F23): one append at a time, in call order; the 256 KB rollover
+    (stat, rename) can no longer race another line's append. idle()
+    resolves once every queued line landed (the unit gate). */
+export function createUpdateLog(getFile: () => string, maxBytes = 256 * 1024): ((msg: string) => void) & { idle: () => Promise<void> } {
+  let chain: Promise<void> = Promise.resolve()
+  const write = (msg: string): void => {
+    const file = getFile()
+    if (!file) return
+    const line = `${new Date().toISOString()} ${msg}\n`
+    chain = chain.then(async () => {
+      try {
+        await fs.mkdir(dirname(file), { recursive: true })
+        const st = await fs.stat(file).catch(() => null)
+        if (st && st.size > maxBytes) await fs.rename(file, file + '.1').catch(() => undefined)
+        await fs.appendFile(file, line)
+      } catch {
+        /* logging never breaks an update */
+      }
+    })
+  }
+  return Object.assign(write, { idle: () => chain })
 }
+
+const log = createUpdateLog(() => logFile)
 
 function realOps(): InstallOps {
   return {

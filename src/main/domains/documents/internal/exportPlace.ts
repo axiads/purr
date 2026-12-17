@@ -17,8 +17,17 @@ import { join, parse } from 'node:path'
     electron package is not importable outside the main process). */
 export async function renderPdfFromHtml(html: string): Promise<Buffer> {
   const { BrowserWindow, app } = await import('electron')
-  const tmp = join(app.getPath('temp'), `purr-export-${Date.now()}-${process.pid}.html`)
-  await fs.writeFile(tmp, html, 'utf8')
+  // row 85 (F20): a private folder (mkdtemp, 0700) and an exclusive create,
+  // never a guessable name in the shared temp folder that a planted symlink
+  // could redirect
+  const dir = await fs.mkdtemp(join(app.getPath('temp'), 'purr-export-'))
+  const tmp = join(dir, 'export.html')
+  try {
+    await fs.writeFile(tmp, html, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+  } catch (e) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    throw e
+  }
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
   try {
     await win.loadFile(tmp)
@@ -29,7 +38,7 @@ export async function renderPdfFromHtml(html: string): Promise<Buffer> {
     })
   } finally {
     if (!win.isDestroyed()) win.destroy()
-    await fs.unlink(tmp).catch(() => undefined)
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

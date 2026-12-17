@@ -15,13 +15,15 @@ How facts get in:
 - **The agent decides**: during a run, the model can save or forget a fact with its memory
   tools.
 - **Automatically**: when you leave a session with at least four new messages, purr asks the
-  local model for one to three lasting facts from the conversation (at most once a minute).
+  local model for one to three lasting facts from the conversation (at most once a minute). The
+  **Remember things automatically** switch in **Settings > Memory** (on by default) turns this
+  off; a "remember ..." you write yourself is still saved.
 
 Facts are **Global** (every session) or belong to a **Project** (only sessions in that project).
 A fact made inside a project belongs to that project.
 
-**Settings > Memory** lists every fact with filters **All**, **Global** and **Project**. Delete
-the ones you do not want; purr asks you to confirm first. Facts are stored in `memory.json` in
+**Settings > Memory** lists every fact with filters **All**, **Global** and **Project**. The
+trash icon deletes a fact; purr asks first ("Delete this fact?" with **Delete** and **Keep**). Facts are stored in `memory.json` in
 purr's data folder, on your computer only.
 
 ## Skills
@@ -31,17 +33,18 @@ in plain text (the open Agent Skills format). purr tells the model which skills 
 matches, the model opens the skill and follows it. Example: a skill "invoice-check" that says
 how you want invoices checked and what the report should look like.
 
-**Settings > Skills** lists your skills with a checkbox to turn each one on or off, **Open
-folder**, and **Remove** for global skills. Invalid skills are listed with the reason.
+**Settings > Skills** lists your skills with an **On/Off** switch, **Open folder**, and for
+global skills the trash icon, which asks "Delete its folder?" with **Remove** and **Keep**.
+Invalid skills are listed with the reason.
 
-**Add skill** offers three ways:
+**Add a skill** has three tabs:
 
-- **From folder**: pick a skill folder on your computer.
-- **From URL**: paste an `https://` link to a `SKILL.md`, a `.zip` or a GitHub folder, click
+- **From a link**: paste an `https://` link to a `SKILL.md`, a `.zip` or a GitHub folder, click
   **Fetch**, read the preview (the text and the list of files), then **Install** or **Cancel**.
   purr downloads only that link, when you click, with a limit of 50 files and 2 MB.
-- **Create new**: type a name (lowercase letters, numbers and hyphens), a description and the
-  instructions, then **Create skill**.
+- **From a folder**: pick a skill folder on your computer.
+- **Create one**: fill in **Name** (lowercase letters, numbers and hyphens), **When to use it**
+  (one sentence) and **Instructions (Markdown)**, then **Create skill**.
 
 Where skills live:
 
@@ -60,21 +63,24 @@ tools. purr can connect to servers you add.
 
 ### Add a server
 
-In **Settings > MCP**:
+In **Settings > MCP servers**, under **Add a server**:
 
-1. **name**: a short name (lowercase letters, numbers, hyphens).
-2. Transport: **stdio** (purr starts a program on your computer) or **http** (a server at an
-   address).
-3. **command (stdio) or URL (http)**: for example `npx` or `https://mcp.example.com/mcp`.
-4. **args**: the program's arguments, separated by spaces (optional).
-5. **KEY=value lines**: environment variables for stdio, or HTTP headers for http (for example
-   an access token). They are kept like API keys: never shown again after saving.
-6. **Trust this MCP server** (optional): trusted servers skip the approval for tools they mark
-   as read-only.
-7. Click **Add server**.
+1. **Name**: a short name (lowercase letters, numbers, hyphens).
+2. **Command (runs on this computer) or address (http)**: the whole command line, for example
+   `npx -y @modelcontextprotocol/server-filesystem ~/Notes`, or an address such as
+   `https://mcp.example.com/mcp`. An address starting with `http://` or `https://` is used as an
+   http server; anything else is a program purr starts, and the rest of the line after the
+   program is its arguments.
+3. **Environment or headers**, one `KEY=value` per line: environment variables for a program,
+   or HTTP headers for an address (for example an access token). They are kept like API keys:
+   never shown again after saving.
+4. **I trust this server** (optional): trusted servers skip the approval for tools they mark as
+   read-only.
+5. Click **Add server**.
 
-Each server then shows a status dot, its transport, **Tools** (a checkbox per tool; at most 16
-MCP tools in total can be on at once), **Log** and a delete button.
+Each server then shows its state, **Tools (n)** (a checkbox per tool; at most 16 MCP tools in
+total can be on at once), **Test**, **Edit** (the command or address, on or off, trust,
+environment or headers, and the **Log**) and the trash icon, which asks "Delete this server?".
 
 ### What to know
 

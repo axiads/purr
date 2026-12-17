@@ -133,10 +133,13 @@ export function parseMarkdownBlocks(src: string): DocBlock[] {
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 
+/** Row 85 (F15): fromCodePoint throws above U+10FFFF; such a reference stays as written. */
+const fromCodePointSafe = (m: string, cp: number): string => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m)
+
 export function decodeEntities(s: string): string {
   return s
-    .replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (m, d) => fromCodePointSafe(m, Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, h) => fromCodePointSafe(m, parseInt(h, 16)))
     .replace(/&([a-zA-Z]+);/g, (m, name) => ENTITIES[name.toLowerCase()] ?? m)
 }
 
@@ -364,8 +367,10 @@ export function blocksToMarkdown(doc: ExportDoc): string {
       b.items.forEach((it, i) => out.push(`${b.ordered ? `${i + 1}.` : '-'} ${it}`))
       out.push('')
     } else {
-      if (b.header) out.push(`| ${b.header.join(' | ')} |`, `| ${b.header.map(() => '---').join(' | ')} |`)
-      for (const r of b.rows) out.push(`| ${r.join(' | ')} |`)
+      // row 85 (F30): a literal pipe in a cell would add a column
+      const cell = (c: string): string => String(c).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+      if (b.header) out.push(`| ${b.header.map(cell).join(' | ')} |`, `| ${b.header.map(() => '---').join(' | ')} |`)
+      for (const r of b.rows) out.push(`| ${r.map(cell).join(' | ')} |`)
       out.push('')
     }
   }

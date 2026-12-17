@@ -12,6 +12,7 @@ export function initSettingsPanel(hooks: {
   onChange: (s: Settings) => void
   currentProject: () => { id: string; name: string } | null
   getProjectRoot: () => string | null
+  projectName?: (id: string) => string | null
 }): void {
   setSettingsViewHandle(initSettingsView({
     onChange: hooks.onChange,
@@ -26,6 +27,8 @@ export function initSettingsPanel(hooks: {
     // row 25: the skills block discovers the session's project skills from
     // the project's rootFolder (addendum 2); null without a project
     getProjectRoot: hooks.getProjectRoot,
+    // row 83: the memory facts' scope pills name their project
+    ...(hooks.projectName ? { projectName: hooks.projectName } : {}),
     // row 75: the wizard's model choice (and the Recommended auto-select of
     // a new cloud connection) lands on the engine selection
     selectConnectionModel,

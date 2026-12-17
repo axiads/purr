@@ -33,6 +33,8 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pickFreePort } from './runtime-harness.mjs';
+const CLOSED_PORT = await pickFreePort(); // row 83: nothing listens there
 
 const scriptDir = fileURLToPath(new URL('.', import.meta.url));
 const root = join(scriptDir, '..');
@@ -194,7 +196,11 @@ mkdirSync(projFolderB, { recursive: true });
 let child = null;
 
 function launchApp(port) {
-  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0' };
+  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0',
+    // row 83: Settings > AI reads the engines on every open; in the hidden
+    // test mode their default ports map onto a closed port (11434/1234/8080
+    // never touched)
+    PURR_TEST_HIDDEN: '1', PURR_TEST_PROBE_PORTS: `11434=${CLOSED_PORT},1234=${CLOSED_PORT},8080=${CLOSED_PORT}` };
   // ELECTRON_RUN_AS_NODE din sesiune ar face binarul sa ruleze ca Node simplu (see verify-runtime)
   delete env.ELECTRON_RUN_AS_NODE;
   return spawn(ELECTRON_BIN, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--no-sandbox'], {
@@ -361,7 +367,8 @@ const render1 = await evalJs(`(async () => {
   }
   const rows = [...box.querySelectorAll('.ep-row')].map((row) => ({
     fact: row.querySelector('.ep-name')?.textContent,
-    badges: [...row.querySelectorAll('.m-badge')].map((b) => b.textContent),
+    // row 83: the scope pill (Global / Project: <name>); the source is its tip
+    badges: (() => { const p = row.querySelector('[data-role="mem-scope"]'); if (!p) return []; return [p.textContent.startsWith('Project') ? 'project' : p.textContent.toLowerCase(), p.title === 'Learned from a chat' ? 'auto' : 'manual']; })(),
     // row 49 part 4: the delete control is the trash icon button now
     hasDel: !!row.querySelector('[data-role="mem-remove"]'),
   }));
@@ -446,15 +453,12 @@ const del1 = await evalJs(`(async () => {
   const box = document.querySelector('#settingsMemory');
   const row = [...box.querySelectorAll('.ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
   if (!row) return { error: 'row missing' };
+  // row 83: the mockup's inline confirmation "Delete this fact? Delete / Keep"
   row.querySelector('[data-role="mem-remove"]').click();
-  const modal = document.querySelector('#confirmModal');
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    if (modal?.classList.contains('open')) break;
-  }
-  const confirmText = document.querySelector('#confirmText')?.textContent ?? '';
+  await new Promise((r) => setTimeout(r, 100));
+  const confirmText = box.querySelector('[data-role="mem-confirm"]')?.textContent ?? '';
   const stillBeforeOk = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
-  document.querySelector('#confirmOk')?.click();
+  box.querySelector('[data-role="mem-confirm-yes"]')?.click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
     const still = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
@@ -471,7 +475,7 @@ const del1 = await evalJs(`(async () => {
 const diskAfterDel = readMemory();
 check('memory-ui: the delete button removes the row, the disk entry and toasts',
   del1.rowsLeft === 3 && del1.toast.includes('Fact forgotten') && del1.count === '3 facts'
-    && del1.stillBeforeOk === true && /Forget this memory fact/.test(del1.confirmText ?? '')
+    && del1.stillBeforeOk === true && /Delete this fact\?/.test(del1.confirmText ?? '')
     && diskAfterDel && !diskAfterDel.facts.some((f) => f.id === 'mem-uifact1'),
   JSON.stringify({ del1, diskIds: diskAfterDel?.facts?.map((f) => f.id) }).slice(0, 300));
 

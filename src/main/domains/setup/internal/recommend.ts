@@ -420,3 +420,42 @@ export function recommend(input: RecommendInput): Recommendation[] {
     }
   })
 }
+
+/**
+ * Row 84 part 2: the fit verdict of one catalog-shaped model on this
+ * machine, decided by the SAME rules recommend() uses (hardwareBudget +
+ * fits + tooLargeReason), exposed for the model search rows so the two can
+ * never disagree. needsMiB is the budget the model is measured against
+ * (VRAM on a GPU budget, else RAM); the reason is the plain-words sentence
+ * the rows carry.
+ */
+export interface ModelFit {
+  fits: 'fits' | 'too-large'
+  needsMiB: number
+  reason: string
+  /** false when the engine does not run this model on this machine at all
+      (runsOn, e.g. the Strata qwen36 pack on a Mac), size aside */
+  runs: boolean
+}
+
+export function evaluateFit(model: CatalogModel, hw: HardwareReport): ModelFit {
+  const budget = hardwareBudget(hw)
+  const needsMiB = requiredMiB(model, budget)
+  if (!runsOn(model, hw)) {
+    return { fits: 'too-large', needsMiB, runs: false, reason: 'Not available on this machine: its engine does not run this model here.' }
+  }
+  if (fits(model, budget, hw)) {
+    const spareMiB = Math.max(0, budget.miB - needsMiB)
+    return { fits: 'fits', needsMiB, runs: true, reason: `Fits in ${fmtGiB(budget.miB)} GiB ${budget.label} with ${fmtGiB(spareMiB)} GiB to spare.` }
+  }
+  return { fits: 'too-large', needsMiB, runs: true, reason: tooLargeReason(model, budget, hw) }
+}
+
+/** Row 82 part 3: why a catalog model does not fit this machine (the same
+ *  rule and words as the 'Too large' list), or null when it fits. Used by
+ *  Optimize on the model an engine serves now. */
+export function modelTooLargeReason(model: CatalogModel, hw: HardwareReport): string | null {
+  const budget = hardwareBudget(hw)
+  if (missMiB(model, budget, hw) <= 0) return null
+  return tooLargeReason(model, budget, hw)
+}

@@ -42,6 +42,13 @@ export interface EngineStatus {
   binary?: string
   running: boolean
   baseUrl?: string
+  /** row 82 part 5: a 'system' install that purr's own Strata install put
+   *  into Strata's standard location (a marker purr wrote); false/absent for
+   *  an install found outside purr */
+  systemByPurr?: boolean
+  /** row 82: the binary is the one the user picked with 'Use an existing
+   *  install...' (checked with its documented version/help command) */
+  pickedByUser?: boolean
   /** row 34 (C1): purr started this engine itself (the runner registry knows
    *  its children); the manager's Stop button is offered for those children
    *  only. Set by manager.detectWithRunner, never by engines.ts detection. */
@@ -158,7 +165,7 @@ export interface SetupProgress {
  */
 export interface OptimizeFinding {
   /** stable kind id; the panel lists one finding per kind per model */
-  kind: 'partial-offload' | 'small-context' | 'flash-attention' | 'faster-engine'
+  kind: 'partial-offload' | 'small-context' | 'flash-attention' | 'faster-engine' | 'drafting-off' | 'model-too-large'
   /** the finding in plain words, the expected gain included only with a basis */
   text: string
   /** the exact step for an engine purr does not manage (the env var, flag or
@@ -181,6 +188,9 @@ export interface OptimizeSuggestion {
   fit: 'gpu' | 'unified' | 'cpu'
   /** row 73: the sourced speed figure, absent when the table has no basis */
   speed?: SpeedEstimate
+  /** row 82 part 2: the model is already on disk (the offer then says Use,
+   *  not Install) */
+  installed?: boolean
 }
 
 /** Row 76: one engine (or an external local server) of the optimize report. */
@@ -201,6 +211,8 @@ export interface OptimizeEngineEntry {
   suggestion?: OptimizeSuggestion
   /** plain words about what could not be read (an endpoint did not answer) */
   note?: string
+  /** row 82: the model the engine serves now, as the engine names it */
+  loadedModel?: string
 }
 
 /** Row 76: the whole report the Optimize panels render from. */
@@ -218,6 +230,41 @@ export interface ApplyOptimizeResult {
   taskId?: string
   /** row 70: the tuned settings the restart launches with, in one line */
   summary?: string
+}
+
+/**
+ * Row 84 part 2: one row of the model search (the 0.1.4 settings UI is row
+ * 83; main side only). The rows merge purr's catalog (every engine, the
+ * Strata packs included: the row takes the Strata model list from the
+ * catalog's strata entries) with the Hugging Face GGUF repos the Hub search
+ * answers.
+ */
+export interface ModelSearchRow {
+  /** the catalog model id, or `hf:<repo>/<file>` for a GGUF file (the id form
+       setup:download's custom source uses) */
+  id: string
+  name: string
+  engine: EngineId
+  source: ModelSource
+  sizeBytes: number
+  fits: 'fits' | 'too-large' | 'unknown'
+  /** the MiB this machine needs for the model (GPU budget: VRAM, else RAM);
+       0 when the size is unknown */
+  needsMiB: number
+  /** the plain-words verdict (fits, why not, or what could not be read) */
+  reason: string
+  /** false when purr cannot download this row (no published SHA-256, no
+       readable size, an engine this machine does not support, or a pack the
+       engine does not run here). A downloadable row goes to setup:download
+       as { modelId: id } for a catalog row, { custom: source } for hf:... */
+  downloadable: boolean
+}
+
+/** Row 84 part 2: the search answer; note carries a plain-words reason when
+    the Hugging Face part did not answer (offline or timeout: local rows only). */
+export interface ModelSearchResult {
+  rows: ModelSearchRow[]
+  note?: string
 }
 
 /** Rezultatul canalului setup:probe (§2.2): hardware-ul + starea motoarelor. */
@@ -255,6 +302,16 @@ export interface LocalModelInfo {
   downloaded: boolean
   /** true cand nu vine din catalog (download custom) */
   custom: boolean
+  /** row 82 part 2: the engine serves this model now (Ollama /api/ps,
+   *  Strata /v1/models, the llama.cpp/Basalt child purr started) */
+  running?: boolean
+  /** row 82: purr put this model on disk (a file it downloaded into the
+   *  models folder, an Ollama tag purr pulled), so Remove is offered */
+  removable?: boolean
+  /** row 82: why there is no Remove (plain words), when there is none */
+  removeNote?: string
+  /** row 82: the file or tag Remove deletes, named in the confirmation */
+  fileName?: string
 }
 
 /**

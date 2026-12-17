@@ -16,8 +16,9 @@
 //     the menu is a listbox of role=option rows;
 //   row 49 part 5 removed the endpoint-kind dropdown with the inline form
 //   (the connection wizard's tiles pick the kind now): the MCP section's
-//   #setMcpTransport is the vehicle for the contract checks below, paired
-//   with the Skills section's #btnAddSkill menu where two roots are needed
+//   #setupCustomKind is the vehicle for the contract checks below, paired
+//   with the composer's #permMode where two roots are needed (row 83: the
+//   vehicle is Settings > AI > Advanced's download kind, #setupCustomKind)
 //   (all sections stay in the DOM, hidden ones included);
 //   - behaviour: click toggles; Arrow Up/Down, Home, End navigate; Enter
 //     chooses; Escape closes and returns focus to the button; Tab closes; a
@@ -175,10 +176,15 @@ const openPopover = `(async () => {
   if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (pop.classList.contains('open')) break;
+    if (pop.classList.contains('open') && document.querySelector('#setupCustomKind')) break;
   }
+  // row 83: the vehicle lives in Settings > AI > Advanced
+  pop.querySelector('.set-nav-item[data-section="ai"]').click();
+  document.querySelector('#aiAdvanced').open = true;
   return pop.classList.contains('open');
 })()`;
+// row 83: shows the AI section with its Advanced part (the vehicle's home)
+const SHOW_AI = `document.querySelector('#settingsPop').querySelector('.set-nav-item[data-section="ai"]').click(); document.querySelector('#aiAdvanced').open = true;`;
 
 /* ---------------- the run ---------------- */
 
@@ -221,7 +227,7 @@ check('dropdown: the settings popover opens', await evalJs(openPopover));
 // closed menu's display is its own, the hidden section does not change it)
 
 const structure = await evalJs(`(() => {
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   if (!rootEl) return { missing: true };
   const btn = rootEl.querySelector('button.dd-btn');
   const menu = rootEl.querySelector('.dd-menu');
@@ -238,7 +244,7 @@ const structure = await evalJs(`(() => {
     optSelected: opts.map((o) => o.getAttribute('aria-selected')),
     // the root sits directly before the MCP command input (settingsView
     // inserts it there); the old pin was 'in a .set-row'
-    beforeCommand: rootEl.nextElementSibling?.id === 'setMcpCommand',
+    beforeCommand: rootEl.nextElementSibling?.id === 'setupCustomTag',
     // row 44 (decis de Claude): the menu carries a stable id and the button
     // aria-controls pointing to it (the closed menu still sits in the root)
     ariaControls: btn?.getAttribute('aria-controls') ?? '',
@@ -248,8 +254,8 @@ const structure = await evalJs(`(() => {
 })()`).catch((e) => ({ evalError: String(e) }));
 check('dropdown: the transport root keeps the select id, carries the listbox ARIA and the options',
   structure.tag === 'DIV' && structure.isDd === true && structure.haspop === 'listbox' && structure.expanded === 'false'
-    && structure.ariaLabel === 'MCP server transport' && structure.menuRole === 'listbox' && structure.menuDisplay === 'none'
-    && JSON.stringify(structure.optLabels) === JSON.stringify(['stdio', 'http'])
+    && structure.ariaLabel === 'Custom download kind' && structure.menuRole === 'listbox' && structure.menuDisplay === 'none'
+    && JSON.stringify(structure.optLabels) === JSON.stringify(['Ollama tag', 'Hugging Face file'])
     && JSON.stringify(structure.optSelected) === JSON.stringify(['true', 'false']) && structure.beforeCommand === true,
   JSON.stringify(structure).slice(0, 280));
 check('dropdown: row 44 - the menu carries a stable id and the button aria-controls points to it',
@@ -264,7 +270,7 @@ check('dropdown: no native select remains in the settings popover', noSelects.po
 /* ---- 2. click toggles ---- */
 
 const toggle = await evalJs(`(async () => {
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: while open the menu lives in the portal layer under body, so it
   // is found through the button's aria-controls (same assertions as before)
@@ -277,7 +283,7 @@ const toggle = await evalJs(`(async () => {
   opts[1].click();
   await new Promise((r) => setTimeout(r, 80));
   const chosen = { value: rootEl.value, open: menu().classList.contains('open') };
-  rootEl.value = 'stdio'; // put it back, the setter fires nothing
+  rootEl.value = 'ollama'; // put it back, the setter fires nothing
   btn.click();
   await new Promise((r) => setTimeout(r, 80));
   const reopened = menu().classList.contains('open');
@@ -291,13 +297,13 @@ check('dropdown: a click toggles the menu open and closed (fixed and visible whi
     && toggle.openState?.opacity === '1' && toggle.reopened === true && toggle.closedState?.open === false && toggle.closedState?.expanded === 'false',
   JSON.stringify(toggle).slice(0, 240));
 check('dropdown: clicking an option chooses it and closes the menu',
-  toggle.chosen?.value === 'http' && toggle.chosen?.open === false, JSON.stringify(toggle?.chosen));
+  toggle.chosen?.value === 'hf' && toggle.chosen?.open === false, JSON.stringify(toggle?.chosen));
 
 /* ---- 3. only one dropdown open at a time ---- */
 
 const oneAtATime = await evalJs(`(async () => {
-  const transport = document.querySelector('#setMcpTransport');
-  const addSkill = document.querySelector('#btnAddSkill');
+  const transport = document.querySelector('#setupCustomKind');
+  const addSkill = document.querySelector('#permMode');
   // row 49 part 5: the kind dropdown is gone; the pair is transport + the
   // Add skill menu (both dropdown.ts roots; every section stays in the DOM).
   // Clicking the Add skill button only opens its menu - the onChange side
@@ -320,7 +326,7 @@ check('dropdown: opening one dropdown closes the other (one open at a time)',
 /* ---- 4. keyboard: arrows, Home/End, Enter chooses ---- */
 
 const keyboard = await evalJs(`(async () => {
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: the menu is found through the button's aria-controls once open
   const menu = () => document.getElementById(btn.getAttribute('aria-controls'));
@@ -355,7 +361,7 @@ const keyboard = await evalJs(`(async () => {
   await new Promise((r) => setTimeout(r, 80));
   const spaceChosen = { value: rootEl.value, open: menu().classList.contains('open'), changes };
   // put it back without firing anything (native setter semantics)
-  rootEl.value = 'stdio';
+  rootEl.value = 'ollama';
   const afterSet = { value: rootEl.value, changes };
   return { openedOn, down, home, end, wrapUp, chosen, spaceOpen, spaceChosen, afterSet };
 })()`).catch((e) => ({ evalError: String(e) }));
@@ -365,20 +371,20 @@ check('dropdown: ArrowDown opens and the arrows/Home/End move the active option 
     && keyboard.end === keyboard.openedOn?.second && keyboard.wrapUp === keyboard.openedOn?.first,
   JSON.stringify(keyboard).slice(0, 280));
 check('dropdown: Enter chooses the active option (value, one change event, label, menu closed)',
-  keyboard.chosen?.value === 'http' && keyboard.chosen?.label === 'http'
+  keyboard.chosen?.value === 'hf' && keyboard.chosen?.label === 'Hugging Face file'
     && keyboard.chosen?.open === false && keyboard.chosen?.changes === 1 && keyboard.chosen?.ad === null,
   JSON.stringify(keyboard?.chosen).slice(0, 240));
 check('dropdown: Space chooses the active option (the row: "Enter/Space choose")',
-  keyboard.spaceOpen === true && keyboard.spaceChosen?.value === 'stdio'
+  keyboard.spaceOpen === true && keyboard.spaceChosen?.value === 'ollama'
     && keyboard.spaceChosen?.open === false && keyboard.spaceChosen?.changes === 2,
   JSON.stringify({ spaceOpen: keyboard?.spaceOpen, spaceChosen: keyboard?.spaceChosen }).slice(0, 240));
 check('dropdown: the value setter fires nothing (native select semantics)',
-  keyboard.afterSet?.value === 'stdio' && keyboard.afterSet?.changes === 2, JSON.stringify(keyboard?.afterSet));
+  keyboard.afterSet?.value === 'ollama' && keyboard.afterSet?.changes === 2, JSON.stringify(keyboard?.afterSet));
 
 /* ---- 5. typeahead ---- */
 
 const typeahead = await evalJs(`(async () => {
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: the menu is found through the button's aria-controls once open
   const menu = () => document.getElementById(btn.getAttribute('aria-controls'));
@@ -389,20 +395,20 @@ const typeahead = await evalJs(`(async () => {
   btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 80));
   const r1 = { value: rootEl.value, open: menu().classList.contains('open'), changes };
-  rootEl.value = 'stdio';
+  rootEl.value = 'ollama';
   return r1;
 })()`).catch((e) => ({ evalError: String(e) }));
 check('dropdown: a letter typeaheads to (and selects) the first matching label',
-  typeahead.value === 'http' && typeahead.open === false && typeahead.changes === 1, JSON.stringify(typeahead));
+  typeahead.value === 'hf' && typeahead.open === false && typeahead.changes === 1, JSON.stringify(typeahead));
 
 /* ---- 6. Escape returns focus; Tab closes; outside click closes ---- */
 
 const escapeFocus = await evalJs(`(async () => {
   // focus() inside a display:none subtree does nothing: the MCP section
   // (transport's home) shows first for this check
-  document.querySelector('#settingsPop').querySelector('.set-nav-item[data-section="mcp"]').click();
+  ${SHOW_AI}
   await new Promise((r) => setTimeout(r, 150));
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: the menu is found through the button's aria-controls once open
   const menu = () => document.getElementById(btn.getAttribute('aria-controls'));
@@ -462,7 +468,7 @@ const seededScroll = await evalJs(`(async () => {
   // row 42 part 17: the settings scroll inside the modal body now, not in
   // the backdrop; the servers live in the MCP section, so open it first
   const p = document.querySelector('#settingsPop');
-  p.querySelector('.set-nav-item[data-section="mcp"]').click();
+  ${SHOW_AI}
   await new Promise((r) => setTimeout(r, 150));
   const scroller = p.querySelector('.set-modal-main');
   return { scrollable: scroller.scrollHeight > scroller.clientHeight };
@@ -474,10 +480,10 @@ const scrollClose = await evalJs(`(async () => {
   const pop = document.querySelector('#settingsPop');
   // row 42 part 17: the modal body is the scroller now (the backdrop never
   // scrolls); the transport dropdown lives in the MCP section
-  pop.querySelector('.set-nav-item[data-section="mcp"]').click();
+  ${SHOW_AI}
   await new Promise((r) => setTimeout(r, 150));
   const scroller = pop.querySelector('.set-modal-main');
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: the menu is found through the button's aria-controls once open
   const menu = () => document.getElementById(btn.getAttribute('aria-controls'));
@@ -537,10 +543,10 @@ const flip = await evalJs(`(async () => {
     await new Promise((r) => setTimeout(r, 100));
     if (pop.classList.contains('open')) break;
   }
-  pop.querySelector('.set-nav-item[data-section="mcp"]').click();
+  ${SHOW_AI}
   await new Promise((r) => setTimeout(r, 250));
   const scroller = pop.querySelector('.set-modal-main');
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   // row 44: the menu is found through the button's aria-controls once open
   const menu = () => document.getElementById(btn.getAttribute('aria-controls'));
@@ -585,41 +591,36 @@ const flip = await evalJs(`(async () => {
   return out;
 })()`).catch((e) => ({ evalError: String(e) }));
 check('dropdown: at 1280x420 with the transport button near the bottom edge the menu flips upward, fully inside the viewport',
-  flip.open === true && flip.position === 'fixed' && flip.inside === true && flip.flippedUp === true && flip.spaceBelow < 60,
+  flip.open === true && flip.position === 'fixed' && flip.inside === true && flip.flippedUp === true && flip.spaceBelow < (flip.menuBottom - flip.menuTop) + 20,  // row 83: no room below for the menu (the AI page ends under the button)
   JSON.stringify(flip).slice(0, 280));
 check('dropdown: the flipped menu is not clipped by the scrolling popover (the point at its corner hits the menu)',
   flip.notClipped === true, JSON.stringify({ notClipped: flip.notClipped, hit: flip.hit }));
 await sendCdp('Emulation.clearDeviceMetricsOverride');
 await sleep(300);
 
-/* ---- 9. the setup modal: no native select, #setupCustomKind is a dropdown ---- */
+/* ---- 9. row 83: Settings > AI (the old manager): no native select,
+   #setupCustomKind is a dropdown; Escape on its open menu closes the menu
+   only (the settings stay open) ---- */
 
 const manager = await evalJs(`(async () => {
-  document.querySelector('#btnSettings').click();
+  const pop = document.querySelector('#settingsPop');
+  if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (document.querySelector('#settingsPop').classList.contains('open')) break;
+    if (pop.classList.contains('open') && document.querySelector('#setupCustomKind')) break;
   }
-  document.querySelector('#btnSetupManager').click();
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    if (document.querySelector('#setupModal')?.classList.contains('open')) break;
-  }
-  await new Promise((r) => setTimeout(r, 500));
-  const modal = document.querySelector('#setupModal');
+  ${SHOW_AI}
+  await new Promise((r) => setTimeout(r, 300));
   const kind = document.querySelector('#setupCustomKind');
   const out = {
-    modalOpen: modal?.classList.contains('open') ?? false,
-    modalSelects: modal ? modal.querySelectorAll('select').length : -1,
+    modalOpen: pop.classList.contains('open'),
+    modalSelects: pop.querySelectorAll('select').length + document.querySelectorAll('#setupModal select').length,
     kindTag: kind?.tagName ?? '',
     kindHasButton: !!kind?.querySelector('button.dd-btn'),
     kindOptions: kind ? [...kind.querySelectorAll('[role="option"]')].map((o) => o.textContent) : [],
     kindValue: kind?.value ?? '',
   };
-  // row 34 review: Escape on the open menu closes the menu only - the modal's
-  // own document-level Escape must not fire (a native select's popup eats it)
   const kBtn = kind?.querySelector('button.dd-btn');
-  // row 44: the menu is found through the button's aria-controls once open
   const kMenu = () => (kBtn ? document.getElementById(kBtn.getAttribute('aria-controls')) : null);
   if (kBtn && kMenu()) {
     kBtn.click();
@@ -630,20 +631,18 @@ const manager = await evalJs(`(async () => {
     out.escMenuOnly = {
       openedBefore,
       menuOpen: kMenu().classList.contains('open'),
-      modalOpen: modal.classList.contains('open'),
+      modalOpen: pop.classList.contains('open'),
       focused: document.activeElement === kBtn,
     };
   }
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-  await new Promise((r) => setTimeout(r, 300));
   return out;
 })()`).catch((e) => ({ evalError: String(e) }));
-check('dropdown: the setup modal carries no native select and #setupCustomKind is the dropdown',
+check('dropdown: Settings > AI carries no native select and #setupCustomKind is the dropdown',
   manager.modalOpen === true && manager.modalSelects === 0 && manager.kindTag === 'DIV'
     && manager.kindHasButton === true && JSON.stringify(manager.kindOptions) === JSON.stringify(['Ollama tag', 'Hugging Face file'])
-    && manager.kindValue === 'ollama',
+    && ['ollama', 'hf'].includes(manager.kindValue),  // the earlier checks left a choice
   JSON.stringify(manager).slice(0, 280));
-check('dropdown: Escape on the open menu inside the setup modal closes the menu only (the modal stays open, focus on the button)',
+check('dropdown: Escape on the open menu inside the settings closes the menu only (the settings stay open, focus on the button)',
   manager.escMenuOnly?.openedBefore === true && manager.escMenuOnly?.menuOpen === false
     && manager.escMenuOnly?.modalOpen === true && manager.escMenuOnly?.focused === true,
   JSON.stringify(manager.escMenuOnly ?? null));
@@ -652,7 +651,7 @@ check('dropdown: Escape on the open menu inside the setup modal closes the menu 
    its root on close, and a click inside it (padding included) is inside ---- */
 
 const portal = await evalJs(`(async () => {
-  const rootEl = document.querySelector('#setMcpTransport');
+  const rootEl = document.querySelector('#setupCustomKind');
   const btn = rootEl.querySelector('button.dd-btn');
   const menuId = btn.getAttribute('aria-controls');
   const out = {};
@@ -704,7 +703,7 @@ const portalGeom = await evalJs(`(async () => {
   // row 49 part 5: the kind dropdown is gone; the transport root carries both
   // container cases in turn (the assertions are about the container, not the
   // dropdown), and goes back to its settings row after each
-  const transport = document.querySelector('#setMcpTransport');
+  const transport = document.querySelector('#setupCustomKind');
   const transportHome = transport.parentElement;
   const out = {};
   for (const [name, box] of [['backdrop', bd], ['transform', tr]]) {

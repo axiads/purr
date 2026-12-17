@@ -647,13 +647,19 @@ await check('row 76 (1)+(2): the report assembles detection, the external server
     const extKinds = ext.findings.map((f) => f.kind)
     assert.ok(extKinds.includes('small-context'), `external findings: ${extKinds.join(', ')}`)
     assert.ok(extKinds.includes('flash-attention'), `external findings: ${extKinds.join(', ')}`)
-    // row 76 (3): 'Switch model' ofera recomandarea row 71 pentru masina asta
+    // row 76 (3): 'Switch model' ofera recomandarea row 71 pentru masina asta;
+    // row 82 part 2: never the model the engine already serves (the fake
+    // Ollama has qwen3:8b loaded, the first recommendation here), so the
+    // offer is the next one
     const recs = recommend({ hardware: HW_CPU16, engines, catalog: CATALOG })
     assert.ok(recs.length > 0)
+    assert.equal(recs[0].model.id, 'ollama-qwen3-8b', 'positive control: the loaded model is the first recommendation')
+    const expected = recs.find((r) => r.model.id !== 'ollama-qwen3-8b')
     assert.ok(ollamaEntry.suggestion)
-    assert.equal(ollamaEntry.suggestion.modelId, recs[0].model.id)
-    assert.equal(ollamaEntry.suggestion.label, recs[0].model.label)
-    assert.equal(ollamaEntry.suggestion.engine, recs[0].engine)
+    assert.notEqual(ollamaEntry.suggestion.modelId, 'ollama-qwen3-8b')
+    assert.equal(ollamaEntry.suggestion.modelId, expected.model.id)
+    assert.equal(ollamaEntry.suggestion.label, expected.model.label)
+    assert.equal(ollamaEntry.suggestion.engine, expected.engine)
   } finally {
     await Promise.all([ollama.close(), lms.close()])
   }

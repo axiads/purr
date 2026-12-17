@@ -148,7 +148,9 @@ export async function downloadAsset(
     typeof asset.browser_download_url === 'string' && asset.browser_download_url
       ? asset.browser_download_url
       : `${fallbackBase}/${tag}/${asset.name}`
-  const dest = join(stageDir, asset.name)
+  // row 85 (F11): the release's asset name never chooses the folder (the
+  // same sanitizing as the update download, updates/internal/service.ts)
+  const dest = join(stageDir, basename(asset.name).replace(/[^A-Za-z0-9._-]/g, '_'))
   await mkdir(stageDir, { recursive: true })
   await download(
     { url, dest, sha256: sha, ...(typeof asset.size === 'number' ? { sizeBytes: asset.size } : {}) },

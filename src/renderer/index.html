@@ -26,6 +26,9 @@
     --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
     --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
     --w-left:288px; --w-right:280px;
+    /* row 83: the settings mockup's secondary text steps (lines, headings,
+       ghost buttons) and the switch track when off; light equivalents below */
+    --st-text-2:#A3ACBA; --st-text-3:#7C8597; --st-ghost:#C9D1DC; --st-off:#3A404B;
     color-scheme:dark;
   }
   html[data-theme="light"]{
@@ -39,6 +42,7 @@
     --shadow:0 10px 30px rgba(20,24,32,.12);
     --shadow-sm:0 2px 8px rgba(20,24,32,.08);
     --elev:#FBFBFC; --elev-border:rgba(16,20,26,.12);
+    --st-text-2:#4A515D; --st-text-3:#737B88; --st-ghost:#2B3038; --st-off:#C5CAD2;
     color-scheme:light;
   }
   *{box-sizing:border-box;margin:0;padding:0;}
@@ -203,28 +207,235 @@
      The old popover geometry (rows 31/32: anchored under the sidebar head,
      capped against aside.left) belonged to the popover surface and is gone
      with it; the modal is a fixed overlay at any window width. */
-  #settingsPop .modal{width:min(900px,100%);max-height:84vh;}
-  /* row 42 part 14: ONE opaque header (surface background, bottom border)
-     with ONE close button - scrolled content never shows through it */
-  #settingsPop .set-modal-head{
-    display:flex;align-items:center;background:var(--surface);
-    border-bottom:1px solid var(--border);border-radius:14px 14px 0 0;
-    padding:0 12px 0 18px;flex:none;
+  /* row 83: the larger settings modal of the owner's mockup - wider, about
+     8% larger text and controls (zoom), a visible Close button (X) in the
+     top-right corner, the menu on the left and the section on the right */
+  #settingsPop .modal.st-modal{
+    position:relative;width:min(1150px,calc(96vw / 1.08));height:min(860px,calc(92vh / 1.08));max-height:none;
+    zoom:1.08;border-radius:16px;overflow:hidden;
   }
-  #settingsPop .set-modal-head h3{flex:1;min-width:0;}
+  .st-close{
+    position:absolute;top:14px;right:14px;width:36px;height:36px;display:grid;place-items:center;
+    border-radius:10px;border:1px solid var(--border-2);background:var(--surface-3);color:var(--st-ghost);z-index:2;
+  }
+  .st-close:hover{color:var(--text);border-color:var(--text-3);}
   #settingsPop .set-modal-body{display:flex;flex:1;min-height:0;}
   #settingsPop .set-modal-nav{
-    width:148px;flex:none;border-right:1px solid var(--border);padding:8px;
-    display:flex;flex-direction:column;gap:2px;overflow-y:auto;overscroll-behavior:contain;
+    flex:0 0 200px;border-right:1px solid var(--border);padding:18px 10px;overflow-y:auto;overscroll-behavior:contain;
   }
-  /* row 50 audit: 12px above the first row (it sat 2px under the header) */
-  #settingsPop .set-modal-main{flex:1;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 18px 12px;}
+  .st-nav-title{margin:2px 10px 16px;font-size:17px;font-weight:700;}
+  #settingsPop .set-nav-item{
+    display:block;width:100%;text-align:left;padding:9px 12px;margin-bottom:2px;border-radius:8px;
+    font-size:13.5px;color:var(--st-text-2);background:transparent;
+  }
+  #settingsPop .set-nav-item:hover{background:var(--surface-2);color:var(--text);}
+  #settingsPop .set-nav-item.active{background:var(--accent-soft);color:var(--accent);font-weight:600;}
+  #settingsPop .set-modal-main{flex:1;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:26px 64px 30px 32px;font-size:13.5px;}
   #settingsPop .set-section{display:block;}
-  /* row 42 part 16: every checkbox row keeps the box and the label on one
-     line; the text wraps beside the box (like the confirmations row). */
-  #settingsPop .set-row.chk{flex-wrap:nowrap;align-items:flex-start;}
-  #settingsPop .set-row.chk input[type="checkbox"]{margin-top:3px;flex:none;}
-  #settingsPop .set-row.chk>span{flex:1;min-width:0;}
+  .st-h2{margin:0 0 4px;font-size:20px;font-weight:700;letter-spacing:-.01em;}
+  .st-page-title{margin-top:10px;}
+  .st-sub{margin:0 0 18px;font-size:13px;color:var(--text-2);}
+  .st-h3{margin:22px 0 8px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--st-text-3);}
+  #settingsPop .st-h3{padding:0;}
+  /* the mockup's text sets at the normal line height (the app body is 1.55) */
+  #settingsPop .set-modal-main,#settingsPop .set-modal-nav{line-height:1.25;}
+  #settingsPop .st-log,#settingsPop .st-textarea{line-height:1.6;}
+  /* a section heading over a list of rows sits 4px above it (the mockup) */
+  .st-h3 + .st-list{margin-top:-4px;}
+  .st-h3.first{margin-top:0;}
+  .st-card{background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:10px;}
+  .st-card.st-flat{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;margin-bottom:16px;}
+  .st-card.st-grid{display:grid;gap:8px;}
+  .st-card.accent{border-color:color-mix(in srgb,var(--accent) 35%,transparent);background:color-mix(in srgb,var(--accent) 5%,transparent);padding:16px;margin-bottom:22px;}
+  .st-card.okc{border-color:color-mix(in srgb,var(--ok) 35%,transparent);background:color-mix(in srgb,var(--ok) 6%,transparent);padding:16px;}
+  .st-card.dim{opacity:.65;}
+  .st-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;}
+  .st-list{background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:4px 16px;}
+  .st-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border);}
+  .st-row-text{flex:1 1 280px;min-width:0;}
+  .st-row-full{flex:1 1 100%;min-width:0;}
+  .st-t{font-size:13.5px;font-weight:600;}
+  .st-t[data-tip],.st-tipped{cursor:default;}
+  .st-d{margin-top:3px;font-size:12px;color:var(--text-2);}
+  .st-name{font-size:15px;font-weight:600;}
+  .st-name.sm{font-size:14px;}
+  .st-line{margin-top:3px;font-size:12.5px;color:var(--st-text-2);}
+  .st-note{font-size:11.5px;color:var(--st-text-3);}
+  .st-count{font-size:12px;color:var(--st-text-3);font-weight:400;}
+  .st-label{display:block;font-size:12.5px;color:var(--st-text-2);margin-bottom:6px;}
+  .st-card.st-grid .st-label{margin-bottom:0;}
+  .st-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--st-ghost);}
+  .st-inline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+  .st-logo{width:34px;height:34px;flex:none;border-radius:9px;background:var(--surface-3);display:grid;place-items:center;color:var(--text-2);}
+  .st-logo svg{width:20px;height:20px;display:block;}
+  .st-logo.lg{width:38px;height:38px;border-radius:10px;}
+  .st-logo.lg svg{width:22px;height:22px;}
+  .st-btn{
+    font-size:12px;padding:6px 12px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface-3);
+    color:var(--text);white-space:nowrap;transition:filter .12s ease,border-color .12s ease;
+  }
+  .st-btn:hover{border-color:var(--text-3);}
+  .st-btn.ghost{background:transparent;color:var(--st-ghost);}
+  .st-btn.primary{border-color:transparent;background:var(--accent);color:var(--accent-ink);font-weight:600;}
+  .st-btn.primary:hover{filter:brightness(1.08);}
+  .st-btn.soft{border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);}
+  .st-btn.danger{border-color:transparent;background:var(--bad);color:#fff;}
+  .st-btn.big{font-size:13px;padding:8px 14px;}
+  .st-btn.big.primary{padding:8px 16px;}
+  .st-btn.sm{padding:5px 10px;}
+  .st-btn.use{padding:5px 12px;}
+  .st-btn:disabled{opacity:.5;cursor:default;filter:none;}
+  .st-btn.fine{opacity:.55;cursor:default;}
+  .st-icon-btn{
+    width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:8px;
+    border:1px solid var(--border);background:transparent;color:var(--st-text-2);
+  }
+  .st-icon-btn.sm{width:auto;height:auto;padding:5px 9px;font-size:12px;border-color:var(--border-2);color:var(--st-ghost);}
+  .st-icon-btn svg{width:15px;height:15px;}
+  .st-icon-btn.sm svg{width:14px;height:14px;}
+  .st-icon-btn:hover{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent);}
+  .st-link{padding:0;border:none;background:none;color:var(--accent);font-size:13px;cursor:pointer;}
+  .st-link.sm{font-size:12.5px;}
+  .st-link:hover{text-decoration:underline;}
+  .st-dashed{
+    width:100%;padding:14px;border-radius:12px;border:1px dashed color-mix(in srgb,var(--text) 16%,transparent);
+    background:transparent;color:var(--st-text-2);font-size:13px;margin-bottom:22px;
+  }
+  .st-dashed:hover{color:var(--text);border-color:var(--text-3);}
+  .st-dashed.last{margin-bottom:0;}
+  .st-pill{font-size:11.5px;padding:3px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);white-space:nowrap;font-weight:500;}
+  .st-pill.muted{background:var(--surface-3);color:var(--st-text-2);}
+  .st-pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok);}
+  .st-pill.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);}
+  .st-pill.bad{background:var(--bad-soft);color:var(--bad);}
+  .st-pill.badge{font-size:11px;padding:2px 8px;margin-left:6px;vertical-align:1px;}
+  .st-pill.badge.tight{margin-left:0;}
+  .st-pill.scope{font-size:11px;padding:3px 9px;}
+  .st-seg{display:flex;gap:6px;flex-wrap:wrap;}
+  .st-tab{font-size:12.5px;padding:6px 12px;border-radius:8px;border:1px solid var(--border-2);background:transparent;color:var(--st-ghost);}
+  .st-tab:hover{color:var(--text);}
+  .st-tab.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);}
+  .st-tab.on.warn{border-color:var(--warn);background:var(--warn-soft);color:var(--warn);}
+  .st-chip{font-size:12.5px;padding:6px 14px;border-radius:999px;border:1px solid var(--border-2);background:transparent;color:var(--st-ghost);}
+  .st-chip.sm{font-size:12px;padding:5px 10px;}
+  .st-chip:hover{color:var(--text);}
+  .st-chip.on{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:600;}
+  .st-chip:disabled{opacity:.5;cursor:default;}
+  .st-filters{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;}
+  .st-input{
+    padding:7px 10px;border-radius:8px;border:1px solid var(--border-2);background:var(--bg);color:var(--text);
+    font-size:13px;outline:none;min-width:0;
+  }
+  .st-input:focus{border-color:var(--accent);}
+  .st-input.wide{width:100%;padding:9px 11px;margin-top:4px;display:block;}
+  .st-input.mono,.st-textarea.mono{font-family:var(--mono);font-size:12.5px;}
+  .st-input.search{width:100%;padding:10px 12px;border-radius:10px;font-size:13.5px;margin-bottom:6px;}
+  .st-textarea{display:block;width:100%;resize:vertical;margin:0 0 10px;padding:10px;line-height:1.5;}
+  .st-textarea.code{font-family:var(--mono);font-size:12.5px;line-height:1.6;color:var(--text);height:150px;padding:12px;border-radius:10px;}
+  .st-switch{
+    -webkit-appearance:none;appearance:none;position:relative;width:40px;height:22px;flex:none;margin:0;
+    border-radius:99px;border:none;background:var(--st-off);cursor:pointer;transition:background .15s ease;
+  }
+  .st-switch::before{
+    content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;
+    transition:left .15s ease;
+  }
+  .st-switch:checked{background:var(--accent);}
+  .st-switch:checked::before{left:21px;}
+  .st-switch:disabled{opacity:.5;cursor:default;}
+  .st-switch-word{font-size:12.5px;color:var(--st-text-2);width:28px;}
+  .st-bar{height:6px;border-radius:99px;background:var(--surface-3);overflow:hidden;display:block;}
+  .st-bar.lg{height:8px;}
+  .st-bar.sm{height:5px;}
+  .st-bar>span{display:block;height:100%;width:0;background:var(--accent);transition:width .3s ease;}
+  .st-bar>span.indet{width:100%;animation:pulse 1.1s ease-in-out infinite;opacity:.6;}
+  .st-bar>span.warnfill{background:var(--warn);}
+  .st-models{margin-top:12px;border-top:1px solid var(--border);padding-top:6px;}
+  .st-mrow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 0;font-size:13.5px;}
+  .st-mrow .st-mname{flex:1 1 200px;min-width:0;overflow-wrap:anywhere;}
+  .st-size{font-family:var(--mono);font-size:11.5px;color:var(--text-2);}
+  .st-loading{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--st-text-2);}
+  .st-loading .st-bar{width:120px;}
+  .st-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;}
+  .st-confirm-text{font-size:12px;color:var(--warn);}
+  .st-log{
+    margin-top:8px;padding:10px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--border);
+    font-family:var(--mono);font-size:11.5px;line-height:1.7;color:var(--st-text-2);max-height:140px;overflow:auto;
+    white-space:pre-wrap;user-select:text;
+  }
+  .st-tip{
+    display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px;padding:10px 12px;border-radius:10px;
+    background:color-mix(in srgb,var(--warn) 10%,transparent);border:1px solid color-mix(in srgb,var(--warn) 28%,transparent);
+  }
+  .st-tip-text{flex:1 1 260px;font-size:12.5px;color:var(--warn);}
+  .st-btn.warn{border-color:color-mix(in srgb,var(--warn) 50%,transparent);background:transparent;color:var(--warn);}
+  .st-dot{width:10px;height:10px;border-radius:50%;flex:none;background:var(--ok);}
+  .st-dot.warn{background:var(--warn);}
+  .st-item{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 14px;margin-bottom:8px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);}
+  .st-item.tight{padding:11px 14px;}
+  .st-item.dim{opacity:.65;}
+  .st-item-text{flex:1 1 260px;min-width:0;}
+  .st-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:16px;}
+  .st-tile{padding:14px;border-radius:12px;font-size:14px;font-weight:600;color:var(--text);text-align:left;background:var(--surface-2);border:1px solid var(--border);}
+  .st-tile:hover{border-color:var(--border-2);}
+  .st-tile.on{background:var(--accent-soft);border-color:var(--accent);}
+  .st-tile .st-tile-logo{display:block;width:26px;height:26px;margin-bottom:8px;color:var(--text-2);}
+  .st-tile .st-tile-logo svg{width:26px;height:26px;display:block;}
+  .st-presets{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;}
+  .st-preset{text-align:left;padding:14px;border-radius:12px;color:var(--text);background:var(--surface-2);border:1px solid var(--border);}
+  .st-preset.on{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:var(--accent);}
+  .st-preset-name{display:block;font-weight:600;font-size:14px;}
+  .st-preset-desc{display:block;margin-top:4px;font-size:12px;color:var(--st-text-2);}
+  .st-adv{margin-top:22px;}
+  .st-adv>summary{cursor:pointer;font-size:13px;color:var(--accent);list-style-position:inside;}
+  .st-details{margin-top:12px;}
+  .st-details>summary{cursor:pointer;font-size:12.5px;color:var(--accent);}
+  .st-foot{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center;}
+  .st-page{display:none;}
+  .st-page.open{display:block;}
+  .st-about-head{display:flex;align-items:center;gap:14px;margin-bottom:6px;}
+  .st-about-logo{width:56px;height:56px;border-radius:14px;background:var(--surface-3);display:grid;place-items:center;color:var(--text);flex:none;}
+  .st-about-logo svg{width:36px;height:36px;}
+  .st-empty{padding:22px;text-align:center;font-size:13px;color:var(--st-text-3);border:1px dashed var(--border-2);border-radius:12px;}
+  .st-err{font-size:12px;color:var(--bad);}
+  .st-okline{font-size:12.5px;color:var(--ok);}
+  .st-warnline{font-size:12px;color:var(--warn);}
+  .mono-sm{font-family:var(--mono);font-size:12.5px;}
+  /* the old per-connection cards and the per-model editor live under AI >
+     Advanced at the modal's larger size */
+  #settingsPop #aiAdvanced .ep-row .ep-name{font-size:12.5px;}
+  /* row 83: the chat states of the owner's mockup (Chat.dc.html): the opening
+     banner (Starting / Loading N% / Ready) above the messages and the card of
+     an engine that is off */
+  .chat-boot{
+    margin:14px 18px 0;padding:12px 14px;border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;
+    background:color-mix(in srgb,var(--accent) 6%,transparent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);
+  }
+  .chat-boot .st-logo{width:auto;height:auto;background:none;}
+  .chat-boot-text{flex:1 1 260px;min-width:0;}
+  .chat-boot-title{font-size:13.5px;font-weight:600;}
+  .chat-boot-sub{margin-top:5px;font-size:12px;color:var(--st-text-2);}
+  .chat-boot .st-bar{margin-top:6px;}
+  .chat-ready{
+    margin:14px 18px 0;padding:10px 14px;border-radius:12px;font-size:13px;color:var(--ok);
+    background:color-mix(in srgb,var(--ok) 7%,transparent);border:1px solid color-mix(in srgb,var(--ok) 30%,transparent);
+  }
+  .chat-off{
+    max-width:520px;width:100%;margin:32px auto;background:var(--surface);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);
+    border-radius:14px;padding:20px;
+  }
+  .chat-off-title{font-size:16px;font-weight:600;}
+  .chat-off-sub{margin-top:3px;font-size:13px;color:var(--st-text-2);}
+  .chat-off-alts{margin-top:18px;padding-top:14px;border-top:1px solid var(--border);font-size:12.5px;color:var(--text-2);}
+  .chat-alt{
+    display:flex;align-items:center;gap:10px;width:100%;margin-top:8px;padding:10px 12px;border-radius:10px;
+    border:1px solid var(--border);background:var(--surface-2);color:var(--text);text-align:left;
+  }
+  .chat-alt:hover{border-color:var(--border-2);}
+  .chat-alt svg{width:18px;height:18px;flex:none;}
+  .chat-alt-name{flex:1;font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .chat-alt-where{font-size:12px;color:var(--text-2);}
+  #composerModel{font-size:12px;color:var(--st-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;}
   /* row 31: wrap so the preset chips and the endpoint form wrap inside the
      wider popover instead of overflowing it */
   /* row 21 (plan §7): the setup modal reuses the same frozen rows/inputs as
@@ -1016,6 +1227,9 @@
          chat; the ratio it lands on is persisted (settings.editorSplitRatio) -->
     <div id="splitDivider" role="separator" aria-orientation="vertical" aria-label="Resize the editor and the chat" title="Drag to resize" style="display:none;flex:none;width:6px;cursor:col-resize;background:transparent;border-left:1px solid var(--border);"></div>
     <div id="chatColumn">
+    <!-- row 83: the opening banner of the chat (Starting <engine>... /
+         Loading <model> into memory... N% / <model> is ready), chatStates.ts -->
+    <div id="chatBoot" aria-live="polite"></div>
     <div id="messages" aria-live="polite"></div>
     <div class="composer-zone">
       <!-- row 42 part 5: the suggestion chips above the composer are gone
@@ -1040,6 +1254,9 @@
                permission mode is the only gate. Row 48 part 10: while a run
                is active this button stops it instead of steering. -->
           <span style="flex:1;"></span>
+          <!-- row 83: the model in use and its state (ready / loading N% /
+               off), engineStates.ts -->
+          <span id="composerModel" data-role="composer-model"></span>
           <button class="link-stop" id="btnStopStream" style="display:none" aria-label="Stop generation">Stop</button>
           <!-- row 80: the one Stop of a running task, a real button (the
                .act style, a square stop glyph), Esc is its shortcut -->
@@ -1274,308 +1491,284 @@
   </div>
 </div>
 
-<!-- row 42 part 17 (decis de Claude, de confirmat): the settings modal - the
-     setup wizard's .modal-back/.modal pattern, wider. A left list of sections
-     and the selected section on the right, scrolling on its own. Esc and the
-     close button close it; the gear button opens it. Every control keeps its
-     id and behaviour so the existing runtime checks keep working; parts 14-16
-     apply inside: one opaque header (surface background, bottom border) with
-     ONE close button, checkbox rows on one line, no horizontal overflow.
-     Row 46 part 1: 'General' becomes 'Connections' (endpoints + models merged
-     into it) and the separate Models section is gone. -->
+<!-- row 83 (settings redesign, the owner's approved mockup): the larger
+     settings modal. A visible Close button (X) in the top-right corner (Esc
+     too), the left menu (AI, Agent, Memory, Skills, MCP servers, About) and
+     the selected section on the right, scrolling on its own. The AI section
+     and its pages are rendered by aiSection.ts; the Add a provider page is
+     the connection wizard (#connWizardModal keeps its id, now a page of the
+     AI section). Every control keeps its id where one existed, so the
+     settings code and the runtime checks keep finding it. -->
 <div class="modal-back" id="settingsPop" role="dialog" aria-modal="true" aria-label="Settings">
-  <div class="modal">
-    <div class="set-modal-head">
-      <h3>Settings</h3>
-      <button class="icon-btn" id="btnSettingsPopClose" aria-label="Close settings" style="width:26px;height:26px;">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px;"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
+  <div class="modal st-modal">
+    <button class="st-close" id="btnSettingsPopClose" type="button" aria-label="Close settings" title="Close (Esc)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
     <div class="set-modal-body">
-      <div class="set-modal-nav" id="settingsNav" role="tablist" aria-label="Settings sections">
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="general" aria-selected="true"><span class="m-name">Connections</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="agent" aria-selected="false"><span class="m-name">Agent</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="memory" aria-selected="false"><span class="m-name">Memory</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="skills" aria-selected="false"><span class="m-name">Skills</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="mcp" aria-selected="false"><span class="m-name">MCP</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="engines" aria-selected="false"><span class="m-name">Engines</span></button>
-        <button class="m-item set-nav-item" type="button" role="tab" data-section="about" aria-selected="false"><span class="m-name">About</span></button>
-      </div>
+      <nav class="set-modal-nav" id="settingsNav" role="tablist" aria-label="Settings sections">
+        <h1 class="st-nav-title">Settings</h1>
+        <button class="set-nav-item" type="button" role="tab" data-section="ai" aria-selected="true">AI</button>
+        <button class="set-nav-item" type="button" role="tab" data-section="agent" aria-selected="false">Agent</button>
+        <button class="set-nav-item" type="button" role="tab" data-section="memory" aria-selected="false">Memory</button>
+        <button class="set-nav-item" type="button" role="tab" data-section="skills" aria-selected="false">Skills</button>
+        <button class="set-nav-item" type="button" role="tab" data-section="mcp" aria-selected="false">MCP servers</button>
+        <button class="set-nav-item" type="button" role="tab" data-section="about" aria-selected="false">About</button>
+      </nav>
       <div class="set-modal-main" id="settingsMain">
-        <section class="set-section" data-section-panel="general">
-          <!-- row 46 part 1: the Connections section. One card per endpoint
-               (name, live status in words, type + key badges, full URL with a
-               copy button, Edit and Remove) and one per auto-detected provider
-               of the last probe; the models of a provider expand inline under
-               its card with the per-model editor. The container has NO
-               overflow of its own: the section scrolls as a whole, so the
-               scrollbar spans the whole content height. -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>connections</span></div>
-            <div id="settingsEndpoints"></div>
-            <div class="set-row">
-              <!-- row 49 part 5: '+ Add connection' opens the wizard modal
-                   (#connWizardModal); the row 46 inline form is gone -->
-              <button class="act" id="btnAddConnection" style="width:100%;">+ Add connection</button>
-            </div>
+        <section class="set-section" data-section-panel="ai">
+          <!-- the AI section's main page: Now using, On this computer, Cloud
+               and other computers (aiSection.ts) -->
+          <div id="aiMain"></div>
+          <!-- the AI section's pages: Change model, Add an engine, engine
+               Settings, Optimize (aiSection.ts) -->
+          <div id="aiPage" style="display:none;"></div>
+          <!-- Add a provider: the connection wizard as a page of the AI
+               section (settingsView.ts builds the body and the foot) -->
+          <div id="connWizardModal" class="st-page" role="region" aria-label="Add a provider">
+            <button class="st-link" type="button" id="connWizardBack">&#8592; AI</button>
+            <h2 class="st-h2 st-page-title" id="connWizardTitle">Add a provider</h2>
+            <p class="st-sub" id="connWizardSub">Pick one. We fill in the address; you paste the key.</p>
+            <div id="connWizardBody"></div>
+            <div class="st-foot" id="connWizardFoot"></div>
           </div>
-          <!-- row 49 part 5: 'default model' leaves this page - the model is
-               chosen in the model picker (sidebar), which remembers the last
-               choice; the #setDefaultModelSlot dropdown is gone -->
-          <!-- row 15 (model controls design sec. 5/7): configs of models the last
-               probe did not list; the config survives the model's absence -->
-          <div class="pop-row">
+          <!-- what the mockup has no place for stays reachable here: every
+               connection with its status, Test, Retry, Edit and Delete and the
+               per-model settings (sampling, thinking, context), the configs of
+               models not detected, the models folder, the Hugging Face token,
+               a download by name and the vLLM model field -->
+          <details class="st-adv" id="aiAdvanced">
+            <summary>Advanced</summary>
+            <h3 class="st-h3">Connections and per-model settings</h3>
+            <p class="st-note" style="margin:0 0 8px;">Click a connection to see its models; each model has its own sampling, thinking and context settings.</p>
+            <div id="settingsEndpoints"></div>
             <div class="pop-lab" id="settingsModelsAbsentLab" style="display:none;"><span>not detected</span></div>
             <div id="settingsModelsAbsent"></div>
-          </div>
-          <div class="pop-row">
-            <div class="pop-lab"><span>system prompt</span></div>
-            <textarea class="set-input" id="setSystemPrompt" rows="3" maxlength="2000" style="width:100%;resize:vertical;" aria-label="System prompt" placeholder="How should purr reply? The JSON tool contract always stays in English."></textarea>
-            <div class="set-row">
-              <button class="act" id="presetDefault">Default</button>
-              <button class="act" id="presetConcise">Concise</button>
-              <button class="act" id="presetAnalyst">Strict Analyst</button>
-            </div>
-          </div>
+            <div class="set-row"><button class="st-btn ghost" type="button" id="btnAddConnection">+ Add connection</button></div>
+            <h3 class="st-h3">Models folder and downloads</h3>
+            <div id="aiAdvSetup"></div>
+          </details>
         </section>
+
         <section class="set-section" data-section-panel="agent" style="display:none;">
-          <!-- row 49 part 6b: presets on top; the active one is highlighted,
-               'Custom' when the fields no longer match a preset -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>presets</span><span class="v" id="agentPresetState"></span></div>
-            <div class="set-row">
-              <button class="act" id="presetAgentRecommended">Recommended</button>
-              <button class="act" id="presetAgentCareful">Careful</button>
-              <button class="act" id="presetAgentFast">Fast and autonomous</button>
+          <h2 class="st-h2">Agent</h2>
+          <p class="st-sub">How the agent works. The defaults suit most people.</p>
+          <div class="st-presets" role="group" aria-label="Agent presets">
+            <button class="st-preset" type="button" id="presetAgentRecommended"><span class="st-preset-name">Recommended</span><span class="st-preset-desc">Asks before changes, 40 steps, web on. Right for most people.</span></button>
+            <button class="st-preset" type="button" id="presetAgentCareful"><span class="st-preset-name">Careful</span><span class="st-preset-desc">Asks before changes, 20 steps, no web.</span></button>
+            <button class="st-preset" type="button" id="presetAgentFast"><span class="st-preset-name">Fast and autonomous</span><span class="st-preset-desc">Accepts edits by itself, 60 steps, web on. Undo is always there.</span></button>
+          </div>
+          <div class="st-note" id="agentPresetState" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);"></div>
+          <h3 class="st-h3">Permissions</h3>
+          <div class="st-list">
+            <div class="st-row" id="setPermModeRow">
+              <div class="st-row-text"><div class="st-t" data-tip="Example: Ask pauses before deleting or overwriting; Auto-accept edits applies file edits without asking; Bypass never asks." tabindex="0">Permission mode</div><div class="st-d">Applies to every session until you change it (also in the composer).</div></div>
+              <div class="st-seg" role="radiogroup" aria-label="Permission mode">
+                <button class="st-tab" type="button" id="setPermAsk" data-perm="ask" role="radio">Ask</button>
+                <button class="st-tab" type="button" id="setPermAuto" data-perm="auto-accept" role="radio">Auto-accept edits</button>
+                <button class="st-tab" type="button" id="setPermBypass" data-perm="bypass" role="radio">Bypass</button>
+              </div>
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t" data-tip="Example: on, a chat without a project folder can read, edit and write files under your home folder and run commands there." tabindex="0">Computer access</div><div class="st-d">Chats without a project folder can use files and a terminal in your home folder. Protected folders stay off-limits.</div></div>
+              <input type="checkbox" class="st-switch" role="switch" id="setComputerAccess" aria-label="Computer access">
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t"><span data-tip="Example: /home/user/Secrets. Never read, written or used as a working folder, in any permission mode." tabindex="0" class="st-tipped">Protected folders</span> <span class="st-count" id="protectedCount"></span></div><div class="st-d">Never read or changed, even in Bypass. Always protected: ~/.ssh, ~/.gnupg, browser profiles, keyrings, purr's data.</div></div>
+              <button class="st-btn" type="button" id="btnShowAddProtected" aria-expanded="false">+ Add folder</button>
+              <div class="st-row-full" id="settingsProtected"></div>
+              <div class="st-row-full st-inline" id="protectedAddRow" style="display:none;">
+                <input class="st-input" id="setProtectedPath" placeholder="Absolute path, e.g. /home/user/Secrets" aria-label="Protected folder path" autocomplete="off" style="flex:1;min-width:160px;">
+                <button class="st-btn" type="button" id="btnAddProtected">Add</button>
+              </div>
             </div>
           </div>
-          <!-- row 49 part 6d: ONE 'Max agent steps' field bound to
-               maxStepsCode (the budget every run uses after row 48); the old
-               #setMaxSteps input is gone, maxSteps stays in the type unused -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>max agent steps<span class="help-q" data-tip="Example: 20 for careful tasks, 60 for long autonomous runs." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-            <div class="set-help">how many actions the agent may take in one task before it stops</div>
-            <input class="set-input" id="setMaxStepsCode" type="number" min="1" max="100" step="1" style="width:100%;" aria-label="Max agent steps">
-          </div>
-          <!-- row 58 part 2 (replaces row 42's checkbox): THE permission
-               mode, global and remembered, the same three-way choice as the
-               composer pill and kept in sync with it; Bypass shows in the
-               warning colour -->
-          <div class="pop-row" id="setPermModeRow">
-            <div class="pop-lab"><span>permission mode<span class="help-q" data-tip="Example: Ask pauses before deleting or overwriting; Auto-accept edits applies file edits without asking; Bypass never asks." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-            <div class="set-help">applies to every session, new and existing, until you change it (also in the composer)</div>
-            <div class="set-row" role="radiogroup" aria-label="Permission mode">
-              <button class="act" id="setPermAsk" data-perm="ask" role="radio">Ask</button>
-              <button class="act" id="setPermAuto" data-perm="auto-accept" role="radio">Auto-accept edits</button>
-              <button class="act" id="setPermBypass" data-perm="bypass" role="radio">Bypass</button>
+          <h3 class="st-h3">Instructions for every chat</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">System prompt</div><div class="st-d">Added to every conversation.</div></div>
+            </div>
+            <textarea class="st-input st-textarea" id="setSystemPrompt" rows="3" maxlength="2000" aria-label="System prompt" placeholder="How should purr reply? The JSON tool contract always stays in English."></textarea>
+            <div class="st-inline" style="padding-bottom:12px;">
+              <button class="st-btn ghost sm" type="button" id="presetDefault">Default</button>
+              <button class="st-btn ghost sm" type="button" id="presetConcise">Concise</button>
+              <button class="st-btn ghost sm" type="button" id="presetAnalyst">Strict analyst</button>
             </div>
           </div>
-          <!-- row 62 part 2: the 'Computer access' switch (off by default).
-               On, a session without a work folder runs the agent with the
-               home folder as its root; the protected folders (below) always
-               refuse, even in Bypass. -->
-          <div class="pop-row set-row chk">
-            <input type="checkbox" id="setComputerAccess" aria-label="Computer access (file tools and a shell rooted at the home folder for sessions without a work folder)">
-            <span style="font-size:11.5px;color:var(--text-2);">Computer access<span class="help-q" data-tip="Example: on, a session without a work folder can read, edit and write files under your home folder and run commands there." tabindex="0" role="img" aria-label="Example">?</span>
-              <span class="set-help" style="display:block;">sessions without a work folder get file tools and a shell rooted at your home folder; the protected folders stay off-limits</span>
-            </span>
-          </div>
-          <!-- row 62 part 2: the Protected folders list - paths the agent
-               never reads, writes or uses as a working folder, on top of the
-               platform defaults (~/.ssh, ~/.gnupg, browser profiles,
-               keyrings, purr's own data folder) -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>protected folders<span class="help-q" data-tip="Example: /home/user/Secrets. Never read, written or used as a working folder, in any permission mode." tabindex="0" role="img" aria-label="Example">?</span></span><span class="v" id="protectedCount"></span></div>
-            <div class="set-help">never read, written or used as a working folder, even in Bypass; the defaults (~/.ssh, ~/.gnupg, browser profiles, keyrings, purr's data) always apply</div>
-            <div id="settingsProtected" style="max-height:140px;overflow:auto;"></div>
-            <div class="set-row">
-              <input class="set-input" id="setProtectedPath" placeholder="absolute path, e.g. /home/user/Secrets" aria-label="Protected folder path" style="flex:1;min-width:120px;" autocomplete="off">
-              <button class="act" id="btnAddProtected" style="flex:none;">Add</button>
+          <h3 class="st-h3">Web</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t" data-tip="Example: off, the agent cannot open any web page or search." tabindex="0">Web access</div><div class="st-d">Lets the agent open web pages and search.</div></div>
+              <input type="checkbox" class="st-switch" role="switch" id="setFetchUrls" aria-label="Web access">
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t" data-tip="Example: http://localhost:8888/search for your own SearXNG." tabindex="0">Search engine</div><div class="st-d">Leave empty for DuckDuckGo, or your own SearXNG address.</div></div>
+              <input class="st-input" id="setSearchEndpoint" placeholder="DuckDuckGo (default)" aria-label="Search engine" autocomplete="off" style="width:220px;">
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t" data-tip="Example: a token raises the GitHub search limit; code search needs one." tabindex="0">GitHub token (optional)</div><div class="st-d">Searches GitHub code and issues with a higher limit. Stored only on this computer.</div></div>
+              <input class="st-input" id="setGithubToken" type="password" placeholder="GitHub token (optional)" aria-label="GitHub token" autocomplete="off" value="" style="width:220px;">
+              <button class="st-btn sm" type="button" id="setGithubTokenSave">Save</button>
+              <button class="st-btn ghost sm" type="button" id="setGithubTokenClear" aria-label="Remove the stored GitHub token">Remove</button>
             </div>
           </div>
-          <!-- row 06 / row 11 (plan §5.2): the web-access gate and the
-               SearXNG-compatible search endpoint for web_search -->
-          <div class="pop-row set-row chk">
-            <input type="checkbox" id="setFetchUrls" aria-label="Allow web access (fetch_url, web_search)">
-            <span style="font-size:11.5px;color:var(--text-2);">Allow web access (fetch_url, web_search)<span class="help-q" data-tip="Example: off, the agent cannot open any web page or search." tabindex="0" role="img" aria-label="Example">?</span>
-              <span class="set-help" style="display:block;">lets the agent open web pages and search</span>
-            </span>
-          </div>
-          <div class="pop-row">
-            <div class="pop-lab"><span>search endpoint<span class="help-q" data-tip="Example: http://localhost:8888/search for your own SearXNG." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-            <div class="set-help">leave empty for DuckDuckGo; or your own SearXNG address</div>
-            <input class="set-input" id="setSearchEndpoint" placeholder="DuckDuckGo (default)" style="width:100%;" aria-label="Search endpoint" autocomplete="off">
-          </div>
-          <!-- row 63 (web-research): the optional GitHub token for
-               github_search. Main-only like the other keys (row 57/59):
-               the renderer sends a NEW value once or asks to remove it,
-               and main answers with the hasGithubToken flag instead -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>GitHub token (optional)<span class="help-q" data-tip="Example: a token raises the GitHub search limit; code search needs one." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-            <div class="set-help">for github_search; without it GitHub allows 10 searches per minute and code search stays off</div>
-            <div class="set-row">
-              <input class="set-input" id="setGithubToken" type="password" placeholder="GitHub token (optional)" style="flex:1;min-width:0;" aria-label="GitHub token" autocomplete="off" value="">
-              <button class="act" id="setGithubTokenSave" style="flex:none;">Save</button>
-              <button class="act" id="setGithubTokenClear" style="flex:none;" aria-label="Remove the stored GitHub token">Remove</button>
+          <details class="st-adv" id="agentAdvanced">
+            <summary id="btnAgentAdvanced">Advanced</summary>
+            <div class="st-list" id="agentAdvancedBody" style="margin-top:10px;">
+              <div class="st-row">
+                <div class="st-row-text"><div class="st-t" data-tip="Example: 20 for careful tasks, 60 for long autonomous runs." tabindex="0">Max agent steps</div><div class="st-d">How many actions the agent may take in one task before it stops.</div></div>
+                <input class="st-input" id="setMaxStepsCode" type="number" min="1" max="100" step="1" aria-label="Max agent steps" style="width:80px;">
+              </div>
+              <div class="st-row">
+                <div class="st-row-text"><div class="st-t" data-tip="Example: 1024 keeps room for a long answer; 2048 for very long ones." tabindex="0">Context reserve (tokens)</div><div class="st-d">Kept free for the model's answer; raise it if answers get cut off.</div></div>
+                <input class="st-input" id="setReserve" type="number" min="0" max="65536" step="64" aria-label="Context reserve tokens" style="width:80px;">
+              </div>
+              <div class="st-row">
+                <div class="st-row-text"><div class="st-t" data-tip="Example: 2 for many non-Latin characters, 4 for English." tabindex="0">Token estimate divisor</div><div class="st-d">How purr estimates tokens from characters (4 fits most English text; lower it for languages with many non-Latin characters).</div></div>
+                <input class="st-input" id="setDivisor" type="number" min="1" max="64" step="1" aria-label="Token estimate divisor" style="width:80px;">
+              </div>
+              <div class="st-row">
+                <div class="st-row-text"><div class="st-t">Sampling and reasoning per model</div><div class="st-d">Temperature, top-p, thinking level: set per model in AI, Advanced, under each connection's models.</div></div>
+              </div>
             </div>
-          </div>
-          <!-- row 49 part 6c: the technical fields (reserve, divisor) under an
-               'Advanced' disclosure, collapsed by default -->
-          <div class="pop-row">
-            <button class="act" id="btnAgentAdvanced" aria-expanded="false" style="width:100%;text-align:left;">Advanced</button>
-          </div>
-          <div id="agentAdvancedBody" style="display:none;">
-            <div class="pop-row">
-              <div class="pop-lab"><span>context reserve (tokens)<span class="help-q" data-tip="Example: 1024 keeps room for a long answer; 2048 for very long ones." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-              <div class="set-help">tokens kept free for the model's answer; raise it if answers get cut off</div>
-              <input class="set-input" id="setReserve" type="number" min="0" max="65536" step="64" style="width:100%;" aria-label="Context reserve tokens">
-            </div>
-            <div class="pop-row">
-              <div class="pop-lab"><span>token estimate divisor<span class="help-q" data-tip="Example: 2 for many non-Latin characters, 4 for English." tabindex="0" role="img" aria-label="Example">?</span></span></div>
-              <div class="set-help">how purr guesses tokens from characters; leave 4 unless your language uses many non-Latin characters</div>
-              <input class="set-input" id="setDivisor" type="number" min="1" max="64" step="1" style="width:100%;" aria-label="Token estimate divisor">
-            </div>
-          </div>
+          </details>
         </section>
+
         <section class="set-section" data-section-panel="memory" style="display:none;">
-          <div class="pop-row">
-            <div class="pop-lab"><span>memory</span><span class="v" id="memCount"></span></div>
-            <div class="set-row">
-              <button class="act" id="memFilterAll">All</button>
-              <button class="act" id="memFilterGlobal">Global</button>
-              <button class="act" id="memFilterProject">Project</button>
-            </div>
-            <div id="settingsMemory" style="max-height:270px;overflow:auto;margin-top:6px;"></div>
+          <h2 class="st-h2">Memory</h2>
+          <p class="st-sub">Short facts purr remembers about you and your projects, and gives the model in later chats. Only on this computer.</p>
+          <div class="st-card st-flat">
+            <div class="st-row-text"><div class="st-t">Remember things automatically</div><div class="st-d">After a longer chat, purr keeps 1 to 3 lasting facts. You can also say "remember..." in any chat.</div></div>
+            <input type="checkbox" class="st-switch" role="switch" id="setMemoryAuto" aria-label="Remember things automatically">
           </div>
+          <div class="st-filters">
+            <button class="st-chip" type="button" id="memFilterAll">All</button>
+            <button class="st-chip" type="button" id="memFilterGlobal">Global</button>
+            <button class="st-chip" type="button" id="memFilterProject">Project</button>
+            <span style="flex:1;"></span>
+            <span class="st-count" id="memCount"></span>
+          </div>
+          <div id="settingsMemory"></div>
         </section>
+
         <section class="set-section" data-section-panel="skills" style="display:none;">
-          <!-- row 25 (plan §3): the skills block. One .ep-row per discovered
-               skill (name, description, source badge, scope badge, enable
-               checkbox, Open folder, Remove for the global ones), invalid
-               skills listed with their reason (§6). Row 46 part 3:
-               'Import skill folder' becomes 'Add skill' - the dropdown
-               component (src/renderer/src/dropdown.ts) mounted by
-               settingsView.ts in #addSkillSlot as a menu with the three
-               options - plus the From URL and Create new blocks below.
-               Same frozen classes as the memory block. -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>skills</span><span class="v" id="skillCount"></span></div>
-            <div id="settingsSkills" style="max-height:270px;overflow:auto;"></div>
-            <div class="set-row">
-              <span id="addSkillSlot" style="display:flex;"></span>
-            </div>
-            <!-- row 46 part 3: From URL - the https URL the user typed, fetched
-                 on the user's click; the preview step shows the SKILL.md text
-                 and the file list before anything is written -->
-            <div class="set-row" id="skillUrlBlock" style="display:none;">
-              <input class="set-input" id="setSkillUrl" placeholder="https:// URL to a SKILL.md, a GitHub folder or a .zip" aria-label="Skill URL" style="flex:1;min-width:160px;" autocomplete="off">
-              <button class="act" id="btnSkillUrlFetch" style="flex:none;">Fetch</button>
+          <h2 class="st-h2">Skills</h2>
+          <p class="st-sub">Extra know-how the agent loads when a task needs it. Global skills work in every chat; project skills live in the project's .purr/skills folder.</p>
+          <div class="st-count" id="skillCount" style="display:none;"></div>
+          <div id="settingsSkills"></div>
+          <h3 class="st-h3">Add a skill</h3>
+          <div class="st-inline" role="tablist" aria-label="Add a skill" style="margin-bottom:12px;">
+            <button class="st-chip" type="button" id="skillTabUrl" data-skill-tab="url" role="tab">From a link</button>
+            <button class="st-chip" type="button" id="skillTabFolder" data-skill-tab="folder" role="tab">From a folder</button>
+            <button class="st-chip" type="button" id="skillTabCreate" data-skill-tab="create" role="tab">Create one</button>
+          </div>
+          <div class="st-card" id="skillUrlBlock" style="display:none;">
+            <label class="st-label" for="setSkillUrl">Link to a SKILL.md, a GitHub folder or a .zip</label>
+            <div class="st-inline">
+              <input class="st-input" id="setSkillUrl" placeholder="https://github.com/owner/repo/tree/main/skill-name" aria-label="Skill URL" autocomplete="off" style="flex:1;min-width:160px;">
+              <button class="st-btn" type="button" id="btnSkillUrlFetch">Fetch</button>
             </div>
             <div id="skillUrlPreview" style="display:none;"></div>
-            <div class="set-row" id="skillUrlActions" style="display:none;">
-              <button class="act" id="btnSkillUrlInstall" style="flex:none;">Install</button>
-              <button class="act" id="btnSkillUrlCancel" style="flex:none;">Cancel</button>
-            </div>
-            <!-- row 46 part 3: Create new - name + description + body (the row
-                 43 editor's typography in a textarea, QUESTIONS.md 3) -->
-            <div class="set-row" id="skillCreateBlock" style="display:none;">
-              <input class="set-input" id="setSkillName" placeholder="name (a-z, 0-9, hyphens)" aria-label="Skill name" style="flex:none;width:160px;">
-              <input class="set-input" id="setSkillDesc" placeholder="description (1-1024 chars)" aria-label="Skill description" style="flex:1;min-width:120px;">
-            </div>
-            <div id="skillCreateBodyRow" style="display:none;">
-              <textarea class="set-input" id="setSkillBody" rows="4" placeholder="Skill body (markdown)" aria-label="Skill body" style="width:100%;resize:vertical;font-family:var(--mono);"></textarea>
-            </div>
-            <div class="set-row" id="skillCreateActions" style="display:none;">
-              <button class="act" id="btnSkillCreate" style="flex:none;">Create skill</button>
-              <button class="act" id="btnSkillCreateCancel" style="flex:none;">Cancel</button>
+            <div class="st-inline" id="skillUrlActions" style="display:none;margin-top:10px;">
+              <span class="st-line" style="margin:0;">Install for</span>
+              <button class="st-chip on sm" type="button" id="skillInstallGlobal" aria-pressed="true">Every chat</button>
+              <button class="st-chip sm" type="button" id="skillInstallProject" aria-pressed="false" disabled data-tip="purr installs a fetched skill for every chat. For one project, put its folder in the project's .purr/skills folder.">This project</button>
+              <span style="flex:1;"></span>
+              <button class="st-btn ghost sm" type="button" id="btnSkillUrlCancel">Cancel</button>
+              <button class="st-btn primary" type="button" id="btnSkillUrlInstall">Install</button>
             </div>
           </div>
+          <div class="st-card" id="skillFolderBlock" style="display:none;">
+            <div class="st-line" style="margin:0;color:var(--st-ghost);font-size:13px;">Pick a folder that holds a SKILL.md. purr copies it into its skills folder and checks the name and files first.</div>
+            <div style="margin-top:10px;"><button class="st-btn" type="button" id="btnSkillFolder">Choose folder...</button></div>
+          </div>
+          <div class="st-card st-grid" id="skillCreateBlock" style="display:none;">
+            <label class="st-label">Name<input class="st-input wide" id="setSkillName" placeholder="a-z, 0-9 and hyphens" aria-label="Skill name"></label>
+            <label class="st-label">When to use it<input class="st-input wide" id="setSkillDesc" placeholder="One sentence: when should the agent load this skill?" aria-label="Skill description"></label>
+            <label class="st-label" id="skillCreateBodyRow">Instructions (Markdown)<textarea class="st-input wide mono" id="setSkillBody" rows="4" placeholder="# My skill" aria-label="Skill body"></textarea></label>
+            <div class="st-inline" id="skillCreateActions"><button class="st-btn primary" type="button" id="btnSkillCreate">Create skill</button><button class="st-btn ghost sm" type="button" id="btnSkillCreateCancel">Clear</button></div>
+          </div>
         </section>
+
         <section class="set-section" data-section-panel="mcp" style="display:none;">
-          <!-- row 26 (extensions design §4.4): the mcp servers block. One .ep-row
-               per server (dot, name, transport badge, Tools expanding the
-               per-tool checkboxes with the 16-tool total cap, Log, delete) and
-               the add form. The standing rule travels here too: servers the
-               user adds may reach the network themselves, purr itself sends
-               nothing new. -->
-          <div class="pop-row">
-            <div class="pop-lab"><span>mcp servers</span><span class="v" id="mcpCount"></span></div>
-            <div id="settingsMcp" style="max-height:290px;overflow:auto;"></div>
-            <div class="set-row">
-              <input class="set-input" id="setMcpName" placeholder="name (a-z, 0-9, hyphens)" aria-label="MCP server name" style="flex:none;width:130px;">
-              <!-- row 34 (B): the transport dropdown (src/renderer/src/dropdown.ts)
-                   is mounted here by settingsView.ts, keeping the id #setMcpTransport -->
-              <input class="set-input" id="setMcpCommand" placeholder="command (stdio) or URL (http)" aria-label="MCP server command or URL" style="flex:1;min-width:120px;">
-            </div>
-            <div class="set-row">
-              <input class="set-input" id="setMcpArgs" placeholder="args, space separated (optional)" aria-label="MCP server arguments" style="flex:1;">
-            </div>
-            <div class="set-row">
-              <textarea class="set-input" id="setMcpEnv" rows="2" placeholder="KEY=value lines (env for stdio, headers for http)" aria-label="MCP server environment or headers" style="flex:1;width:100%;resize:vertical;"></textarea>
-            </div>
-            <div class="set-row chk">
-              <input type="checkbox" id="setMcpTrusted" aria-label="Trust this MCP server" style="flex:none;">
-              <span style="font-size:10.5px;color:var(--text-3);">Trusted servers skip confirmation for read-only tools. Annotations of other servers are untrusted. Servers you add may reach the network themselves; purr itself sends nothing new.</span>
-            </div>
-            <div class="set-row">
-              <button class="act" id="btnAddMcp" style="flex:none;">Add server</button>
-            </div>
+          <h2 class="st-h2">MCP servers</h2>
+          <p class="st-sub">Tools from other apps the agent can call (Model Context Protocol). Servers you add may reach the network themselves; purr itself sends nothing new.</p>
+          <div class="st-count" id="mcpCount" style="margin-bottom:8px;"></div>
+          <div id="settingsMcp"></div>
+          <h3 class="st-h3">Add a server</h3>
+          <div class="st-card st-grid">
+            <label class="st-label">Name<input class="st-input wide" id="setMcpName" placeholder="a-z, 0-9 and hyphens" aria-label="MCP server name"></label>
+            <label class="st-label">Command (runs on this computer) or address (http)<input class="st-input wide mono" id="setMcpCommand" placeholder="npx -y @modelcontextprotocol/server-filesystem ~/Notes" aria-label="MCP server command or URL"></label>
+            <label class="st-label">Environment or headers, one KEY=value per line (stored only on this computer)<textarea class="st-input wide mono" id="setMcpEnv" rows="2" placeholder="GITHUB_TOKEN=..." aria-label="MCP server environment or headers"></textarea></label>
+            <label class="st-check"><input type="checkbox" id="setMcpTrusted" aria-label="Trust this MCP server"> I trust this server (it can run code on this computer; its read-only tools run without asking)</label>
+            <div><button class="st-btn primary" type="button" id="btnAddMcp">Add server</button></div>
           </div>
         </section>
-        <section class="set-section" data-section-panel="engines" style="display:none;">
-          <!-- row 21 (plan §7): the Engines & models manager opens the setup
-               modal in manager mode; same .act pattern as the preset buttons -->
-          <div class="pop-row">
-            <!-- row 50 audit: the lone button said nothing about what it opens -->
-            <div class="set-help">Install, start or remove the engines and models that run on this computer.</div>
-            <button class="act" id="btnSetupManager" style="width:100%;">Engines &amp; models</button>
-          </div>
-        </section>
-        <!-- row 56 part 9: About - the app and the trademark note for the
-             provider logos on the connection tiles and cards
-             (docs/third-party-logos.md) -->
+
         <section class="set-section" data-section-panel="about" style="display:none;">
-          <div class="pop-row">
-            <div class="pop-lab"><span>about</span></div>
-            <div class="set-help" id="aboutApp">purr, a local AI companion.</div>
-            <div class="set-help" id="aboutTrademarks">OpenAI, Claude/Anthropic, DeepSeek, OpenRouter and the other product names are trademarks of their owners; purr is not affiliated.</div>
+          <div class="st-about-head">
+            <span class="st-about-logo" id="aboutLogo" aria-hidden="true"></span>
+            <div><h2 class="st-h2" style="margin:0;" id="aboutApp">purr</h2><div class="st-d" style="font-size:13px;">Your local AI agent. MIT licence · Axiads Network SRL</div></div>
           </div>
-          <!-- row 67: the update check (on by default; off sends no request)
-               and Check now with its one-line result (updateView.ts) -->
-          <div class="pop-row set-row chk">
-            <input type="checkbox" id="setCheckUpdates" aria-label="Check for updates">
-            <span style="font-size:11.5px;color:var(--text-2);">Check for updates
-              <span class="set-help" style="display:block;">asks GitHub once a day whether a newer purr exists; nothing about you is sent</span>
-            </span>
+          <h3 class="st-h3">Updates</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Version</div><div class="st-d" id="aboutUpdateStatus"></div></div>
+              <button class="st-btn" type="button" id="btnCheckUpdates">Check now</button>
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Check for updates automatically</div><div class="st-d">Once a day. Asks GitHub only for the latest version number; nothing about you is sent.</div></div>
+              <input type="checkbox" class="st-switch" role="switch" id="setCheckUpdates" aria-label="Check for updates automatically">
+            </div>
           </div>
-          <div class="pop-row set-row">
-            <button class="act" id="btnCheckUpdates" style="flex:none;">Check now</button>
-            <span class="set-help" id="aboutUpdateStatus" style="margin:0;"></span>
+          <h3 class="st-h3">Start up</h3>
+          <div class="st-list">
+            <div class="st-row" id="loginItemRow">
+              <div class="st-row-text"><div class="st-t">Open purr when you log in</div><div class="st-d" id="loginItemHelp">purr opens in the background, and its engine starts with it.</div></div>
+              <input type="checkbox" class="st-switch" role="switch" id="setOpenAtLogin" aria-label="Open purr when you log in">
+            </div>
           </div>
-          <!-- 0.1.3: a quiet ask for a GitHub star (opens the repo in the browser) -->
-          <div class="pop-row set-row">
-            <button class="act" id="btnStarGithub" style="flex:none;">&#9733; Star on GitHub</button>
-            <span class="set-help" style="margin:0;">If purr helps you, a star helps others find it.</span>
+          <h3 class="st-h3">Appearance</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Theme</div><div class="st-d">Also the moon button in the title bar.</div></div>
+              <div class="st-seg" role="radiogroup" aria-label="Theme">
+                <button class="st-tab" type="button" id="themeDark" data-theme-mode="dark" role="radio">Dark</button>
+                <button class="st-tab" type="button" id="themeLight" data-theme-mode="light" role="radio">Light</button>
+                <button class="st-tab" type="button" id="themeSystem" data-theme-mode="system" role="radio">Match system</button>
+              </div>
+            </div>
           </div>
+          <h3 class="st-h3">Your data</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Where purr keeps your data</div><div class="st-d">Chats, settings, memory and keys, only on this computer.</div></div>
+              <button class="st-btn ghost" type="button" id="btnOpenDataFolder">Open folder</button>
+            </div>
+            <div class="st-row" id="restoreDefaultsRow">
+              <div class="st-row-text"><div class="st-t">Restore defaults</div><div class="st-d">Resets every setting, connections and MCP servers included. Chats, projects and memory are kept.</div></div>
+              <span class="st-confirm" id="restoreDefaultsAsk" style="display:none;"><span class="st-confirm-text">Reset all settings?</span><button class="st-btn danger sm" type="button" id="btnSettingsDefaults">Reset</button><button class="st-btn ghost" type="button" id="btnSettingsDefaultsCancel">Cancel</button></span>
+              <button class="st-btn ghost" type="button" id="btnSettingsDefaultsAsk">Restore defaults...</button>
+            </div>
+          </div>
+          <h3 class="st-h3">Help and links</h3>
+          <div class="st-list">
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">User guide</div><div class="st-d">Setup, engines, models, troubleshooting.</div></div>
+              <button class="st-btn ghost" type="button" id="btnOpenGuide">Open guide</button>
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Website and source</div><div class="st-d">purr.axiads.com · github.com/axiads/purr</div></div>
+              <button class="st-btn ghost" type="button" id="btnOpenWebsite">Open</button>
+            </div>
+            <div class="st-row">
+              <div class="st-row-text"><div class="st-t">Like purr?</div><div class="st-d">A star on GitHub helps others find it.</div></div>
+              <button class="st-btn" type="button" id="btnStarGithub">&#9733; Star on GitHub</button>
+            </div>
+          </div>
+          <p class="st-note" id="aboutTrademarks" style="margin:16px 0 0;">OpenAI, Claude/Anthropic, DeepSeek, OpenRouter and the other product names are trademarks of their owners; purr is not affiliated.</p>
         </section>
       </div>
     </div>
-    <div class="m-foot">
-      <button class="btn-ghost" id="btnSettingsDefaults">Restore defaults</button>
-    </div>
-  </div>
-</div>
-
-<!-- row 49 part 5: the connection wizard - step 1 picks what you run (big
-     choice tiles with icons), step 2 only the fields that kind needs; the
-     body and the foot are built by settingsView.ts. Frozen classes only:
-     .modal-back/.modal/.m-body/.m-foot, .set-row/.set-input, .act,
-     .btn-ghost/.btn-primary, the .cw-* structural classes above. -->
-<div class="modal-back" id="connWizardModal" role="dialog" aria-modal="true" aria-label="Add connection">
-  <div class="modal" style="width:min(560px,100%);">
-    <h3 id="connWizardTitle">Add connection</h3>
-    <div class="m-body" id="connWizardBody"></div>
-    <div class="m-foot" id="connWizardFoot"></div>
   </div>
 </div>
 

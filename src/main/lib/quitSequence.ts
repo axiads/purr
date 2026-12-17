@@ -16,8 +16,9 @@
    2. will-quit (cap writesCapMs, 2 s). The windows are closed by now, so
       the renderer's beforeunload flush of a pending debounced save
       (shell/persist.ts) has been sent; the quit waits until the queued
-      purr-data.json and memory.json writes land. With nothing queued it
-      lasts one tick.
+      purr-data.json and memory.json writes land, and then the writes
+      queued while it waited (settledWrites), before app.exit() ends the
+      process. With nothing queued it lasts one turn.
 
    Row 79 (O13): Windows shutdown, restart and log off. Electron 45
    (docs/api/app.md) says of before-quit and will-quit: "On Windows, this
@@ -86,6 +87,18 @@ export function createQuitSequence(deps: QuitDeps, caps: QuitCaps = DEFAULT_QUIT
   /** row 79: the engine stop and MCP shutdown session-end already started */
   let started: { engines: Promise<unknown> | undefined; servers: Promise<unknown> } | null = null
 
+  /** 0.1.4: the writes queued so far, then (one turn later) the writes
+      queued while those ran: a save that reached main while the hold was
+      already waiting (the closing window's beforeunload flush of a slow
+      renderer, a memory write a closing handler started) is on the queue
+      by then. The will-quit hold ends in app.exit(), which ends the process
+      at once, so a write the first wait missed would be lost. */
+  async function settledWrites(): Promise<void> {
+    await deps.queuedWrites()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await deps.queuedWrites()
+  }
+
   function holdQuit(work: Promise<unknown>[], capMs: number, end: () => void = () => deps.quit()): void {
     const cap = new Promise<void>((resolve) => setTimer(resolve, capMs))
     void Promise.race([Promise.all(work.map((w) => w.catch(() => undefined))), cap]).finally(end)
@@ -118,7 +131,9 @@ export function createQuitSequence(deps: QuitDeps, caps: QuitCaps = DEFAULT_QUIT
       // process ends with app.exit() when it is wired. A second app.quit()
       // here was seen not to end the app on macOS (owner, update 'Restart'
       // left purr open; row 79 measured the same after a will-quit hold).
-      holdQuit([deps.queuedWrites()], caps.writesCapMs, () => (deps.exit ? deps.exit() : deps.quit()))
+      // 0.1.4: exit comes only after the write queues settled (settledWrites:
+      // a write queued during the hold is awaited too), still within the cap
+      holdQuit([settledWrites()], caps.writesCapMs, () => (deps.exit ? deps.exit() : deps.quit()))
     },
     onSessionEnd() {
       if (sessionEnding) return

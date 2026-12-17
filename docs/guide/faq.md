@@ -33,7 +33,7 @@ work without a GPU. Or connect a cloud API.
 
 ## Can I use a model running on another computer?
 
-Yes. Add its address in **Settings > Connections > + Add connection**. See
+Yes. Add its address in **Settings > AI > + Add a cloud provider or another server**. See
 [Using a server on another computer](connections.md#using-a-server-on-another-computer).
 
 ## I already use Ollama or LM Studio. Will purr mess with it?
@@ -48,8 +48,8 @@ even in the middle of a session. Each model keeps its own settings.
 
 ## How do I delete a model?
 
-- llama.cpp and Basalt models: **Delete** on the model row in **Settings > Engines > Engines &
-  models**.
+- llama.cpp and Basalt models: the trash icon on the model's row in **Settings > AI** (purr
+  asks first).
 - Ollama models: purr does not delete them; run `ollama rm <name>` in a terminal.
 - Other engines: delete them in that engine's app.
 

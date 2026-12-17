@@ -52,6 +52,12 @@ export interface ScmResult {
 const SCM_TIMEOUT_MS = 15_000
 const SCM_NET_TIMEOUT_MS = 120_000
 const ERROR_SLICE = 300
+/** Row 85 (F16): an untracked file larger than this is not read for its
+    diff tab (the same cap as the search tools), and git's collected output
+    stops at SCM_MAX_OUTPUT_CHARS: the command is ended and reported. */
+const SCM_UNTRACKED_MAX_BYTES = 2 * 1024 * 1024
+const SCM_MAX_OUTPUT_CHARS = 8 * 1024 * 1024
+const SCM_OUTPUT_TOO_LARGE = `the output of git is too large to show (over ${SCM_MAX_OUTPUT_CHARS / (1024 * 1024)} MB)`
 
 interface ScmRun {
   code: number | null
@@ -90,8 +96,17 @@ async function runGitScm(workFolder: string, args: string[], okCodes: ReadonlySe
       settled = true
       resolvePromise(value)
     }
-    child.stdout?.on('data', (chunk: Buffer) => { out += chunk.toString('utf8') })
-    child.stderr?.on('data', (chunk: Buffer) => { err += chunk.toString('utf8') })
+    let tooLarge = false
+    const cap = (): void => {
+      if (tooLarge || out.length + err.length <= SCM_MAX_OUTPUT_CHARS) return
+      tooLarge = true
+      out = ''
+      err = ''
+      try { child.kill() } catch { /* already gone */ }
+      finish({ code: -1, out: '', err: SCM_OUTPUT_TOO_LARGE })
+    }
+    child.stdout?.on('data', (chunk: Buffer) => { if (!tooLarge) { out += chunk.toString('utf8'); cap() } })
+    child.stderr?.on('data', (chunk: Buffer) => { if (!tooLarge) { err += chunk.toString('utf8'); cap() } })
     // ENOENT (git is not installed) or any spawn failure: no SCM here
     child.on('error', () => { finish(null) })
     child.on('close', (code: number | null) => {
@@ -249,8 +264,14 @@ export async function scmDiff(workFolder: string, rel: string, mode: ScmDiffMode
       const realRoot = await fs.realpath(workFolder)
       const real = await fs.realpath(path.join(workFolder, rel))
       if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return { ok: false, error: `Outside the work folder: ${rel}` }
-      const text = await fs.readFile(real, 'utf8')
-      return { ok: true, output: buildUntrackedDiff(rel, text) }
+      // row 85 (F16): never a whole multi-hundred-MB file into main's memory
+      const st = await fs.stat(real)
+      if (st.size > SCM_UNTRACKED_MAX_BYTES) {
+        return { ok: false, error: `${rel} is too large to show as a diff (${(st.size / (1024 * 1024)).toFixed(1)} MB, the limit is ${SCM_UNTRACKED_MAX_BYTES / (1024 * 1024)} MB)` }
+      }
+      const buf = await fs.readFile(real)
+      if (buf.subarray(0, 8192).includes(0)) return { ok: false, error: `${rel} is a binary file; there is no text diff to show` }
+      return { ok: true, output: buildUntrackedDiff(rel, buf.toString('utf8')) }
     } catch {
       return { ok: false, error: `Cannot read ${rel}` }
     }
@@ -260,7 +281,7 @@ export async function scmDiff(workFolder: string, rel: string, mode: ScmDiffMode
   // git exits 1 when the diff is non-empty: that is the normal case
   const run = await runGitScm(workFolder, args, new Set([0, 1]))
   if (run === null) return { ok: false, error: 'git is not available' }
-  if (run.code !== 0 && run.code !== 1) return { ok: false, error: sliceError(run) }
+  if (run.code !== 0 && run.code !== 1) return { ok: false, error: run.err === SCM_OUTPUT_TOO_LARGE ? `The diff of ${rel} is too large to show` : sliceError(run) }
   return { ok: true, output: run.out }
 }
 

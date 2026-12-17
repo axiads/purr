@@ -29,6 +29,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pickFreePort } from './runtime-harness.mjs';
+const CLOSED_PORT = await pickFreePort(); // row 83: nothing listens there
 
 const scriptDir = fileURLToPath(new URL('.', import.meta.url));
 const root = join(scriptDir, '..');
@@ -156,7 +158,11 @@ let child = null;
 let enginePort = 0;
 
 function launchApp(port) {
-  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0' };
+  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0',
+    // row 83: Settings > AI reads the engines on every open; in the hidden
+    // test mode their default ports map onto a closed port (11434/1234/8080
+    // never touched)
+    PURR_TEST_HIDDEN: '1', PURR_TEST_PROBE_PORTS: `11434=${CLOSED_PORT},1234=${CLOSED_PORT},8080=${CLOSED_PORT}` };
   // ELECTRON_RUN_AS_NODE din sesiune ar face binarul sa ruleze ca Node simplu (see verify-runtime)
   delete env.ELECTRON_RUN_AS_NODE;
   return spawn(ELECTRON_BIN, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${join(home, '.config/purr')}`, '--no-sandbox'], {
@@ -282,6 +288,8 @@ async function openPop() {
     return false;
   })()`);
   await evalJs(`document.querySelector('#btnSettings').click()`);
+  // row 83: the connections and the per-model editor live in Settings > AI > Advanced
+  await evalJs(`(() => { const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
   const ready = await evalJs(`(async () => {
     const pop = document.querySelector('#settingsPop');
     for (let i = 0; i < 80; i++) {
@@ -388,15 +396,16 @@ const block = await evalJs(`(() => {
     edit: r.querySelector('[data-role="model-edit"]')?.textContent ?? '',
     editRole: r.querySelector('[data-role="model-edit"]')?.getAttribute('data-role') ?? '',
   })) : [];
-  const navLabels = [...pop.querySelectorAll('.set-nav-item .m-name')].map((s) => s.textContent);
-  return { labs, rows, panel: !!panel, navLabels };
+  const navLabels = [...pop.querySelectorAll('.set-nav-item')].map((s) => s.textContent.trim());
+  const advLabs = [...pop.querySelectorAll('#aiAdvanced .st-h3')].map((s) => s.textContent.trim());
+  return { labs, rows, panel: !!panel, navLabels, advLabs };
 })()`);
-check('row46: the Models nav section is gone and the first section reads Connections',
-  !block.navLabels.includes('Models') && block.navLabels[0] === 'Connections',
+check('row83: no Models nav section; the first section is AI (it holds the connections)',
+  !block.navLabels.includes('Models') && block.navLabels[0] === 'AI',
   JSON.stringify(block.navLabels));
 check('row46: the endpoint card expands its models inline (the rows live under the card, not in their own section)',
-  block.panel === true && block.labs.includes('connections') && !block.labs.includes('models'),
-  JSON.stringify(block.labs));
+  block.panel === true && block.advLabs.includes('Connections and per-model settings') && !block.labs.includes('models'),
+  JSON.stringify({ labs: block.labs, adv: block.advLabs }));
 const rowA = block.rows.find((r) => r.key === KEY_A);
 const rowB = block.rows.find((r) => r.key === KEY_B);
 check('row15: one row per probed model with name, provider badge and Edit',

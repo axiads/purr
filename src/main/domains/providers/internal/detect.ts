@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process'
 import type { ChatChunk, ChatRequest, EngineProbeResult, EndpointStatus, EndpointStatusMap, EndpointTestResult, ModelMeta, ProviderInfo, ProviderKind, ServerInfoResult } from '../../../../shared/contracts/providers'
 import { getSettings } from '../../memory/index'
-import { sameKeyTarget, stripTrailingV1 } from '../../../../shared/settings'
+import { autoCoveredBySaved, sameKeyTarget, stripTrailingV1 } from '../../../../shared/settings'
 import { applyProbePortOverride, probePortsFromEnv } from '../../../../shared/testProbePorts'
 import { presetBaseUrl, presetSpec, type ProviderPreset } from '../../../../shared/providerPresets'
 import { fetchJson, probeShape, probeShapeDetailed, PROBE_TIMEOUT_MS, type ProbeCandidate } from './types'
@@ -51,14 +51,19 @@ function noAutoProbe(): boolean {
  */
 export function candidates(): ProbeCandidate[] {
   const probeMap = probePortsFromEnv(process.env)
+  const saved = getSettings().endpoints
+  // row 82 part 1: an auto candidate whose server (host + port, no /v1,
+  // localhost = 127.0.0.1) a saved or purr-managed connection already names
+  // is that connection; it is never probed or listed a second time
   const list: ProbeCandidate[] = noAutoProbe()
     ? []
     : DEFAULT_CANDIDATES.map((c) => ({ ...c, baseUrl: applyProbePortOverride(c.baseUrl, probeMap) }))
+      .filter((c) => !autoCoveredBySaved(c.baseUrl, saved))
   const envUrl = process.env['PURR_OLLAMA_URL']
-  if (envUrl && !list.some((c) => c.baseUrl === envUrl)) {
+  if (envUrl && !list.some((c) => c.baseUrl === envUrl) && !autoCoveredBySaved(envUrl, saved)) {
     list.unshift({ id: 'auto-ollama-env', baseUrl: envUrl, label: 'Ollama', detected: 'auto' })
   }
-  for (const ep of getSettings().endpoints) {
+  for (const ep of saved) {
     // a preset connection is told apart by its id, not its address: the same
     // preset may be added twice with different keys, and every one shares the
     // documented root (review 1 R5 - the second one was dropped here)
@@ -220,11 +225,17 @@ export async function probeEngine(): Promise<EngineProbeResult> {
   }
 }
 
-function withProbeTimeout(c: ProbeCandidate): Promise<'ollama' | 'openai' | null> {
+/** Row 85 (F34): the race's timer is cleared once the probe settles (it
+    stayed pending 2.3 s per probe). probe is injectable for the unit gate. */
+export function withProbeTimeout(
+  c: ProbeCandidate,
+  probe: (baseUrl: string, apiKey?: string) => Promise<'ollama' | 'openai' | null> = probeKind,
+): Promise<'ollama' | 'openai' | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
-    probeKind(c.baseUrl, c.apiKey),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), PROBE_TIMEOUT_MS + 800)),
-  ])
+    probe(c.baseUrl, c.apiKey),
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PROBE_TIMEOUT_MS + 800) }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 /**

@@ -250,7 +250,7 @@ const editWizard = await evalJs(`(async () => {
   return res;
 })()`).catch((e) => ({ evalError: String(e) }));
 check('sidebar: the Edit wizard opens with the full URL in its address field (selectable)',
-  editWizard.open === true && editWizard.title === 'Edit connection' && editWizard.value === LONG_URL,
+  editWizard.open === true && editWizard.title === `Edit ${LONG_LABEL}` && editWizard.value === LONG_URL,
   JSON.stringify(editWizard).slice(0, 240));
 
 /* ---- 4. the .ep-name ellipsis is kept ---- */
@@ -272,12 +272,15 @@ check('sidebar: .ep-row .ep-name keeps the ellipsis (nowrap + hidden + ellipsis)
 await evalJs(`document.querySelector('#btnAddConnection').click()`);
 const wizardLayout = await evalJs(`(() => {
   const modal = document.querySelector('#connWizardModal');
+  // row 83: the Add a provider page - five tiles; Other server opens the
+  // kind of server and the address
   const tiles = document.querySelector('[data-role="cw-tiles"]');
-  const tileCount = tiles ? tiles.querySelectorAll('.cw-tile').length : 0;
+  const tileCount = tiles ? tiles.querySelectorAll('[data-tile]').length : 0;
+  document.querySelector('[data-tile="server"]')?.click();
   document.querySelector('[data-tile="other"]')?.click();
   const url = document.querySelector('#cwAddress');
   if (!url) return { modalOpen: modal?.classList.contains('open') === true, tileCount, step2: false };
-  const urlRow = url.closest('.set-row');
+  const urlRow = url.closest('.st-inline');
   const urlRowKids = [...urlRow.children].filter((el) => el.tagName !== '#comment').map((el) => el.id || el.tagName.toLowerCase());
   // 'the address fills its line' is measured against the line's own content
   // box (clientWidth minus padding), as in the row 46 pin
@@ -294,8 +297,8 @@ const wizardLayout = await evalJs(`(() => {
     urlWidth: Math.round(urlWidth),
   };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('sidebar: + Add connection opens the wizard modal with the choice tiles',
-  wizardLayout.modalOpen === true && wizardLayout.tileCount >= 6, JSON.stringify(wizardLayout).slice(0, 200));
+check('sidebar: + Add connection opens the Add a provider page with the five tiles',
+  wizardLayout.modalOpen === true && wizardLayout.tileCount === 5, JSON.stringify(wizardLayout).slice(0, 200));
 check('sidebar: the Other tile opens step 2 and the address input fills its own full-width line',
   wizardLayout.step2 === true && wizardLayout.urlFillsRow === true
     && Array.isArray(wizardLayout.urlRowKids) && wizardLayout.urlRowKids[wizardLayout.urlRowKids.length - 1] === 'cwAddress',
@@ -380,6 +383,7 @@ const invalidAdd = await evalJs(`(async () => {
   const api = window.purr;
   const before = (await api.settings.get()).endpoints.length;
   document.querySelector('#btnAddConnection').click();
+  document.querySelector('[data-tile="server"]')?.click();
   document.querySelector('[data-tile="ollama"]')?.click();
   document.querySelector('#cwAddress').value = ${JSON.stringify(BAD_URL)};
   document.querySelector('#cwTest').click();
@@ -403,6 +407,7 @@ check('sidebar: an invalid address is refused with the toast and nothing is adde
 const validAdd = await evalJs(`(async () => {
   const api = window.purr;
   document.querySelector('#btnAddConnection').click();
+  document.querySelector('[data-tile="server"]')?.click();
   document.querySelector('[data-tile="ollama"]')?.click();
   document.querySelector('#cwAddress').value = ${JSON.stringify(UI_URL)};
   document.querySelector('#cwName').value = ${JSON.stringify(UI_LABEL)};

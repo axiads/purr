@@ -10,7 +10,7 @@ import type { Settings } from '../settings'
 import type { MemoryFact } from '../memory'
 import type { SessionCompactResult } from '../summary'
 import type { UpdateStatus } from '../updateCheck'
-import type { ApplyOptimizeResult, CatalogModel, EngineId, LocalModelInfo, ModelSource, OptimizeReport, Recommendation, SetupProbeResult, SetupProgress, SetupTaskResult, TooLargeOption, EngineTuningPreview } from './setup'
+import type { ApplyOptimizeResult, CatalogModel, EngineId, LocalModelInfo, ModelSearchResult, ModelSource, OptimizeReport, Recommendation, SetupProbeResult, SetupProgress, SetupTaskResult, TooLargeOption, EngineTuningPreview } from './setup'
 // row 25: the skills contracts, type-only (the re-export below keeps them
 // part of the shared surface; no runtime import crosses into shared)
 import type { InvalidSkill, SkillMeta } from './skills'
@@ -36,7 +36,7 @@ export type { UndoResult } from './agent'
 // row 26: the widened allowed-list type (ToolName | McpToolName)
 export type { AllowedToolName } from './agent'
 // row 17 (M5E): the setup contracts, re-exported here like the rest
-export type { EngineId, GpuInfo, HardwareReport, EngineStatus, ModelSource, CatalogModel, Recommendation, TooLargeOption, SetupProgress, SetupProbeResult, SetupTaskResult, LocalModelInfo, EngineTuningPreview, TuningField, EngineTuningOverrideSet, SpeedEstimate, OptimizeFinding, OptimizeSuggestion, OptimizeEngineEntry, OptimizeReport, ApplyOptimizeResult } from './setup'
+export type { EngineId, GpuInfo, HardwareReport, EngineStatus, ModelSource, CatalogModel, Recommendation, TooLargeOption, SetupProgress, SetupProbeResult, SetupTaskResult, LocalModelInfo, EngineTuningPreview, TuningField, EngineTuningOverrideSet, SpeedEstimate, OptimizeFinding, OptimizeSuggestion, OptimizeEngineEntry, OptimizeReport, ApplyOptimizeResult, ModelSearchRow, ModelSearchResult } from './setup'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -141,6 +141,9 @@ export interface ExplorerSaveResult {
   /** the checkpoint run id of this save; the session's Undo covers it */
   runId?: string
   error?: string
+  /** row 85 (F19): the file was saved but its undo checkpoint could not be
+      recorded (no runId then); the editor shows it with the saved toast */
+  warning?: string
 }
 
 /** Row 43 part 6: git change colouring (and the agent-changed files from
@@ -367,6 +370,8 @@ export interface PurrApi {
       version stays in index.html. */
   app: {
     version(): Promise<string>
+    /** row 83: opens purr's data folder (userData) in the file manager */
+    openDataFolder(): Promise<boolean>
     /** row 46 part 1: the Connections status refresh interval in ms (30 s;
         the test-only PURR_TEST_SETTINGS_REFRESH_MS override is honoured ONLY
         with PURR_TEST_HIDDEN=1, computed in preload) */
@@ -455,6 +460,13 @@ export interface PurrApi {
     catalog(): Promise<CatalogModel[]>
     /** row 71 part 2: intrarile 'Too large' ale listei Other options (pure in main) */
     tooLarge(): Promise<TooLargeOption[]>
+    /** row 84 part 2: the model search, IPC 'setup:model-search' (catalog +
+        Strata packs + Hugging Face GGUF repos). The query is trimmed and
+        capped in main (200 chars); an empty query answers the local rows
+        without any network. Offline, timeout or a failed repo answers what
+        it has plus a note. Each non-empty query makes up to 9 Hub requests:
+        the UI debounces typing. */
+    search(req: { query: string }): Promise<ModelSearchResult>
     /** row 76: the Optimize report - each engine's current settings read
      *  from its own documented endpoints (main cites every one) */
     optimize(): Promise<OptimizeReport>
@@ -475,6 +487,8 @@ export interface PurrApi {
     cancel(req: { taskId: string }): Promise<boolean>
     /** row 69: the last output lines of an engine purr started (newest last) */
     engineLog(req: { engine: EngineId }): Promise<string[]>
+    /** row 82: 'Use an existing install...' (main dialog + documented check) */
+    pickEngineBinary(req: { engine: EngineId }): Promise<{ picked: boolean; ok: boolean; message: string }>
     /** row 19 (§2.2): push-ul setup:progress; intoarce unsubscribe */
     onProgress(cb: (p: SetupProgress) => void): () => void
     /** row 21 (§7): modelele cunoscute de purr - catalog + fisiere GGUF custom

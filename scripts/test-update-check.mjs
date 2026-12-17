@@ -867,6 +867,76 @@ await check('row74 service: a fallback release with a wrong checksum is deleted,
   svc.stop()
 })
 
+/* ---------------- row 85 (bug hunt): F03, F21, F22 ---------------- */
+
+await check('row85 F03: a write-stream error during the download (backpressured) rejects; no uncaught exception, no hang', async () => {
+  const uncaught = []
+  const onUncaught = (e) => uncaught.push(e)
+  process.on('uncaughtException', onUncaught)
+  try {
+    // a body far above the stream's buffer, so the first write backpressures;
+    // the .part path sits under a FILE, so opening it fails (ENOTDIR)
+    const dir = mkdtempSync(join(tmpRoot, 'f03-'))
+    writeFileSync(join(dir, 'not-a-dir'), 'x')
+    const dest = join(dir, 'not-a-dir', 'purr.AppImage')
+    const body = new Uint8Array(1024 * 1024)
+    const fetchFn = async () => new Response(body, { status: 200, headers: { 'content-length': String(body.length) } })
+    const out = await Promise.race([
+      N.downloadToFile('http://127.0.0.1:9/x', dest, { fetchFn, loopbackTest: true }).then(() => 'resolved', (e) => e),
+      new Promise((r) => setTimeout(() => r('hang'), 3000)),
+    ])
+    await new Promise((r) => setTimeout(r, 50))
+    assert.notEqual(out, 'hang', 'downloadToFile never settled')
+    assert.notEqual(out, 'resolved')
+    assert.match(String(out?.message ?? out), /ENOTDIR/)
+    assert.deepEqual(uncaught.map((e) => e.message), [], 'the stream error escaped as an uncaught exception')
+    assert.equal(existsSync(dest + '.part'), false)
+  } finally {
+    process.off('uncaughtException', onUncaught)
+  }
+})
+
+await check('row85 F21: macOS: the backup marker is written BEFORE the swap; a failed marker write installs nothing and cleans up', async () => {
+  const f = await macFixture('f21')
+  const s = { verify: 0, newTeam: 'T1', curTeam: 'T1', calls: [] }
+  const base = macOps(s)
+  const ops = { ...base.ops, writeFile: async (p, d) => { if (p.endsWith('mac-backup.json')) throw new Error('ENOSPC'); return fsp.writeFile(p, d) } }
+  await assert.rejects(() => I.installMac(f.zip, f.bundle, f.work, ops), /nothing was installed/)
+  assert.equal(readFileSync(join(f.bundle, 'Contents', 'v'), 'utf8'), 'OLD')
+  assert.deepEqual(readdirSync(f.apps), ['purr.app'])
+  assert.ok(!base.calls.some((c) => c[0] === 'rename' || c[0] === 'relaunch' || c[0] === 'quit'), JSON.stringify(base.calls))
+  assert.deepEqual(readdirSync(f.work).filter((n) => n.startsWith('extract-')), [], 'the extract dir leaked')
+  // positive control: the marker exists after a good install and names the backup
+  const g = await macFixture('f21ok')
+  const ok = macOps({ verify: 0, newTeam: 'T1', curTeam: 'T1', calls: [] })
+  await I.installMac(g.zip, g.bundle, g.work, ok.ops)
+  const marker = JSON.parse(readFileSync(join(g.work, 'mac-backup.json'), 'utf8'))
+  assert.ok(existsSync(marker.backup), 'the marker does not name the kept backup')
+  // a failed move-in removes the marker again (the backup was renamed back)
+  const h = await macFixture('f21restore')
+  const hb = macOps({ verify: 0, newTeam: 'T1', curTeam: 'T1', calls: [] })
+  let n = 0
+  const hops = { ...hb.ops, rename: async (a, b) => { n += 1; if (n === 2) throw new Error('EACCES'); return fsp.rename(a, b) } }
+  await assert.rejects(() => I.installMac(h.zip, h.bundle, h.work, hops), /old one was restored/)
+  assert.equal(existsSync(join(h.work, 'mac-backup.json')), false)
+})
+
+await check('row85 F22: download() during an install is refused; the verified file and the installing state stay', async () => {
+  const { svc, running } = makeService()
+  await fsp.mkdir(join(running, '..'), { recursive: true })
+  writeFileSync(running, 'OLD-APPIMAGE', { mode: 0o755 })
+  await setFake('v99.0.0')
+  await svc.checkNow()
+  assert.equal((await svc.download()).download.state, 'ready')
+  const after = await svc.install()
+  assert.equal(after.download.state, 'installing')
+  const n0 = asked.length
+  const again = await svc.download()
+  assert.equal(again.download.state, 'installing')
+  assert.equal(asked.length, n0, 'a second download started during the install')
+  svc.stop()
+})
+
 console.log(`RESULT: ${passed} passed, ${failed} failed`)
 console.log(failed === 0 ? 'UPDATE_CHECK_TESTS_PASSED' : 'UPDATE_CHECK_TESTS_FAILED')
 try { fake.kill() } catch { /* gone */ }

@@ -1,4 +1,6 @@
 /* Refactor C2: fetch_url (the one tool that may leave the machine), moved verbatim from tools.ts. */
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { BlockList, isIP } from 'node:net'
 import { TRUNCATION_MARKER } from '../../../../../shared/truncate'
 import { type ContainmentContext } from '../../../safety/index'
 import { FETCH_URL_MAX_BYTES, FETCH_URL_MAX_REDIRECTS, FETCH_URL_TIMEOUT_MS, type ToolResult } from './common'
@@ -63,6 +65,90 @@ export function cleanHtmlToText(html: string): string {
   return s.trim()
 }
 
+/* ---------------- row 85 (F01): where a redirect may lead ---------------- */
+/* A public page must not be able to bounce fetch_url into this machine or
+   its network (SSRF): every hop, the first URL included, is classified by
+   its host. 'link-local' (169.254/16, fe80::/10 and the cloud metadata
+   addresses) is never reached; 'local' (loopback, private LAN ranges,
+   CGNAT, localhost, *.local) is reached only when the call STARTED at a
+   local address (a dev server the user named), never through a redirect
+   from a public or unresolvable one. A host name is resolved (every
+   address counts) so a public name pointing at 127.0.0.1 is local too. */
+
+export type FetchHostClass = 'public' | 'local' | 'link-local' | 'unresolved'
+
+const LINK_LOCAL_NETS = new BlockList()
+LINK_LOCAL_NETS.addSubnet('169.254.0.0', 16, 'ipv4')
+LINK_LOCAL_NETS.addSubnet('fe80::', 10, 'ipv6')
+// cloud metadata endpoints outside 169.254/16 (AWS IPv6, Alibaba)
+LINK_LOCAL_NETS.addAddress('fd00:ec2::254', 'ipv6')
+LINK_LOCAL_NETS.addAddress('100.100.100.200', 'ipv4')
+
+const LOCAL_NETS = new BlockList()
+/* the private ranges as [first octet, second octet, prefix]: unspecified,
+   RFC 1918, CGNAT, loopback, IETF, benchmarking, multicast, reserved */
+for (const [a, b, bits] of [
+  [0, 0, 8], [10, 0, 8], [100, 64, 10], [127, 0, 8], [172, 16, 12],
+  [192, 0, 24], [192, 168, 16], [198, 18, 15], [224, 0, 4], [240, 0, 4],
+] as const) LOCAL_NETS.addSubnet(`${a}.${b}.0.0`, bits, 'ipv4')
+for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['ff00::', 8]] as const) LOCAL_NETS.addSubnet(net, bits, 'ipv6')
+
+const METADATA_NAMES = new Set(['metadata.google.internal', 'metadata', 'instance-data', 'instance-data.ec2.internal'])
+
+/** The class of one IP address literal (IPv4-mapped IPv6 counts as its IPv4). */
+function classifyIp(ip: string): FetchHostClass {
+  const family = isIP(ip) === 6 ? 'ipv6' : 'ipv4'
+  if (LINK_LOCAL_NETS.check(ip, family)) return 'link-local'
+  if (LOCAL_NETS.check(ip, family)) return 'local'
+  return 'public'
+}
+
+export type HostLookup = (hostname: string) => Promise<string[]>
+
+const defaultLookup: HostLookup = async (hostname) =>
+  (await dnsLookup(hostname, { all: true, verbatim: true })).map((a) => a.address)
+
+/** Row 85 (F01): the class of a URL host name. Literal IPs and the known
+    local names are decided without DNS; any other name is resolved and the
+    worst of its addresses wins; a name that does not resolve is
+    'unresolved'. Exported for the unit gate (lookup injectable). */
+export async function classifyFetchHost(hostname: string, lookup: HostLookup = defaultLookup): Promise<FetchHostClass> {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+  if (isIP(host) !== 0) return classifyIp(host)
+  if (METADATA_NAMES.has(host)) return 'link-local'
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return 'local'
+  let addrs: string[]
+  try {
+    addrs = await lookup(host)
+  } catch {
+    return 'unresolved'
+  }
+  if (addrs.length === 0) return 'unresolved'
+  const classes = addrs.map((a) => (isIP(a) !== 0 ? classifyIp(a) : 'unresolved'))
+  if (classes.includes('link-local')) return 'link-local'
+  if (classes.includes('local')) return 'local'
+  if (classes.includes('unresolved')) return 'unresolved'
+  return 'public'
+}
+
+/** Test seam of fetchUrlTool: the host classifier (default: classifyFetchHost). */
+export interface FetchUrlOptions {
+  classify?: (url: URL) => Promise<FetchHostClass>
+}
+
+/** Rejects when the signal aborts first (a DNS lookup cannot be cancelled). */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new Error('aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    p.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
+      (e: unknown) => { signal.removeEventListener('abort', onAbort); reject(e) },
+    )
+  })
+}
+
 /**
  * The fetch_url tool body. timeoutMs is a parameter only so the unit tests
  * can exercise the timeout path in milliseconds; the loop always runs with
@@ -74,6 +160,7 @@ export async function fetchUrlTool(
   ctx: ContainmentContext,
   args: Record<string, unknown>,
   timeoutMs: number = FETCH_URL_TIMEOUT_MS,
+  opts: FetchUrlOptions = {},
 ): Promise<ToolResult> {
   // the Settings gate (row 06): refused BEFORE anything touches the network
   if (ctx.fetchUrls === false) throw new Error('fetch_url is disabled in Settings')
@@ -96,8 +183,15 @@ export async function fetchUrlTool(
     timedOut = true
     ctrl.abort()
   }, timeoutMs)
+  const classify = opts.classify ?? ((u: URL) => classifyFetchHost(u.hostname))
   try {
     let current = target
+    // row 85 (F01): the first URL may be local (the user named it), never
+    // link-local / cloud metadata
+    const startClass = await raceAbort(classify(target), ctrl.signal)
+    if (startClass === 'link-local') {
+      throw new Error(`fetch_url does not reach link-local or cloud metadata addresses (${target.hostname})`)
+    }
     // decision (b): manual redirects, followed by hand, at most 3 hops
     let res = await fetch(current, { redirect: 'manual', signal: ctrl.signal })
     let hops = 0
@@ -120,6 +214,18 @@ export async function fetchUrlTool(
       }
       if (hops >= FETCH_URL_MAX_REDIRECTS) {
         throw new Error(`fetch_url: more than ${FETCH_URL_MAX_REDIRECTS} redirects starting at ${target.href}`)
+      }
+      // row 85 (F01): every hop is checked against the same rules as the
+      // first URL, and a hop into a local address needs a local start
+      const hopClass = await raceAbort(classify(next), ctrl.signal)
+      if (hopClass === 'link-local') {
+        throw new Error(`fetch_url: the redirect from ${current.href} points to a link-local or cloud metadata address (${next.hostname}); not followed`)
+      }
+      if (hopClass === 'local' && startClass !== 'local') {
+        throw new Error(`fetch_url: the redirect from ${current.href} points to a local or private network address (${next.hostname}); not followed`)
+      }
+      if (hopClass === 'unresolved') {
+        throw new Error(`fetch_url: the redirect from ${current.href} points to a host that does not resolve (${next.hostname}); not followed`)
       }
       hops += 1
       current = next

@@ -96,10 +96,11 @@ export function renderEngine(): void {
   const serverBlock = $('#serverBlock')
   if (serverBlock) serverBlock.style.display = engine.online && !loopback ? '' : 'none'
   if (engine.online && !loopback && pop.classList.contains('open')) void refreshServerInfo()
-  // row 76: the quiet hint only for a loopback connection with the popover
-  // open (the findings are the local engines'; a remote server is not purr's
-  // to tune); closed or remote, the hint stays hidden
+  // row 76: the findings are read only for a loopback connection with the
+  // popover open (the local engines'; a remote server is not purr's to
+  // tune); row 82 part 4: the Engines & models link itself is always there
   if (engine.online && loopback && pop.classList.contains('open')) void maybeRefreshOptimizeHint()
+  else if (optimizeHintCache && engine.online && loopback) renderOptimizeHint(optimizeHintCache.count)
   else { optimizeHintCache = null; renderOptimizeHint(0) }
   // row 14: the thinking controls follow the selected model (support) and
   // the current session (choice); renderEngine is the choke point every
@@ -120,15 +121,17 @@ let optimizeHintInFlight = false
 function renderOptimizeHint(count: number): void {
   const hint = $('#optimizeHint')
   if (!hint) return
-  if (count <= 0) {
-    if (hint.style.display !== 'none') {
-      hint.style.display = 'none'
-      hint.innerHTML = ''
-    }
-    return
-  }
+  // row 82 part 4: the popover always carries the way to Engines & models
+  // (and its Optimize panels); when something is clearly off, one quiet line
+  // above it names the count
+  const sig = String(count > 0 ? count : 0)
+  if (hint.getAttribute('data-sig') === sig && hint.childElementCount > 0) return
+  hint.setAttribute('data-sig', sig)
   hint.style.display = ''
-  hint.innerHTML = `<div class="set-row" style="font-size:10.5px;color:var(--warn);">${count} thing${count === 1 ? '' : 's'} on the local engine could be tuned.</div><button class="act" id="optimizeHintOpen" style="padding:2px 8px;font-size:10.5px;margin-top:4px;">Open Engines &amp; models</button>`
+  const line = count > 0
+    ? `<div class="set-row" style="font-size:10.5px;color:var(--warn);">${count} thing${count === 1 ? '' : 's'} on the local engine could be tuned.</div>`
+    : ''
+  hint.innerHTML = `${line}<button class="act" id="optimizeHintOpen" style="padding:2px 8px;font-size:10.5px;margin-top:4px;" title="Engines, models and Optimize in Settings > AI">${count > 0 ? 'Optimize in Settings &gt; AI' : 'Settings &gt; AI · Optimize'}</button>`
   $('#optimizeHintOpen', hint).addEventListener('click', () => setupViewRef?.openManager())
 }
 

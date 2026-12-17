@@ -1,8 +1,8 @@
 /* ============================================================
-   Purr - row 21 (setup design §7): first-run wizard +
-   Engines & models manager. One modal (#setupModal), two modes:
-   the wizard (three steps: Your machine / Installing / Ready)
-   and the manager (opened from #settingsPop).
+   Purr - row 21 (setup design §7): the first-run wizard
+   (#setupModal, three steps: Your machine / Installing / Ready).
+   Row 83 moved the Engines & models manager into Settings > AI
+   (aiSection.ts); openManager opens that section.
 
    Frozen visual language: existing classes and CSS variables
    only (.modal-back/.modal/.m-body/.m-foot, .ep-row/.ep-dot/
@@ -20,7 +20,8 @@ import { formatSpeedLine, measuredSpeedLine, speedSourceTip } from '../../shared
 import { engineRowButtons, isExternalEngine, isHfRepoId, EXTERNAL_TITLE } from '../../shared/engineRow'
 import { createDropdown, type DropdownRoot } from './dropdown'
 import { providerLogo } from './providerLogos'
-import { ENGINE_LABELS, buildWizardPlan, modelActions, type PlanStep } from './setupPlan'
+import { ENGINE_LABELS, buildWizardPlan, canTune, engineHasModels, modelActions, type PlanStep } from './setupPlan'
+import { openSettingsAt } from './settingsView'
 import { applyProgress, newStepState, readyModelName, stepDisplay, type StepState } from './setupProgress'
 
 const api = window.purr
@@ -69,7 +70,7 @@ export interface SetupView {
   isOpen(): boolean
 }
 
-type Mode = 'wizard' | 'manager'
+type Mode = 'wizard'
 
 interface TaskView {
   taskId: string
@@ -124,28 +125,12 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   let selectedInfo: { label: string; model: string | null } | null = null
   const tasks = new Map<string, TaskView>()
   const claims: Claim[] = []
-  // custom download form state: kept so a re-render never eats what was typed
-  let customKind: 'ollama' | 'hf' = 'ollama'
-  let customTag = ''
-  let customRepo = ''
-  let customFile = ''
-  /** row 69: the vLLM model field (kept across re-renders) */
-  let vllmModel = ''
-  /* row 76: the optimize report behind the 'Optimize' panels; the open panel
-     is the engine (or external server) id whose panel is expanded */
-  let optimize: OptimizeReport | null = null
-  let optimizeOpen: string | null = null
-  /** row 59 part 1: the stored Hugging Face token is being replaced (the
-      input shows instead of 'Token set'); the token itself never reaches
-      the renderer, only hasHfToken */
-  let hfReplacing = false
   /** row 70 (partea 2): tuning-ul de lansare - preview-ul (linia simpla +
       panoul Advanced) pentru recomandarea selectionata (wizard) si pentru
       randul de model extins (manager); overrides-urile sunt tinute de main
       per engine + model (<enginesDir>/tuning.json) */
   let tuningPreview: EngineTuningPreview | null = null
   let tuningAdvancedOpen = false
-  let tuningExpanded: { engine: EngineId; modelId: string } | null = null
 
   /* ---------- settings persistence (existing settings:set channel) ---------- */
 
@@ -167,8 +152,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     mode = next
     if (next) {
       modal.classList.add('open')
-      if (next === 'wizard') renderStep1()
-      else void renderManager()
+      renderStep1()
     } else {
       modal.classList.remove('open')
       // finished tasks leave the map; unfinished ones keep their state and
@@ -347,7 +331,7 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       <div class="pop-lab" style="margin-top:10px;"><span>recommended for your PC</span></div>
       ${top
         ? recommendedCardHtml(top, selectedRec === top)
-        : '<div class="summary-box"><span style="font-size:12px;color:var(--text-2);">No recommendation fits this machine; use the manager to install an engine yourself.</span></div>'}
+        : '<div class="summary-box"><span style="font-size:12px;color:var(--text-2);">No recommendation fits this machine; use Settings > AI > Add an engine to pick one yourself.</span></div>'}
       <div class="pop-lab" style="margin-top:10px;"><span>other options</span></div>
       <div id="setupOtherOptions">${otherRows}${tooLargeRows}${escapes}</div>
       <div id="setupTuningBlock"></div>`
@@ -717,7 +701,6 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
 
   function taskArea(): HTMLElement | null {
     if (step === 2) return $('#setupTaskArea', bodyEl)
-    if (mode === 'manager') return $('#setupTaskArea', bodyEl)
     return null
   }
 
@@ -894,7 +877,6 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
       if (p.phase === 'done' && tv.engine && (tv.kind === 'start-engine' || (tv.kind === 'download-model' && tv.engine === 'strata'))) {
         void deps.onEngineStarted(tv.engine).then((info) => {
           selectedInfo = info
-          if (mode === 'manager') void refreshManagerData()
           if (mode === 'wizard' && step === 2) advancePlan()
         })
       } else if (p.phase === 'done' && mode === 'wizard' && step === 2 && planIndex >= 0) {
@@ -902,8 +884,6 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
         // step waits for its Retry instead
         advancePlan()
       }
-      // a terminal task in the manager refreshes engines + models once
-      if (mode === 'manager') void refreshManagerData()
     }
     syncPlanCancel()
   }
@@ -950,506 +930,6 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
     claims.push({ kind, engine, label, claimed: false, rerun })
   }
 
-  /* ---------- manager ---------- */
-
-  async function renderManager(): Promise<void> {
-    titleEl.textContent = 'Engines & models'
-    bodyEl.innerHTML = `
-      <div id="setupTaskArea"></div>
-      <div id="setupEngineArea"></div>
-      <div id="setupModelArea"></div>
-      <div class="pop-lab" style="margin-top:10px;"><span>download a model</span></div>
-      <div id="setupCustomArea"></div>
-      <div class="pop-lab" style="margin-top:10px;"><span>purr settings</span></div>
-      <div id="setupSettingsArea"></div>`
-    footEl.innerHTML = ''
-    const closeBtn = document.createElement('button')
-    closeBtn.className = 'act'
-    closeBtn.id = 'setupManagerClose'
-    closeBtn.textContent = 'Close'
-    closeBtn.addEventListener('click', () => setOpen(null))
-    footEl.append(closeBtn)
-    // re-attach rows of tasks that outlived a close
-    for (const tv of tasks.values()) {
-      const area = $('#setupTaskArea', bodyEl)
-      if (area) area.appendChild(tv.el)
-    }
-    renderCustomArea()
-    renderSettingsArea()
-    await refreshManagerData()
-  }
-
-  async function refreshManagerData(): Promise<void> {
-    try {
-      const [probeResult, modelList] = await Promise.all([api.setup.probe(), api.setup.models()])
-      if (mode !== 'manager') return
-      probe = probeResult
-      models = modelList
-      renderManagerDynamic()
-    } catch {
-      /* a failed refresh keeps the last rendered state */
-    }
-    // row 76: the optimize report arrives on its own; a failed read keeps the
-    // last report (the engine rows above are already correct)
-    try {
-      const report = await api.setup.optimize()
-      if (mode !== 'manager') return
-      optimize = report
-    } catch {
-      /* keep the last report */
-    }
-    if (mode === 'manager') renderManagerDynamic()
-  }
-
-  function renderManagerDynamic(): void {
-    const engineArea = $('#setupEngineArea', bodyEl)
-    const modelArea = $('#setupModelArea', bodyEl)
-    if (!engineArea || !modelArea || !probe) return
-    engineArea.innerHTML = `
-      <div class="pop-lab"><span>engines</span></div>
-      ${probe.engines.map((e) => engineManagerRow(e) + optimizePanelFor(e.id) + (e.id === 'vllm' ? vllmFieldHtml(e) : '')).join('')}
-      ${(optimize?.engines ?? []).filter((x) => !MANAGED_ENGINE_IDS.includes(x.id)).map(externalManagerRow).join('')}
-      <div class="pop-lab" style="margin-top:10px;"><span>models</span></div>`
-    for (const btn of $$('#setupEngineArea [data-act]', engineArea)) wireManagerButton(btn)
-    wireVllmField(engineArea)
-    const engineIds: EngineId[] = ['llamacpp', 'ollama', 'strata', 'basalt', 'vllm']
-    modelArea.innerHTML = engineIds
-      .map((id) => modelRowsFor(id))
-      .filter((s) => s)
-      .join('')
-    for (const btn of $$('#setupModelArea [data-act]', modelArea)) wireManagerButton(btn)
-    // row 70: panoul de tuning al randului de model extins (cate unul)
-    if (tuningExpanded) {
-      const slot = modelArea.querySelector<HTMLElement>('[data-tuning-slot]')
-      if (slot) {
-        const { engine, modelId } = tuningExpanded
-        slot.innerHTML = tuningBlockHtml(null)
-        void (async () => {
-          try {
-            const p = await api.setup.tuning({ engine, modelId })
-            if (mode !== 'manager' || !tuningExpanded || tuningExpanded.engine !== engine || tuningExpanded.modelId !== modelId) return
-            slot.innerHTML = tuningBlockHtml(p)
-            wireTuningBlock(slot, engine, modelId, () => { renderManagerDynamic() })
-          } catch (e) {
-            slot.innerHTML = `<div class="summary-box"><span style="font-size:11.5px;color:var(--bad);">${esc(e instanceof Error ? e.message : 'The tuning preview failed')}</span></div>`
-          }
-        })()
-      }
-    }
-    // the settings area rendered before the probe arrived: refresh the models
-    // folder path now that hardware knows it (a full settings re-render would
-    // eat what was typed into the token field)
-    const dirBox = bodyEl.querySelector<HTMLElement>('#setupModelsDirBox')
-    if (dirBox) {
-      dirBox.innerHTML = modelsDirRowHtml()
-      wireModelsDirRow(dirBox)
-    }
-  }
-
-  /** Row 60: the models folder row. A custom folder main never approved
-      (settings:set alone, never the picker) is not used: the row shows the
-      default folder purr uses instead, the refused path and 'Choose folder',
-      which goes through the folder picker (picking approves it). */
-  function modelsDirRowHtml(): string {
-    const dir = probe?.hardware.modelsDir ?? deps.getSettings().modelsDir ?? ''
-    const unapproved = probe?.modelsDirUnapproved ?? ''
-    return `
-      <div class="ep-row">
-        <span class="ep-name">Models folder</span>
-        <span class="mono" id="setupModelsDirPath" style="font-size:10.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px;" title="${esc(dir)}">${esc(dir)}</span>
-        <button class="act${unapproved ? ' primary' : ''}" id="setupChooseFolder" style="padding:2px 8px;font-size:10.5px;">${unapproved ? 'Choose folder' : 'Choose…'}</button>
-      </div>${unapproved ? `
-      <div class="set-row" id="setupModelsDirUnapproved" data-path="${esc(unapproved)}" style="font-size:11px;color:var(--warn);overflow-wrap:anywhere;">Not approved: ${esc(unapproved)} was not chosen in purr's folder picker, so downloads go to the folder above. Use Choose folder to pick it.</div>` : ''}`
-  }
-
-  function wireModelsDirRow(box: HTMLElement): void {
-    $('#setupChooseFolder', box).addEventListener('click', () => {
-      void (async () => {
-        try {
-          // fs:pick-folder: main approves the folder the dialog returns (row 59)
-          const dir = await api.fs.pickFolder()
-          if (!dir) return
-          const ok = await persist({ modelsDir: dir })
-          if (ok) {
-            deps.toast('Models folder updated')
-            await refreshManagerData()
-          }
-        } catch (e) {
-          deps.toast(e instanceof Error ? e.message : 'The folder picker failed', '!')
-        }
-      })()
-    })
-  }
-
-  /** Row 69: vLLM serves the Hugging Face model the user names (no catalog
-      entry); its Start lives here, next to the field, once installed. */
-  function vllmFieldHtml(e: EngineStatus): string {
-    if (!e.supported || e.installed === 'none' || e.running) return ''
-    return `
-      <div class="set-row" id="setupVllmRow" style="display:flex;gap:6px;align-items:center;margin:2px 0 6px;">
-        <input class="set-input" id="setupVllmModel" placeholder="Hugging Face model for vLLM (owner/name)" aria-label="Hugging Face model for vLLM" autocomplete="off" value="${esc(vllmModel)}">
-        <button class="act" id="setupVllmStart" style="flex:none;padding:2px 8px;font-size:10.5px;">Start vLLM</button>
-      </div>`
-  }
-
-  function wireVllmField(area: HTMLElement): void {
-    const input = area.querySelector<HTMLInputElement>('#setupVllmModel')
-    const go = area.querySelector<HTMLButtonElement>('#setupVllmStart')
-    if (!input || !go) return
-    input.addEventListener('input', () => { vllmModel = input.value })
-    go.addEventListener('click', () => {
-      const repo = input.value.trim()
-      if (!isHfRepoId(repo)) {
-        deps.toast('Enter a Hugging Face model as owner/name (for example Qwen/Qwen3-8B)', '!')
-        return
-      }
-      void (async () => {
-        try {
-          claimSlot('start-engine', 'vllm', `Start vLLM ${repo}`, () => go.click())
-          await api.setup.start({ engine: 'vllm', modelId: repo })
-        } catch (err) {
-          deps.toast(err instanceof Error ? err.message : 'The action failed', '!')
-          claims.length = 0
-        }
-      })()
-    })
-  }
-
-  function engineManagerRow(e: EngineStatus): string {
-    const label = ENGINE_LABELS[e.id]
-    const badges = [
-      e.running ? '<span class="m-badge">running</span>' : '',
-      // row 34 (C1): answers on its port but not installed by purr and no
-      // binary found - external; purr neither installs over it nor stops it
-      isExternalEngine(e) ? `<span class="m-badge" title="${esc(EXTERNAL_TITLE)}">external</span>` : '',
-      e.installed === 'purr' ? `<span class="m-badge">${esc(e.version ?? 'purr')}</span>` : '',
-      e.installed === 'system' ? '<span class="m-badge">system</span>' : '',
-      !e.supported ? `<span class="m-badge" title="${esc(e.unsupportedReason ?? '')}">unsupported</span>` : '',
-    ].filter(Boolean).join(' ')
-    // row 76: the 'Optimize' button appears once the report has an entry for
-    // this engine (the report reads its settings from the engine's own docs)
-    const hasOptimize = (optimize?.engines ?? []).some((x) => x.id === e.id)
-    const optBtn = hasOptimize ? `<button class="act" data-act="optimize" data-engine="${e.id}" style="padding:2px 8px;font-size:10.5px;">Optimize</button>` : ''
-    return `<div class="ep-row"><span class="ep-dot${e.running ? ' on' : ''}"></span><span class="ep-name" title="${esc(e.unsupportedReason ?? e.binary ?? '')}">${esc(label)}</span>${badges}${engineRowButtonsHtml(e)}${optBtn}</div>`
-  }
-
-  /* row 76: the ids of the engines purr manages; an optimize entry with any
-     other id is an external local server (LM Studio and friends) and gets
-     its own row, never an engine row */
-  const MANAGED_ENGINE_IDS: string[] = ['ollama', 'llamacpp', 'strata', 'basalt', 'vllm']
-
-  function optimizePanelFor(id: string): string {
-    if (optimizeOpen !== id) return ''
-    const entry = optimize?.engines.find((x) => x.id === id)
-    return entry ? optimizePanelHtml(entry) : ''
-  }
-
-  /** row 76: an external local server purr identified on a documented port;
-      its own row, and purr never edits its config (the step + copy button
-      inside the panel is what it offers instead of Apply). */
-  function externalManagerRow(x: OptimizeEngineEntry): string {
-    return `<div class="ep-row"><span class="ep-dot on"></span><span class="ep-name" title="${esc(x.baseUrl ?? '')}">${esc(x.label)}</span><span class="m-badge">running</span><span class="m-badge" title="A local server purr does not manage; purr never edits its config">external</span><button class="act" data-act="optimize" data-engine="${esc(x.id)}" style="padding:2px 8px;font-size:10.5px;">Optimize</button></div>${optimizePanelFor(x.id)}`
-  }
-
-  /** row 76: the panel under an engine row: the findings in plain words, the
-      exact step with a copy button for an engine purr does not manage,
-      'Apply' for one it manages, and the 'Switch model' offer (the row 71
-      recommendation, installed through the normal setup flow). */
-  function optimizePanelHtml(x: OptimizeEngineEntry): string {
-    const rows: string[] = []
-    if (x.note) rows.push(`<div class="set-row" style="font-size:10.5px;color:var(--text-3);">${esc(x.note)}</div>`)
-    if (x.findings.length === 0) {
-      rows.push('<div class="set-row" style="font-size:11px;color:var(--text-2);">Nothing looks off.</div>')
-    } else {
-      for (const f of x.findings) rows.push(optimizeFindingHtml(f, x.managed && x.running))
-    }
-    if (x.managed && x.running) {
-      rows.push('<div class="set-row" style="margin-top:4px;"><button class="act primary" data-act="apply-optimize" data-engine="' + esc(x.id) + '" style="padding:2px 8px;font-size:10.5px;" title="Apply the tuned launch settings and restart the engine">Apply</button></div>')
-    }
-    if (x.suggestion) {
-      rows.push(`<div class="ep-row" style="margin-top:4px;"><span class="ep-name" style="font-size:11px;">Switch model: ${esc(x.suggestion.label)}</span><button class="act" data-act="install-suggestion" data-model="${esc(x.suggestion.modelId)}" data-sugg-engine="${esc(x.suggestion.engine)}" style="padding:2px 8px;font-size:10.5px;">Install</button></div>`)
-      rows.push(`<div class="set-row" style="font-size:10.5px;color:var(--text-3);">${esc(x.suggestion.reason)}</div>`)
-      // row 73: the sourced figure of the suggestion, only with a basis
-      rows.push(speedLineHtml(x.suggestion.speed, x.suggestion.fit, 'opt-sugg-speed'))
-    }
-    const domId = `setupOptimizePanel-${x.id.replace(/[^a-zA-Z0-9]/g, '-')}`
-    return `<div class="set-row" id="${domId}" style="margin:2px 0 8px;padding:6px 8px;border:1px solid var(--border-2);border-radius:8px;">${rows.join('')}</div>`
-  }
-
-  function optimizeFindingHtml(f: OptimizeFinding, managedAndRunning: boolean): string {
-    // the exact step is what purr shows for an engine it does not manage;
-    // for one it manages, the panel's Apply button carries the fix
-    const step = f.step && !managedAndRunning
-      ? `<div class="set-row" data-role="opt-step-label" style="font-size:10.5px;color:var(--text-2);margin-top:2px;">${esc(f.step.label)}</div><div class="set-row" style="display:flex;gap:6px;align-items:center;margin-top:2px;"><span class="mono" style="font-size:10.5px;color:var(--text-2);flex:1;overflow-wrap:anywhere;" title="${esc(f.step.source)}">${esc(f.step.copyText)}</span><button class="act" data-act="copy-step" data-copy="${esc(f.step.copyText)}" style="flex:none;padding:2px 8px;font-size:10.5px;">Copy</button></div>`
-      : ''
-    return `<div class="set-row" style="font-size:11px;margin-top:4px;">${esc(f.text)}${step}</div>`
-  }
-
-  /** row 34 (C1): the state -> buttons table lives in shared/engineRow.ts (the
-      unit tests import the same pure function); the disabled llamacpp/basalt
-      Start carries no data-act, exactly like before (it is not clickable). */
-  function engineRowButtonsHtml(e: EngineStatus): string {
-    return engineRowButtons(e).map((b) => {
-      const style = 'style="padding:2px 8px;font-size:10.5px;"'
-      const title = b.title ? ` title="${esc(b.title)}"` : ''
-      if (b.disabled) return `<button class="act" disabled${title} ${style}>${esc(b.label)}</button>`
-      return `<button class="act" data-act="${b.act}" data-engine="${e.id}"${title} ${style}>${esc(b.label)}</button>`
-    }).join('')
-  }
-
-  function modelRowsFor(engineId: EngineId): string {
-    const list = models.filter((m) => m.engine === engineId)
-    if (!list.length) return ''
-    const rows = list
-      .map((m) => {
-        const size = m.sizeBytes > 0 ? `<span class="m-badge">${fmtBytes(m.sizeBytes)}</span>` : ''
-        const state = m.downloaded ? '<span class="m-badge">downloaded</span>' : ''
-        const btn = (act: string, text: string): string =>
-          `<button class="act" data-act="${act}" data-engine="${engineId}" data-model="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px;">${text}</button>`
-        const acts = modelActions(engineId, m).map((a) =>
-          a === 'start' ? btn('start-model', 'Start') : a === 'delete' ? btn('delete-model', 'Delete') : btn('download-model', 'Download'))
-        // row 70: butonul Tune + slotul panoului de tuning (cand e extins)
-        const tuneActive = tuningExpanded !== null && tuningExpanded.engine === engineId && tuningExpanded.modelId === m.id
-        const tuneBtn = `<button class="act" data-act="tune-model" data-engine="${engineId}" data-model="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px;">${tuneActive ? 'Hide tuning' : 'Tune'}</button>`
-        const slot = tuneActive ? `<div data-tuning-slot data-tuning-model="${esc(m.id)}" style="margin:4px 0 8px;"></div>` : ''
-        return `<div class="ep-row"><span class="ep-name" title="${esc(m.id)}">${esc(m.label)}</span>${size}${state}${acts.join(' ')} ${tuneBtn}</div>${slot}`
-      })
-      .join('')
-    return `<div class="pop-lab" style="margin-top:6px;"><span>${esc(ENGINE_LABELS[engineId])}</span></div>${rows}`
-  }
-
-  function wireManagerButton(btn: HTMLElement): void {
-    const act = btn.getAttribute('data-act')
-    const engine = btn.getAttribute('data-engine') as EngineId | null
-    const modelId = btn.getAttribute('data-model')
-    if (!act) return
-    btn.addEventListener('click', () => {
-      void (async () => {
-        try {
-          if (act === 'install' && engine) {
-            claimSlot('install-engine', engine, `Install ${ENGINE_LABELS[engine]}`, () => btn.click())
-            await api.setup.install({ engine })
-          } else if (act === 'update' && engine) {
-            // update reuses setup:install: the installers fetch the latest
-            // release and are idempotent per tag
-            claimSlot('install-engine', engine, `Update ${ENGINE_LABELS[engine]}`, () => btn.click())
-            await api.setup.install({ engine })
-          } else if (act === 'start' && engine) {
-            claimSlot('start-engine', engine, `Start ${ENGINE_LABELS[engine]}`, () => btn.click())
-            await api.setup.start({ engine })
-          } else if (act === 'stop' && engine) {
-            const stopped = await api.setup.stop({ engine })
-            deps.toast(stopped ? `${ENGINE_LABELS[engine]} stopped` : `${ENGINE_LABELS[engine]} was not started by purr`)
-            await refreshManagerData()
-          } else if (act === 'remove-engine' && engine) {
-            const removed = await api.setup.remove({ engine })
-            deps.toast(removed ? `${ENGINE_LABELS[engine]} removed` : `${ENGINE_LABELS[engine]} was not installed by purr`, removed ? '✓' : '!')
-            await refreshManagerData()
-          } else if (act === 'start-model' && modelId && engine) {
-            claimSlot('start-engine', engine, `Start ${modelId}`, () => btn.click())
-            await api.setup.start({ engine, modelId })
-          } else if (act === 'download-model' && modelId) {
-            claimSlot('download-model', engine, `Download ${modelId}`, () => btn.click())
-            await api.setup.download({ modelId })
-          } else if (act === 'delete-model' && modelId) {
-            const removed = await api.setup.remove({ modelId })
-            deps.toast(removed ? 'Model deleted' : 'The model was not found in the models folder', removed ? '✓' : '!')
-            await refreshManagerData()
-          } else if (act === 'optimize' && engine) {
-            // row 76: the panel toggles under the row
-            optimizeOpen = optimizeOpen === engine ? null : engine
-            renderManagerDynamic()
-          } else if (act === 'copy-step') {
-            // row 76: the exact step of an engine purr does not manage
-            const text = btn.getAttribute('data-copy') ?? ''
-            try {
-              await navigator.clipboard.writeText(text)
-              const old = btn.textContent
-              btn.textContent = 'Copied'
-              window.setTimeout(() => { btn.textContent = old }, 1200)
-            } catch {
-              deps.toast('The step could not be copied', '!')
-            }
-          } else if (act === 'apply-optimize' && engine) {
-            // row 76: Apply on an engine purr manages; the restart runs
-            // through the existing stop + start path, the task row shows it
-            const settings = deps.getSettings()
-            const managed = settings.managedEngine
-            const modelId = managed && managed.engine === engine ? managed.modelId ?? undefined : undefined
-            // the slot is claimed before the call (like start-model): the
-            // restart's first progress events can arrive before the reply
-            claimSlot('start-engine', engine, `Apply tuning for ${ENGINE_LABELS[engine]}`, () => btn.click())
-            const res = await api.setup.applyOptimize({ engine, ...(modelId ? { modelId } : {}) })
-            if (!res.applied || !res.taskId) {
-              const i = claims.findIndex((c) => !c.claimed && c.kind === 'start-engine' && c.engine === engine)
-              if (i >= 0) claims.splice(i, 1)
-            }
-            if (res.applied) {
-              deps.toast(res.summary ? `${res.summary}; the engine is restarting` : 'Tuning applied; the engine is restarting', '✓')
-            } else {
-              deps.toast(res.reason ?? 'Apply did nothing', '!')
-            }
-          } else if (act === 'install-suggestion' && modelId) {
-            // row 76: the recommendation, installed through the normal setup
-            // flow (setup:download), like every other catalog download
-            const suggEngine = (btn.getAttribute('data-sugg-engine') ?? engine) as EngineId | null
-            claimSlot('download-model', suggEngine, `Download ${modelId}`, () => btn.click())
-            await api.setup.download({ modelId })
-          } else if (act === 'tune-model' && modelId && engine) {
-            // row 70: panoul Advanced de tuning pentru acest model (cate unul)
-            tuningExpanded = tuningExpanded !== null && tuningExpanded.engine === engine && tuningExpanded.modelId === modelId
-              ? null
-              : { engine, modelId }
-            renderManagerDynamic()
-          }
-        } catch (e) {
-          deps.toast(e instanceof Error ? e.message : 'The action failed', '!')
-          claims.length = 0
-        }
-      })()
-    })
-  }
-
-  function renderCustomArea(): void {
-    const area = $('#setupCustomArea', bodyEl)
-    if (!area) return
-    area.innerHTML = `
-      <div class="set-row">
-        <!-- row 34 (B): the custom download kind dropdown (src/renderer/src/dropdown.ts),
-             mounted below, keeping the id #setupCustomKind -->
-        <span id="setupCustomKindSlot"></span>
-        <input class="set-input" id="setupCustomTag" placeholder="Ollama tag (e.g. qwen3:4b)" aria-label="Ollama tag" autocomplete="off" style="${customKind === 'ollama' ? '' : 'display:none;'}">
-        <input class="set-input" id="setupCustomRepo" placeholder="HF repo (owner/name)" aria-label="Hugging Face repository" autocomplete="off" style="${customKind === 'hf' ? '' : 'display:none;'}">
-        <input class="set-input" id="setupCustomFile" placeholder="HF file (e.g. models/m.gguf)" aria-label="Hugging Face file" autocomplete="off" style="${customKind === 'hf' ? '' : 'display:none;'}">
-        <button class="act" id="setupCustomGo" style="flex:none;">Download</button>
-      </div>
-      <div style="font-size:10.5px;color:var(--text-3);margin-top:4px;">A Hugging Face GGUF lands in the models folder and can be started with llama.cpp.</div>`
-    const kindSlot = $('#setupCustomKindSlot', area)
-    const kindDD = createDropdown({
-      id: 'setupCustomKind',
-      ariaLabel: 'Custom download kind',
-      options: [{ value: 'ollama', label: 'Ollama tag' }, { value: 'hf', label: 'Hugging Face file' }],
-      value: customKind,
-    })
-    kindSlot?.replaceWith(kindDD)
-    const kindSel = $('#setupCustomKind', area) as DropdownRoot
-    const tagIn = $('#setupCustomTag', area) as HTMLInputElement
-    const repoIn = $('#setupCustomRepo', area) as HTMLInputElement
-    const fileIn = $('#setupCustomFile', area) as HTMLInputElement
-    tagIn.value = customTag
-    repoIn.value = customRepo
-    fileIn.value = customFile
-    const syncVisibility = (): void => {
-      tagIn.style.display = customKind === 'ollama' ? '' : 'none'
-      repoIn.style.display = customKind === 'hf' ? '' : 'none'
-      fileIn.style.display = customKind === 'hf' ? '' : 'none'
-    }
-    kindSel.addEventListener('change', () => {
-      customKind = kindSel.value === 'hf' ? 'hf' : 'ollama'
-      syncVisibility()
-    })
-    tagIn.addEventListener('input', () => { customTag = tagIn.value })
-    repoIn.addEventListener('input', () => { customRepo = repoIn.value })
-    fileIn.addEventListener('input', () => { customFile = fileIn.value })
-    $('#setupCustomGo', area).addEventListener('click', () => {
-      void (async () => {
-        if (customKind === 'ollama') {
-          const tag = customTag.trim()
-          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(tag)) {
-            deps.toast('Enter a valid Ollama tag (e.g. qwen3:4b)', '!')
-            return
-          }
-          claimSlot('download-model', 'ollama', `Download ${tag}`)
-          await api.setup.download({ custom: { kind: 'ollama', tag } })
-        } else {
-          const repo = customRepo.trim()
-          const file = customFile.trim()
-          if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-            deps.toast('Enter a Hugging Face repository as owner/name', '!')
-            return
-          }
-          if (!/^[A-Za-z0-9][A-Za-z0-9._\-/]*$/.test(file) || file.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-            deps.toast('Enter a valid file path inside the repository', '!')
-            return
-          }
-          claimSlot('download-model', 'llamacpp', `Download ${file}`)
-          // the sha256 of a custom file comes from the tree API in main (§0.7)
-          await api.setup.download({ custom: { kind: 'hf', repo, file, sha256: '' } })
-        }
-      })().catch((e) => {
-        deps.toast(e instanceof Error ? e.message : 'The download failed', '!')
-        claims.length = 0
-      })
-    })
-  }
-
-  function renderSettingsArea(): void {
-    const area = $('#setupSettingsArea', bodyEl)
-    if (!area) return
-    const s = deps.getSettings()
-    area.innerHTML = `
-      <div id="setupModelsDirBox">${modelsDirRowHtml()}</div>
-      <div class="set-row">
-        <input type="checkbox" id="setupKeepRunning" aria-label="Keep engines running after purr quits" ${s.keepEnginesRunning ? 'checked' : ''}>
-        <span style="font-size:11.5px;color:var(--text-2);">Keep engines running after purr quits</span>
-      </div>
-      ${s.hasHfToken === true && !hfReplacing ? `
-      <div class="ep-row">
-        <span class="ep-name">Hugging Face token</span>
-        <span data-role="hf-token-state" style="font-size:11.5px;color:var(--text-2);flex:1;">Token set</span>
-        <button class="act" data-role="hf-token-replace" style="padding:2px 8px;font-size:10.5px;">Replace</button>
-        <button class="act" data-role="hf-token-remove" style="padding:2px 8px;font-size:10.5px;">Remove</button>
-      </div>` : `
-      <div class="set-row">
-        <input class="set-input" id="setupHfToken" type="password" placeholder="${s.hasHfToken === true ? 'New Hugging Face token' : 'Hugging Face token (optional, for gated models)'}" aria-label="Hugging Face token" autocomplete="off" value="">
-        <button class="act" id="setupHfTokenSave" style="flex:none;">Save</button>${hfReplacing ? `
-        <button class="act" data-role="hf-token-cancel" style="flex:none;">Cancel</button>` : ''}
-      </div>`}`
-    wireModelsDirRow($('#setupModelsDirBox', area))
-    $('#setupKeepRunning', area).addEventListener('change', (ev) => {
-      const checked = (ev.target as HTMLInputElement).checked
-      void persist({ keepEnginesRunning: checked }).then((ok) => {
-        if (ok) deps.toast(checked ? 'Engines will keep running after purr quits' : 'Engines will stop when purr quits')
-      })
-    })
-    // row 59 part 1: the token travels once, write-only (main merges it);
-    // an empty field saves nothing, Remove sends clearHfToken
-    area.querySelector('#setupHfTokenSave')?.addEventListener('click', () => {
-      const input = $('#setupHfToken', area) as HTMLInputElement
-      const token = input.value.trim()
-      input.value = ''
-      if (!token) {
-        deps.toast('Enter a Hugging Face token first', '!')
-        return
-      }
-      void persist({ hfToken: token }).then((ok) => {
-        if (ok) {
-          hfReplacing = false
-          deps.toast('Hugging Face token saved')
-          renderSettingsArea()
-        }
-      })
-    })
-    area.querySelector('[data-role="hf-token-replace"]')?.addEventListener('click', () => {
-      hfReplacing = true
-      renderSettingsArea()
-      ;(area.querySelector('#setupHfToken') as HTMLInputElement | null)?.focus()
-    })
-    area.querySelector('[data-role="hf-token-cancel"]')?.addEventListener('click', () => {
-      hfReplacing = false
-      renderSettingsArea()
-    })
-    area.querySelector('[data-role="hf-token-remove"]')?.addEventListener('click', () => {
-      void persist({ clearHfToken: true }).then((ok) => {
-        if (ok) {
-          hfReplacing = false
-          deps.toast('Hugging Face token removed')
-          renderSettingsArea()
-        }
-      })
-    })
-  }
-
   /* ---------- public surface ---------- */
 
   function maybeOpenFirstRunWizard(providerOnline: boolean): void {
@@ -1466,21 +946,15 @@ export function initSetupView(deps: SetupViewDeps): SetupView {
   }
 
   function openManager(): void {
-    // the settings popover closes when the modal takes over (z-index 50 over
-    // the pop's 30); settingsView keeps owning the pop's own toggle
-    const pop = $('#settingsPop')
-    pop.classList.remove('open')
-    $('#btnSettings').setAttribute('aria-expanded', 'false')
-    setOpen('manager')
+    // row 83: the Engines & models manager is Settings > AI now
+    if (isOpen()) setOpen(null)
+    openSettingsAt('ai')
   }
 
   // Escape closes the modal, like the other overlays
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && isOpen()) setOpen(null)
   })
-
-  // #settingsPop's "Engines & models" button opens the manager (§7)
-  $('#btnSetupManager').addEventListener('click', () => openManager())
 
   api.setup.onProgress(onProgress)
 

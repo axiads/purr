@@ -5339,13 +5339,19 @@ await check('row 21 review 1 (F2): the manager offers Download for a missing cat
   const { modelActions } = setupPlanMod
   const m = (over) => ({ id: 'x', engine: 'llamacpp', label: 'x', sizeBytes: 1, downloaded: false, custom: false, ...over })
   assert.deepEqual(modelActions('llamacpp', m({})), ['download'])
-  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true })), ['start', 'delete'])
-  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true, custom: true })), ['start', 'delete'])
+  // row 82: Delete (the trash) only where purr put the model (removable);
+  // a running model has no Use (it is the one in use)
+  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true, removable: true })), ['start', 'delete'])
+  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true, custom: true, removable: true })), ['start', 'delete'])
+  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true, custom: true })), ['start'])
+  assert.deepEqual(modelActions('llamacpp', m({ downloaded: true, removable: true, running: true })), ['delete'])
   assert.deepEqual(modelActions('basalt', m({ engine: 'basalt' })), ['download'])
-  assert.deepEqual(modelActions('basalt', m({ engine: 'basalt', downloaded: true })), ['start', 'delete'])
-  // Ollama models live in the shared store: pulled, never deleted by purr
+  assert.deepEqual(modelActions('basalt', m({ engine: 'basalt', downloaded: true, removable: true })), ['start', 'delete'])
+  // Ollama: a tag purr pulled is removable (Ollama's own delete), one purr
+  // did not pull is never deleted by purr
   assert.deepEqual(modelActions('ollama', m({ engine: 'ollama' })), ['download'])
-  assert.deepEqual(modelActions('ollama', m({ engine: 'ollama', downloaded: true })), [])
+  assert.deepEqual(modelActions('ollama', m({ engine: 'ollama', downloaded: true })), ['start'])
+  assert.deepEqual(modelActions('ollama', m({ engine: 'ollama', downloaded: true, removable: true })), ['start', 'delete'])
 })
 
 await check('row 21: remove accepts hf:<repo>/<file> and deletes the file, the .part and the sidecar', async () => {

@@ -105,7 +105,10 @@ export async function loadMemory(): Promise<MemoryFile> {
     parsed = null
   }
   const file = normalizeFile(parsed)
-  cache = file.facts
+  // row 85 (F31): the cache gets its own copies, so a caller editing the
+  // returned file (addFact, removeFact) changes the cache only once its
+  // write landed
+  cache = file.facts.map((f) => ({ ...f }))
   return file
 }
 
@@ -132,8 +135,10 @@ export function pendingMemoryWrites(): Promise<void> {
 /** Persists a whole memory file (atomic); refreshes the cache. */
 export async function saveMemory(f: MemoryFile): Promise<void> {
   return serialize(async () => {
-    cache = f.facts
+    // row 85 (F31): the cache mirrors the disk; a failed write keeps the
+    // facts the file still holds (the caller receives the error)
     await writeRaw(f)
+    cache = f.facts
   })
 }
 
@@ -176,8 +181,8 @@ export async function addFact(fact: string, scope: string, source: 'explicit' | 
       // duplicate refresh: the entry stays the same entry, newer
       existing.fact = text
       existing.updatedAt = Date.now()
-      cache = file.facts
       await writeRaw(file)
+      cache = file.facts
       return null
     }
     const entry: MemoryFact = {
@@ -189,8 +194,8 @@ export async function addFact(fact: string, scope: string, source: 'explicit' | 
     }
     file.facts.push(entry)
     evictOverCap(file)
-    cache = file.facts
     await writeRaw(file)
+    cache = file.facts
     return entry
   })
 }
@@ -203,8 +208,8 @@ export async function removeFact(id: string): Promise<boolean> {
     const idx = file.facts.findIndex((f) => f.id === id)
     if (idx === -1) return false
     file.facts.splice(idx, 1)
-    cache = file.facts
     await writeRaw(file)
+    cache = file.facts
     return true
   })
 }

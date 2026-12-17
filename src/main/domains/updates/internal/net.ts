@@ -150,23 +150,42 @@ export async function downloadToFile(
   if (!res.body) throw new UpdateNetError('The download has no body')
   const hash = createHash('sha256')
   const out = createWriteStream(part, { mode: 0o600 })
+  // row 85 (F03): a disk error (ENOSPC, EIO, a lock) is recorded here, never
+  // an uncaught 'error' in the main process, and it ends a drain wait
+  let streamError: Error | null = null
+  let onStreamError: (e: Error) => void = () => undefined
+  out.on('error', (e) => {
+    streamError = e
+    onStreamError(e)
+  })
+  const drained = (): Promise<void> => new Promise<void>((resolve, reject) => {
+    if (streamError) { reject(streamError); return }
+    onStreamError = reject
+    out.once('drain', () => { onStreamError = () => undefined; resolve() })
+  })
   let received = 0
+  const reader = res.body.getReader()
   try {
-    const reader = res.body.getReader()
     for (;;) {
+      if (streamError) throw streamError
       const { done, value } = await reader.read()
       if (done) break
       received += value.byteLength
       if (received > MAX_ASSET_BYTES) throw new UpdateNetError('The download is too large')
       hash.update(value)
-      if (!out.write(value)) await new Promise<void>((r) => out.once('drain', () => r()))
+      if (!out.write(value)) await drained()
       opts.onProgress?.(received, total)
     }
-    await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())))
+    if (streamError) throw streamError
+    await new Promise<void>((resolve, reject) => {
+      onStreamError = reject
+      out.end((e?: Error | null) => (e ? reject(e) : resolve()))
+    })
     // row 79 (O4): an antivirus scanning the fresh download holds it for a moment
     await renameRetry(part, dest)
   } catch (e) {
     out.destroy()
+    await reader.cancel().catch(() => undefined)
     await fs.rm(part, { force: true }).catch(() => undefined)
     throw e
   }

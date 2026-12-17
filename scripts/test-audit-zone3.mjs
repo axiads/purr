@@ -502,7 +502,11 @@ await check('F12 main holds the quit until the queued writes land (bounded)', ()
   assert.match(src, /pendingStoreWrites\(\), pendingMemoryWrites\(\)/)
   // row 79: the sequence lives in lib/quitSequence.ts
   const seq = readFileSync(join(root, 'src/main/lib/quitSequence.ts'), 'utf8')
-  assert.match(seq, /holdQuit\(\[deps\.queuedWrites\(\)\], caps\.writesCapMs[,)]/)
+  assert.match(seq, /holdQuit\(\[settledWrites\(\)\], caps\.writesCapMs[,)]/)
+  // 0.1.4: the will-quit hold waits for the writes queued so far and then for
+  // the ones queued while it waited (the exit after it ends the process)
+  const settled = seq.slice(seq.indexOf('async function settledWrites(): Promise<void> {'))
+  assert.match(settled.slice(0, 300), /await deps\.queuedWrites\(\)[\s\S]*setImmediate[\s\S]*await deps\.queuedWrites\(\)/)
 })
 await check('F15 a failed debounced save is reported (toast) and retried', async () => {
   saves.length = 0

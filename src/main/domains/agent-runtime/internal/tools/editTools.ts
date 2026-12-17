@@ -162,6 +162,8 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
   const workRoot = resolve(ctx.workFolder)
   // phase 1: validate every edit and compute the new content in memory
   const states = new Map<string, string>() // resolved path -> the content as it stands
+  // row 85 (F33): the bytes phase 1 read, compared again right before phase 2
+  const originals = new Map<string, Buffer>()
   const order: string[] = []
   for (let i = 0; i < edits.length; i++) {
     const label = `edit #${i + 1}`
@@ -207,7 +209,9 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
     let next = states.get(p)
     if (next === undefined) {
       try {
-        next = decodeEditContent(await fs.readFile(p), basename(p))
+        const bytes = await fs.readFile(p)
+        originals.set(p, bytes)
+        next = decodeEditContent(bytes, basename(p))
       } catch (err) {
         throw new Error(`${label} (${rawPath.slice(0, 120)}): ${err instanceof Error ? err.message : String(err)}; nothing was written`)
       }
@@ -244,6 +248,24 @@ async function editFilesMulti(ctx: ContainmentContext, edits: unknown[], checkpo
         // no checkpoint, no change (§4.2): the tool does not write
         throw new Error(`could not save an undo checkpoint: ${e instanceof Error ? e.message : String(e)}`)
       }
+    }
+  }
+  // row 85 (F33): a file changed on disk since phase 1 read it (the user's
+  // editor, another process) is never overwritten with content computed from
+  // the stale read; all-or-nothing, so nothing is written then
+  for (const p of order) {
+    let now: Buffer | null = null
+    try {
+      now = await fs.readFile(p)
+    } catch {
+      now = null
+    }
+    if (now === null || !now.equals(originals.get(p) as Buffer)) {
+      if (checkpoint) {
+        for (const q of order) await checkpoint.afterWrite(q).catch(() => undefined)
+        await checkpoint.commit().catch(() => undefined)
+      }
+      throw new Error(`${basename(p)} changed since edit_file read it; nothing was written, read it again and redo the edits`)
     }
   }
   try {

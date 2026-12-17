@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Interaction tests for the row 21 setup UI: the first-run wizard (#setupModal)
-// and the Engines & models manager (#btnSetupManager -> the same modal).
+// and (row 83) the Engines & models manager, now Settings > AI (aiSection.ts).
 //
 // Runs the built app (out/) under an ISOLATED HOME and an isolated
 // --user-data-dir over CDP, with PURR_TEST_HIDDEN=1 (the renderer keeps
@@ -31,7 +31,7 @@
 //   boot 3: the llama.cpp recommendation (its catalog model pre-marked as
 //           downloaded) completes [install, start] into step 3 "Ready"
 //   boot 4: Skip closes the wizard and persists setupDismissed
-//   boot 5: the wizard stays closed; the manager carries the interaction checks
+//   boot 5: the wizard stays closed; Settings > AI carries the manager checks
 //           (custom download validation + error + success, keep-running, HF
 //           token, models folder row)
 //
@@ -233,10 +233,10 @@ if (!existsSync(ELECTRON_BIN)) {
 const modalOpen = () => evalJs(`document.querySelector('#setupModal')?.classList.contains('open') ?? false`);
 const title = () => evalJs(`document.querySelector('#setupTitle')?.textContent ?? ''`);
 const settings = () => evalJs(`(async () => await window.purr.settings.get())()`);
-const taskRows = () => evalJs(`document.querySelectorAll('#setupTaskArea > div').length`);
+const taskRows = () => evalJs(`document.querySelectorAll('#settingsPop [data-task-card]').length`);
 // review 1 (F4, frozen visual language): every class used inside #setupModal
 // must already be defined by a rule of the app's stylesheet - no new class
-const strayClasses = () => evalJs(`(() => {
+const strayClasses = (root = '#setupModal') => evalJs(`(() => {
   const known = new Set();
   for (const sheet of document.styleSheets) {
     let rules = [];
@@ -245,7 +245,7 @@ const strayClasses = () => evalJs(`(() => {
     walk(rules);
   }
   const used = new Set();
-  for (const el of document.querySelectorAll('#setupModal, #setupModal *')) for (const c of el.classList) used.add(c);
+  for (const el of document.querySelectorAll('${root}, ${root} *')) for (const c of el.classList) used.add(c);
   return [...used].filter((c) => !known.has(c));
 })()`);
 const toasts = () => evalJs(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`);
@@ -267,20 +267,38 @@ async function chatAnswered(text, expected) {
   return { ok: false, body: (await evalJs(`document.querySelector('#chatColumn')?.innerText ?? ''`)).slice(-300) };
 }
 // row 69: the last task row's progress as the dialog shows it
+// row 83: the task cards of Settings > AI (downloads, engine tasks); the
+// phase is the card's data-phase, the name its label + what it acts on
 const lastRowProgress = () => evalJs(`(() => {
-  const rows = [...document.querySelectorAll('#setupTaskArea > div')];
+  const rows = [...document.querySelectorAll('#settingsPop [data-task-card]')].filter((r) => r.getClientRects().length > 0);
   const last = rows[rows.length - 1];
-  const bar = last?.querySelector('.track>div');
+  const bar = last?.querySelector('.st-bar > span');
   return {
     rows: rows.length,
-    name: last?.querySelector('.ep-name')?.textContent ?? '',
-    badge: last?.querySelector('.m-badge')?.textContent ?? '',
-    width: bar ? parseFloat(bar.style.width) : -1,
+    name: last?.getAttribute('data-task-name') ?? '',
+    badge: last?.getAttribute('data-phase') ?? '',
+    width: bar ? (bar.classList.contains('indet') ? 100 : parseFloat(bar.style.width)) : -1,
     indet: bar ? bar.classList.contains('indet') : false,
-    stats: last?.querySelector('.mono')?.textContent ?? '',
-    log: last?.querySelector('.codebox')?.textContent ?? '',
+    stats: last?.querySelector('[data-role="task-stats"]')?.textContent ?? '',
+    log: last?.querySelector('[data-role="task-log"]')?.textContent ?? '',
   };
 })()`);
+// row 83: Settings > AI (the old manager modal) opens on the AI section with
+// its Advanced part open; aiPage() names the page shown
+const settingsOpen = () => evalJs(`document.querySelector('#settingsPop')?.classList.contains('open') ?? false`);
+async function openAi() {
+  if (!(await settingsOpen())) await evalJs(`document.querySelector('#btnSettings').click()`);
+  await sleep(250);
+  await evalJs(`document.querySelector('.set-nav-item[data-section="ai"]').click()`);
+  await evalJs(`(() => { const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
+  await sleep(1200);
+}
+async function openStore() {
+  await openAi();
+  await evalJs(`document.querySelector('#aiChangeModel')?.click()`);
+  await sleep(500);
+}
+const engineNames = () => evalJs(`[...document.querySelectorAll('[data-engine-card] .st-name')].map((e) => e.textContent.trim()).join(',')`);
 
 try {
   /* ---- boot 1: step 1 renders, selection, 'I already have a server' ---- */
@@ -408,10 +426,11 @@ try {
   check('setup-ui: a failing plan step shows its error and a Retry button', !!errState && errState.hasRetry === true, JSON.stringify(errState));
   const stray2 = await strayClasses();
   check('setup-ui: step 2 uses only classes the stylesheet defines (frozen visual language)', stray2.length === 0, JSON.stringify(stray2));
-  const rowsBeforeRetry = await taskRows();
+  const wizardRows = () => evalJs(`document.querySelectorAll('#setupTaskArea > div').length`);
+  const rowsBeforeRetry = await wizardRows();
   await evalJs(`document.querySelector('#setupTaskArea [data-retry]')?.click()`);
   await sleep(600);
-  const rowsAfterRetry = await taskRows();
+  const rowsAfterRetry = await wizardRows();
   check('setup-ui: Retry runs the step again (a new task row appears)', rowsAfterRetry > rowsBeforeRetry, `${rowsBeforeRetry} -> ${rowsAfterRetry}`);
 
   // the llama.cpp recommendation's catalog model basename: pre-created in
@@ -473,6 +492,13 @@ try {
      restarted, the engine (stopped at quit) is started again, no wizard ---- */
   const afterSetup = JSON.parse(readFileSync(join(dataDir, 'purr-data.json'), 'utf8')).settings ?? {};
   check('setup-ui: row 69 a finished setup is saved (setupCompleted, managed engine, connection)', afterSetup.setupCompleted === true && afterSetup.managedEngine?.engine === 'llamacpp' && (afterSetup.endpoints ?? []).some((e) => e.id === 'purr:llamacpp'), JSON.stringify({ c: afterSetup.setupCompleted, m: afterSetup.managedEngine }));
+  // row 82: a second, unmanaged connection (a dead loopback address: port 9
+  // refuses at once) so the Connections list has a card purr cannot control
+  {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'purr-data.json'), 'utf8'));
+    raw.settings.endpoints = [...(raw.settings.endpoints ?? []), { id: 'manual:r82-other', kind: 'openai', baseUrl: 'http://127.0.0.1:9', label: 'Other server', detected: 'manual', online: false }];
+    writeFileSync(join(dataDir, 'purr-data.json'), JSON.stringify(raw));
+  }
   await bootApp('boot 4');
   check('setup-ui: row 69 after a finished setup the relaunch shows no wizard', (await modalOpen()) === false, await title());
   let autoRunning = false;
@@ -533,6 +559,75 @@ try {
     return [...used].filter((c) => !known.has(c));
   })()`);
   check('setup-ui: row 69 the server controls use only classes the stylesheet defines', strayP.length === 0, JSON.stringify(strayP));
+
+  // row 82: Settings > Connections - the card of the engine purr manages
+  // carries the same controls (Running, Stop / Restart / Show log, one
+  // implementation with the popover); any other card carries Test only
+  await evalJs(`document.querySelector('#modelPill').click()`);
+  await evalJs(`(async () => {
+    const pop = document.querySelector('#settingsPop');
+    if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
+    await new Promise((r) => setTimeout(r, 600));
+  })()`);
+  const connCtl = () => evalJs(`(() => {
+    const card = document.querySelector('#settingsEndpoints [data-conn-id="purr:llamacpp"]');
+    const others = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].filter((c) => c.getAttribute('data-conn-id') !== 'purr:llamacpp' && c.parentElement?.id === 'settingsEndpoints');
+    return {
+      card: !!card,
+      state: card?.querySelector('#connCtlState')?.getAttribute('data-state') ?? '',
+      words: card?.querySelector('#connCtlState')?.textContent ?? '',
+      buttons: card ? [...card.querySelectorAll('[data-role="conn-server-ctl"] button')].map((b) => b.textContent.trim()) : [],
+      hasTestOnManaged: !!card?.querySelector('[data-role="conn-test"]'),
+      others: others.map((c) => ({ id: c.getAttribute('data-conn-id'), test: !!c.querySelector('[data-role="conn-test"]'), ctl: !!c.querySelector('[data-role="conn-server-ctl"]') })),
+    };
+  })()`);
+  let k1 = null;
+  for (let i = 0; i < 60; i++) { k1 = await connCtl(); if (k1.state === 'running') break; await sleep(150); }
+  check('setup-ui: row 82 the managed connection card shows Running with Stop / Restart / Show log', k1.card && k1.state === 'running' && k1.words === 'Running' && ['Stop', 'Restart', 'Show log'].every((b) => k1.buttons.includes(b)) && !k1.hasTestOnManaged, JSON.stringify(k1));
+  check('setup-ui: row 82 the other connection cards have Test and no server controls', k1.others.length > 0 && k1.others.every((o) => o.test && !o.ctl), JSON.stringify(k1.others));
+  await evalJs(`document.querySelector('#connCtlStop')?.click()`);
+  let k2 = null;
+  for (let i = 0; i < 150; i++) { k2 = await connCtl(); if (k2.state === 'stopped') break; await sleep(150); }
+  check('setup-ui: row 82 Stop on the card stops the engine (Stopped, Start offered)', k2.state === 'stopped' && k2.buttons.includes('Start'), JSON.stringify(k2));
+  await evalJs(`document.querySelector('#connCtlStart')?.click()`);
+  let k3 = null;
+  for (let i = 0; i < 200; i++) { k3 = await connCtl(); if (k3.state === 'running') break; await sleep(150); }
+  check('setup-ui: row 82 Start on the card starts it again (Running)', k3.state === 'running', JSON.stringify(k3));
+  await evalJs(`document.querySelector('#connCtlLogBtn')?.click()`);
+  let connLog = '';
+  for (let i = 0; i < 30; i++) {
+    connLog = await evalJs(`document.querySelector('#connCtlLog')?.textContent ?? ''`);
+    if (/fake llama-server listening/.test(connLog)) break;
+    await sleep(200);
+  }
+  check('setup-ui: row 82 Show log on the card shows the engine output', /fake llama-server listening/.test(connLog), connLog.slice(-160));
+  // Test on another card reports in plain words
+  const testRes = await evalJs(`(async () => {
+    const card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('[data-role="conn-test"]'));
+    if (!card) return null;
+    card.querySelector('[data-role="conn-test"]').click();
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      const st = card.querySelector('[data-role="conn-status"]');
+      if (st?.getAttribute('data-test')) return st.textContent;
+    }
+    return card.querySelector('[data-role="conn-status"]')?.textContent ?? '';
+  })()`);
+  check('setup-ui: row 82 Test on an unmanaged card reports the result', typeof testRes === 'string' && /^Test: /.test(testRes), String(testRes));
+  // row 82 part 4: the status popover always carries the Engines & models
+  // (Optimize) link, not only when something is off
+  await evalJs(`(() => { const pop = document.querySelector('#settingsPop'); if (pop.classList.contains('open')) document.querySelector('#btnSettings').click(); })()`);
+  await evalJs(`document.querySelector('#btnTelemetry')?.click()`);
+  let hintLink = null;
+  for (let i = 0; i < 40; i++) {
+    hintLink = await evalJs(`(() => { const b = document.querySelector('#optimizeHint #optimizeHintOpen'); const h = document.querySelector('#optimizeHint'); return b ? { text: b.textContent, shown: h.style.display !== 'none' } : null; })()`);
+    if (hintLink) break;
+    await sleep(150);
+  }
+  check('setup-ui: row 82 the status popover always has the Settings > AI / Optimize link', !!hintLink && hintLink.shown && /Settings > AI/.test(hintLink.text), JSON.stringify(hintLink));
+  await evalJs(`document.querySelector('#optimizeHintOpen')?.click()`);
+  await sleep(500);
+  check('setup-ui: row 82/83 the link opens Settings > AI', (await settingsOpen()) && (await evalJs(`document.querySelector('[data-section-panel="ai"]').style.display !== 'none' && !!document.querySelector('#aiMain h2')`)));
   await stopApp();
 
   // back to a fresh profile state for the Skip checks: no connection, no
@@ -558,28 +653,24 @@ try {
   await bootApp('boot 5');
   check('setup-ui: the wizard stays closed after Skip (R07)', (await modalOpen()) === false);
 
-  await evalJs(`document.querySelector('#btnSettings').click()`);
-  await sleep(250);
-  await evalJs(`document.querySelector('#btnSetupManager').click()`);
-  await sleep(800);
+  await openAi();
   const mgr = await evalJs(`(() => ({
-    open: document.querySelector('#setupModal')?.classList.contains('open') ?? false,
-    title: document.querySelector('#setupTitle')?.textContent ?? '',
-    engines: [...document.querySelectorAll('#setupEngineArea .ep-row .ep-name')].map((e) => e.textContent.trim()).join(','),
-    keep: !!document.querySelector('#setupKeepRunning'),
+    open: document.querySelector('#settingsPop')?.classList.contains('open') ?? false,
+    ai: document.querySelector('[data-section-panel="ai"]')?.style.display !== 'none',
+    engines: [...document.querySelectorAll('[data-engine-card] .st-name')].map((e) => e.textContent.trim()).join(','),
     token: document.querySelector('#setupHfToken')?.getAttribute('type') ?? '',
     choose: !!document.querySelector('#setupChooseFolder'),
     custom: !!document.querySelector('#setupCustomKind') && !!document.querySelector('#setupCustomGo'),
   }))()`);
-  check('setup-ui: the manager opens from the settings popover (R06)', mgr.open && /Engines & models/.test(mgr.title), mgr.title);
-  const strayM = await strayClasses();
-  check('setup-ui: the manager uses only classes the stylesheet defines (frozen visual language)', strayM.length === 0, JSON.stringify(strayM));
-  const dlBtn = await evalJs(`(() => {
-    const rows = [...document.querySelectorAll('#setupModelArea .ep-row')];
-    return rows.some((r) => r.querySelector('[data-act="download-model"][data-engine="llamacpp"]'));
-  })()`);
-  check('setup-ui: a catalog llama.cpp model not on disk offers Download in the manager (review 1 F2)', dlBtn === true);
-  check('setup-ui: the manager lists the five engines + settings + custom row (R06)', /llama\.cpp/.test(mgr.engines) && mgr.keep && mgr.token === 'password' && mgr.choose && mgr.custom, JSON.stringify(mgr));
+  check('setup-ui: row 83 the engines and models live in Settings > AI (R06)', mgr.open && mgr.ai, JSON.stringify(mgr));
+  const strayM = await strayClasses('#settingsPop');
+  check('setup-ui: Settings uses only classes the stylesheet defines (row 83: new ones defined in index.html)', strayM.length === 0, JSON.stringify(strayM));
+  await openStore();
+  const dlBtn = await evalJs(`!!document.querySelector('#aiPage [data-act="download-model"][data-engine="llamacpp"]')`);
+  check('setup-ui: a catalog llama.cpp model not on disk offers Download in Change model (review 1 F2)', dlBtn === true);
+  await evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
+  await sleep(400);
+  check('setup-ui: AI lists the installed engines; Advanced has the token, folder and custom download (R06)', /llama\.cpp/.test(mgr.engines) && mgr.token === 'password' && mgr.choose && mgr.custom, JSON.stringify(mgr));
 
   // custom download validation: a bad repo and a bad file are refused with a
   // toast and no task row
@@ -621,11 +712,7 @@ try {
   })()`);
   let nopeErr = false;
   for (let i = 0; i < 200; i++) {
-    nopeErr = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupTaskArea > div')];
-      const last = rows[rows.length - 1];
-      return last?.querySelector('.m-badge')?.textContent === 'error';
-    })()`);
+    nopeErr = (await lastRowProgress()).badge === 'error';
     if (nopeErr) break;
     await sleep(150);
   }
@@ -641,11 +728,7 @@ try {
   let dlDone = false;
   let dlStats = '';
   for (let i = 0; i < 400; i++) {
-    const st = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupTaskArea > div')];
-      const last = rows[rows.length - 1];
-      return { badge: last?.querySelector('.m-badge')?.textContent ?? '', stats: last?.querySelector('.mono')?.textContent ?? '' };
-    })()`);
+    const st = await lastRowProgress();
     dlStats = st.stats;
     if (st.badge === 'done') { dlDone = true; break; }
     if (st.badge === 'error') break;
@@ -653,40 +736,65 @@ try {
   }
   check('setup-ui: the valid custom download completes', dlDone, dlStats);
   const gguf = existsSync(join(dataDir, 'models/tiny.gguf'));
-  const modelRow = await evalJs(`[...document.querySelectorAll('#setupModelArea .ep-name')].some((e) => (e.getAttribute('title') ?? '').includes('tiny.gguf'))`);
-  check('setup-ui: the GGUF landed in the models folder and the manager lists it', gguf && modelRow, JSON.stringify({ gguf, modelRow }));
+  await sleep(1500)
+  const modelRow = await evalJs(`[...document.querySelectorAll('[data-engine-card="llamacpp"] [data-role="model-row"] .st-mname')].some((e) => (e.getAttribute('title') ?? '').includes('tiny.gguf'))`);
+  check('setup-ui: the GGUF landed in the models folder and the llama.cpp card lists it', gguf && modelRow, JSON.stringify({ gguf, modelRow }));
+
+  // row 82 / 83: the installed row carries Use and the trash; Download rows
+  // (Change model) never carry Tune (row 83: tuning is the engine's
+  // Settings page); the trash asks inline, naming the model and its size,
+  // and Keep deletes nothing
+  const tinyRow = `[...document.querySelectorAll('[data-engine-card="llamacpp"] [data-role="model-row"]')].find((r) => (r.querySelector('.st-mname')?.getAttribute('title') ?? '').includes('tiny.gguf'))`;
+  const rows82 = await evalJs(`(() => {
+    const tiny = ${tinyRow};
+    return {
+      tinyActs: tiny ? [...tiny.querySelectorAll('[data-act]')].map((b) => b.getAttribute('data-act')) : [],
+      useLabel: tiny?.querySelector('[data-act="use-model"]')?.textContent ?? '',
+      size: tiny?.querySelector('.st-size')?.textContent ?? '',
+    };
+  })()`);
+  check('setup-ui: row 82/83 the installed model row: size, Use and Remove (trash)', rows82.useLabel === 'Use' && ['use-model', 'delete-model'].every((a) => rows82.tinyActs.includes(a)) && /GB/.test(rows82.size), JSON.stringify(rows82));
+  await openStore();
+  const store82 = await evalJs(`(() => {
+    const rows = [...document.querySelectorAll('#aiPage [data-store-row]')];
+    const keys = rows.map((r) => r.getAttribute('data-store-row'));
+    const dl = rows.filter((r) => r.querySelector('[data-act="download-model"]'));
+    return { dlCount: dl.length, dlWithTune: dl.filter((r) => /Tune/.test(r.textContent)).length, firstLocal: keys.findIndex((k) => k.startsWith('local:')), firstDl: keys.findIndex((k) => k.startsWith('dl:')) };
+  })()`);
+  check('setup-ui: row 82 Download rows never carry Tune', store82.dlCount > 0 && store82.dlWithTune === 0, JSON.stringify(store82));
+  check('setup-ui: row 82 installed models are listed before the ones to download', store82.firstLocal >= 0 && store82.firstLocal < store82.firstDl, JSON.stringify(store82));
+  await evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
+  await sleep(400);
+  await evalJs(`(() => { const row = ${tinyRow}; row?.querySelector('[data-act="delete-model"]')?.click(); })()`);
+  await sleep(300);
+  const confirm82 = await evalJs(`(() => ({
+    text: document.querySelector('[data-role="model-delete-confirm"]')?.textContent ?? '',
+    ok: document.querySelector('[data-act="delete-model-yes"]')?.textContent ?? '',
+  }))()`);
+  check('setup-ui: row 82/83 Remove asks first inline, naming the model and its size', /^Delete tiny.* \(\d/.test(confirm82.text) && /from disk\?/.test(confirm82.text) && confirm82.ok === 'Delete', JSON.stringify(confirm82));
+  await evalJs(`document.querySelector('[data-act="delete-model-no"]')?.click()`);
+  await sleep(300);
+  check('setup-ui: row 82 Keep deletes nothing', existsSync(join(dataDir, 'models/tiny.gguf')));
 
   // R11: an engine crash reported after its start task gets a toast. Start the
   // custom model, SIGKILL the fake engine twice: the runner restarts once
   // (§6), the second death is reported and the renderer toasts it.
   // the Start button of the tiny.gguf row specifically: the catalog llama.cpp
   // models have Start buttons too and the first one in the DOM is not ours
-  const startBtnFound = await evalJs(`(() => {
-    const row = [...document.querySelectorAll('#setupModelArea .ep-row')].find((r) => (r.querySelector('.ep-name')?.getAttribute('title') ?? '').includes('tiny.gguf'));
-    return !!row?.querySelector('[data-act="start-model"]');
-  })()`);
-  await evalJs(`(() => {
-    const row = [...document.querySelectorAll('#setupModelArea .ep-row')].find((r) => (r.querySelector('.ep-name')?.getAttribute('title') ?? '').includes('tiny.gguf'));
-    row?.querySelector('[data-act="start-model"]')?.click();
-  })()`);
+  const startBtnFound = await evalJs(`!!(${tinyRow})?.querySelector('[data-act="use-model"]')`);
+  await evalJs(`(${tinyRow})?.querySelector('[data-act="use-model"]')?.click()`);
   let started = false;
   let startDiag = '';
   for (let i = 0; i < 200; i++) {
-    const st = await evalJs(`(() => {
-      const running = [...document.querySelectorAll('#setupEngineArea .ep-row')].some((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp' && [...r.querySelectorAll('.m-badge')].some((b) => b.textContent === 'running'));
-      const rows = [...document.querySelectorAll('#setupTaskArea > div')].map((r) => ({
-        name: r.querySelector('.ep-name')?.textContent ?? '',
-        badge: r.querySelector('.m-badge')?.textContent ?? '',
-        stats: r.querySelector('.mono')?.textContent ?? '',
-      }));
-      return { running, rows, toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ') };
-    })()`);
+    // row 83: the engine card's line says how it runs once it is running
+    const st = await evalJs(`(() => ({
+      line: document.querySelector('[data-engine-card="llamacpp"] [data-role="engine-line"]')?.textContent ?? '',
+      now: document.querySelector('#aiNowUsing')?.textContent.replace(/\\s+/g, ' ') ?? '',
+      toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '),
+    }))()`);
     startDiag = JSON.stringify({ btn: startBtnFound, ...st }).slice(0, 400);
-    if (st.running) { started = true; break; }
-    // the last task row is the start task; a terminal non-done row means it
-    // failed (earlier rows belong to the download checks above)
-    const last = st.rows[st.rows.length - 1];
-    if (last && (last.badge === 'error' || last.badge === 'cancelled')) break;
+    if (/^(Uses your|Runs on the CPU)/.test(st.line)) { started = true; break; }
+    if (/did not start/.test(st.now)) break;
     await sleep(150);
   }
   check('setup-ui: the custom model starts the engine (running badge)', started, startDiag);
@@ -719,7 +827,11 @@ try {
     }
   }
 
-  // keep-running toggle: the checkbox persists and toasts both ways
+  // keep-running toggle (row 83: in the engine's Settings page): the switch
+  // persists and toasts both ways
+  await openAi();
+  await evalJs(`document.querySelector('[data-act="open-config"][data-engine="llamacpp"]')?.click()`);
+  for (let i = 0; i < 40 && !(await evalJs(`!!document.querySelector('#setupKeepRunning')`)); i++) await sleep(150);
   const keepOn = await evalJs(`(() => {
     const cb = document.querySelector('#setupKeepRunning');
     cb.checked = true;
@@ -741,6 +853,9 @@ try {
   })()`);
   check('setup-ui: keep-engines-running persists when unchecked', keepOff.keep === false, JSON.stringify(keepOff));
 
+  await evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
+  await sleep(500);
+  await evalJs(`(() => { const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
   // the Hugging Face token field saves through persist
   const tokenSave = await evalJs(`(() => {
     const inp = document.querySelector('#setupHfToken');
@@ -764,17 +879,13 @@ try {
   check('setup-ui: Remove clears the HF token (the input is back)', tokenRemove.has === false && tokenRemove.input === true, JSON.stringify(tokenRemove));
 
   // the models folder row shows the current folder
-  const folderRow = await evalJs(`(() => {
-    const rows = [...document.querySelectorAll('#setupSettingsArea .ep-row')];
-    const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Models folder');
-    return row ? row.querySelector('.mono')?.textContent ?? '' : '';
-  })()`);
+  const folderRow = await evalJs(`document.querySelector('#setupModelsDirPath')?.textContent ?? ''`);
   check('setup-ui: the models folder row shows the folder path', /models/.test(folderRow), folderRow);
 
-  // Escape closes the manager, like the other overlays
+  // Escape closes the settings, like the other overlays
   await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await sleep(300);
-  check('setup-ui: Escape closes the manager', (await modalOpen()) === false);
+  check('setup-ui: Escape closes the settings (row 83)', (await settingsOpen()) === false);
 
   /* ---- boot 6 (row 69, parts 1-7): Strata and Ollama end to end ----
      A fake `strata` CLI at the documented ~/.local/bin/strata (the temp HOME)
@@ -795,16 +906,10 @@ try {
   chmodSync(join(ollamaDir, 'ollama'), 0o755);
 
   await bootApp('boot 6');
-  const openManager = async () => {
-    if (await modalOpen()) return;
-    await evalJs(`document.querySelector('#btnSettings').click()`);
-    await sleep(250);
-    await evalJs(`document.querySelector('#btnSetupManager').click()`);
-    await sleep(1200);
-  };
-  await openManager();
+  const openManager = async () => { await openAi(); };
+  await openStore();
   const strataDl = await evalJs(`(() => {
-    const b = document.querySelector('#setupModelArea [data-act="download-model"][data-model="strata-inkling-2-mini-sq-10"]');
+    const b = document.querySelector('#aiPage [data-act="download-model"][data-model="strata-inkling-2-mini-sq-10"]');
     if (!b) return false;
     b.click();
     return true;
@@ -829,7 +934,7 @@ try {
   check('setup-ui: row 69 a stage without a figure shows the indeterminate bar', seen.some((r) => r.indet && r.badge !== 'done'), JSON.stringify(seen.slice(0, 3)));
   check('setup-ui: row 69 the Log keeps every line of the engine output', !!strataEnd && /Getting your model ready/.test(strataEnd.log) && /Downloading the model files: 5\.8 of 11\.1 GB/.test(strataEnd.log), strataEnd ? strataEnd.log.slice(-200) : 'no end');
   check('setup-ui: row 69 the finished Strata download is a full bar with the final size', !!strataEnd && strataEnd.badge === 'done' && strataEnd.width === 100 && !strataEnd.indet && /^11\.1 GB · /.test(strataEnd.stats), JSON.stringify(strataEnd));
-  const strayS = await strayClasses();
+  const strayS = await strayClasses('#settingsPop');
   check('setup-ui: row 69 the progress rows use only classes the stylesheet defines', strayS.length === 0, JSON.stringify(strayS));
 
   // the launch left Strata serving: the download step itself probes it,
@@ -847,14 +952,16 @@ try {
 
   // Ollama: start (the child gets the mapped port), pull with progress, chat
   await openManager();
-  await evalJs(`document.querySelector('#setupEngineArea [data-act="start"][data-engine="ollama"]')?.click()`);
+  // row 83: the Ollama card's On switch starts it (the server controls)
+  await evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="ollama"]'); if (!sw) return false; sw.checked = true; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   let ollamaStart = null;
   for (let i = 0; i < 200; i++) {
-    const r = await lastRowProgress();
-    if (/Start Ollama/.test(r.name) && ['done', 'error', 'cancelled'].includes(r.badge)) { ollamaStart = r; break; }
+    // running, and the start task over (the Now using card no longer loads)
+    const st = await evalJs(`({ line: document.querySelector('[data-engine-card="ollama"] [data-role="engine-line"]')?.textContent ?? '', now: document.querySelector('#aiNowUsing')?.getAttribute('data-state') ?? '' })`);
+    if (/^(Uses your|Runs on the CPU)/.test(st.line) && st.now !== 'loading') { ollamaStart = st.line; break; }
     await sleep(150);
   }
-  check('setup-ui: row 69 Start Ollama runs the engine on the mapped test port and ends done', !!ollamaStart && ollamaStart.badge === 'done' && ollamaStart.width === 100, JSON.stringify(ollamaStart));
+  check('setup-ui: row 69 Start Ollama runs the engine on the mapped test port', !!ollamaStart, String(ollamaStart));
   await sleep(800);
   await evalJs(`(() => {
     const sel = document.querySelector('#setupCustomKind');
@@ -865,6 +972,8 @@ try {
     tag.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('#setupCustomGo').click();
   })()`);
+  await sleep(400);
+  const pullToast = await toasts();
   const pullSeen = [];
   let pullEnd = null;
   for (let i = 0; i < 200; i++) {
@@ -876,7 +985,7 @@ try {
     await sleep(100);
   }
   const pullWidths = [...new Set(pullSeen.filter((r) => !r.indet && r.badge === 'download').map((r) => r.width))];
-  check('setup-ui: row 69 the Ollama pull moves the bar and ends full', pullWidths.length >= 2 && !!pullEnd && pullEnd.badge === 'done' && pullEnd.width === 100, JSON.stringify({ pullWidths, pullEnd }));
+  check('setup-ui: row 69 the Ollama pull moves the bar and ends full', pullWidths.length >= 2 && !!pullEnd && pullEnd.badge === 'done' && pullEnd.width === 100, JSON.stringify({ pullToast, toasts: await toasts(), adv: await evalJs(`!!document.querySelector('#setupCustomGo') && document.querySelector('#aiAdvanced')?.open`), pullWidths, pullEnd, rows: (await lastRowProgress()).rows }).slice(0, 900));
   await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await sleep(300);
   const ollamaSel = await evalJs(`(async () => {

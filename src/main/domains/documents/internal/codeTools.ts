@@ -105,6 +105,9 @@ export interface TreeWalkOptions {
       list_files cap); search_code passes SEARCH_WALK_MAX_ENTRIES so the
       search is not limited to the 400 entries list_files shows */
   maxEntries?: number
+  /** row 85 (F17): the walk's hard stop (default LIST_WALK_HARD_MAX); the
+      unit gate lowers it */
+  hardMax?: number
   /** row 62 review: a folder or file for which this is true is neither
       listed nor descended into nor read (the protected folders of the run) */
   skipPath?: (full: string) => boolean
@@ -160,6 +163,7 @@ export function isSkippedFolder(name: string): boolean {
 export async function walkTree(root: string, opts: TreeWalkOptions): Promise<TreeWalkResult> {
   const depthLimit = opts.depth
   const maxEntries = opts.maxEntries ?? LIST_MAX_ENTRIES
+  const hardMax = opts.hardMax ?? LIST_WALK_HARD_MAX
   const entries: TreeEntry[] = []
   let encountered = 0
   let stopped = false
@@ -218,7 +222,12 @@ export async function walkTree(root: string, opts: TreeWalkOptions): Promise<Tre
     let keptHere = 0
     let filteredHere = 0
     for (const e of dirents) {
-      if (stopped) return
+      // row 85 (F17): every counted kind (folder, symlink, file) trips the
+      // hard stop; before, only files did, so a folder-heavy tree never stopped
+      if (stopped || encountered >= hardMax) {
+        stopped = true
+        return
+      }
       const full = join(dir, e.name)
       const rel = relUnder(root, full)
       if (opts.skipPath && opts.skipPath(full)) continue
@@ -252,10 +261,6 @@ export async function walkTree(root: string, opts: TreeWalkOptions): Promise<Tre
       }
       keptHere++
       encountered++
-      if (encountered > LIST_WALK_HARD_MAX) {
-        stopped = true
-        break
-      }
       if (entries.length >= maxEntries) continue // counted in `more`, never stat-ed
       let size: number | undefined
       try {

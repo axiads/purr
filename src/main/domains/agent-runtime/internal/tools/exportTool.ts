@@ -91,11 +91,24 @@ export async function exportDocumentTool(
       throw new Error(`could not save an undo checkpoint: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+  // row 85 (S1): exclusive create; the PDF render and the checkpoint above
+  // leave a window in which another run or the user may create the file.
+  // That file is not this run's: its checkpoint entry keeps no hash, so an
+  // undo never removes it
+  let foreign = false
   try {
-    await fs.writeFile(p, bytes)
+    try {
+      await fs.writeFile(p, bytes, { flag: 'wx' })
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        foreign = true
+        throw new Error(`${fileName} already exists; export_document never overwrites - ask the user for another file name`)
+      }
+      throw e
+    }
   } finally {
     if (checkpoint) {
-      await checkpoint.afterWrite(p).catch(() => undefined)
+      if (!foreign) await checkpoint.afterWrite(p).catch(() => undefined)
       await checkpoint.commit().catch(() => undefined)
     }
   }

@@ -11,7 +11,7 @@
 import { app } from 'electron'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { writeFileAtomic } from '../../../lib/atomicWrite'
 import type { PersistedState, Project } from '../../../../shared/contracts/types'
 import { applyLegacyConfirm, defaultsCopy, mergeSettingsSecrets, migratePermMode, normalizeSettings, type Settings } from '../../../../shared/settings'
@@ -119,14 +119,63 @@ let saveGeneration = 0
  * corupt (renderer-ul seamana atunci sesiunile demo); migrarea v1 -> v2 e
  * scrisa inapoi pe disc, ca urmatoarea pornire sa inceapa deja din v2.
  */
+/** 0.1.4 (owner 2026-12-17): Computer access is on by default, so a profile
+    whose switch is on (a fresh one included) holds the home root in its
+    approval record without the user ever flipping the switch; the switch
+    stays the only thing that approves home (off: nothing is added). */
+function switchHomeApproved(a: Approvals, settings: Settings): Approvals {
+  if (settings.computerAccess !== true) return a
+  const home = homedir()
+  if (!isAbsolute(home) || a.roots.includes(home)) return a
+  return normalizeApprovals({ ...a, roots: [...a.roots, home] })
+}
+
+/* Row 85 (F06): a data file that exists but cannot be read (EPERM/EBUSY
+   from an antivirus or backup tool, EMFILE, EIO) is neither missing nor
+   corrupt. The caches keep what they hold and no save may overwrite the
+   file until it reads again: the reset-to-defaults branch would otherwise
+   let the next save wipe the settings and every folder approval.
+   readBlocked names the error; bootBlocked marks a block that happened
+   before any good read in this process (the renderer then seeded a fresh
+   state, which must never land over the real file: refused until restart). */
+let readBlocked: string | null = null
+let bootBlocked = false
+const READ_RETRY_DELAYS_MS = [50, 150, 400]
+
+async function readStoreFile(): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.readFile(storePath(), 'utf8')
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || attempt >= READ_RETRY_DELAYS_MS.length) throw e
+      await new Promise((r) => setTimeout(r, READ_RETRY_DELAYS_MS[attempt]))
+    }
+  }
+}
+
 export async function loadState(): Promise<PersistedState | null> {
   // F8: a write already queued lands before the read; a save that starts
   // while the read is in flight wins over what the read returns
   const generation = saveGeneration
   await writeChain
+  let raw: string
+  try {
+    raw = await readStoreFile()
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    if (code !== 'ENOENT') {
+      // row 85 (F06): unreadable, not missing: keep the caches, refuse saves
+      readBlocked = typeof code === 'string' ? code : 'read error'
+      if (lastState === null) bootBlocked = true
+      return lastState
+    }
+    raw = ''
+  }
+  readBlocked = null
   let parsed: unknown
   try {
-    const raw = await fs.readFile(storePath(), 'utf8')
+    if (raw === '') throw new Error('missing')
     parsed = JSON.parse(raw)
   } catch {
     if (saveGeneration !== generation) return lastState
@@ -135,7 +184,7 @@ export async function loadState(): Promise<PersistedState | null> {
     projectsCache = []
     lastMigrations = []
     // row 59 part 2: a fresh (or unreadable) profile has nothing to approve
-    approvalsCache = emptyApprovals()
+    approvalsCache = switchHomeApproved(emptyApprovals(), settingsCache)
     approvalsPruned = true
     lastState = null
     return null
@@ -146,7 +195,7 @@ export async function loadState(): Promise<PersistedState | null> {
     projectsCache = []
     lastMigrations = []
     // row 59 part 2: a fresh (or unreadable) profile has nothing to approve
-    approvalsCache = emptyApprovals()
+    approvalsCache = switchHomeApproved(emptyApprovals(), settingsCache)
     approvalsPruned = true
     lastState = null
     return null
@@ -199,6 +248,7 @@ export async function loadState(): Promise<PersistedState | null> {
     if (!approvalsPruned) approvalsCache = pruneApprovals(approvalsCache, migrated)
   }
   approvalsPruned = true
+  approvalsCache = switchHomeApproved(approvalsCache, settingsCache)
   migrated.approvals = approvalsCache
   if (fileVersion < SCHEMA_VERSION) {
     try {
@@ -218,6 +268,13 @@ let writeChain: Promise<void> = Promise.resolve()
 
 /** Scriere atomica (temp + rename); version/settings/projects/migrations sunt ale main-ului. */
 export async function saveState(state: PersistedState): Promise<void> {
+  if (readBlocked !== null || bootBlocked) {
+    // row 85 (F06): a block after a good read clears as soon as the file
+    // reads again (the caches and the renderer's state came from that read);
+    // a block at boot holds until restart
+    if (!bootBlocked && (await readStoreFile().then(() => true, () => false))) readBlocked = null
+    else throw new Error(`purr could not read its data file (${readBlocked ?? 'at start'}), so it is not overwriting it; restart purr when the file is readable again`)
+  }
   // row 59 part 2: every file main writes carries the approvals marker, so a
   // state written from now on is never migrated (approved wholesale) again
   if (!lastMigrations.includes(MIGRATION_APPROVALS)) lastMigrations = [...lastMigrations, MIGRATION_APPROVALS]

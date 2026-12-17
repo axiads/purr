@@ -278,7 +278,8 @@ export async function streamPresetChat(
       if (sawDone) break
     }
     buf += decoder.decode()
-    if (!sawDone && buf.trim()) handleLine(buf)
+    // row 85 (F08): a final [DONE] without a trailing newline counts too
+    if (!sawDone && buf.trim() && handleLine(buf)) sawDone = true
     // audit 55 F2: neither [DONE] nor a finish_reason arrived - the stream was
     // cut short; the partial text stays, the turn ends with the mapper's
     // "ended the response early" sentence instead of a clean done

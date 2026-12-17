@@ -28,14 +28,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: build (${{ matrix.os }})
+  # 0.1.4: the gates run in their own job, in parallel with
+  # packaging; the draft release waits for both, so a failing gate still
+  # blocks it, but electron-builder no longer waits for the test suite
+  test:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        # macOS builds on the Intel image: the Apple silicon pool was out of
-        # capacity for every v0.1.0 run; electron-builder still produces both
-        # arm64 and x64 bundles there, signed and notarized the same way
         os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
@@ -49,6 +49,20 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      # Electron and electron-builder download their binaries on every run;
+      # cache them by lockfile (paths of all three OSes; a missing one is skipped)
+      - name: Cache Electron downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install
         run: npm ci
@@ -96,13 +110,73 @@ jobs:
         timeout-minutes: 30
         run: node scripts/run-unit-gates.mjs --skip-ui --retry-failed
 
+
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS builds on the Intel image: the Apple silicon pool was out of
+        # capacity for every v0.1.0 run; electron-builder still produces both
+        # arm64 and x64 bundles there, signed and notarized the same way
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      # Electron and electron-builder download their binaries on every run;
+      # cache them by lockfile (paths of all three OSes; a missing one is skipped)
+      - name: Cache Electron downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install
+        run: npm ci
+
+      # Electron 45 has no postinstall script: npm ci leaves
+      # node_modules/electron/dist empty and the binary is downloaded lazily
+      # on the first require('electron'). The unit gates launch the binary by
+      # its path, so download it here and fail early if it is not there.
+      - name: Install the Electron binary
+        shell: bash
+        run: |
+          node node_modules/electron/install.js
+          node -e "const p = require('electron'); if (!require('fs').existsSync(p)) { console.error('Electron binary missing: ' + p); process.exit(1); } console.log('Electron binary: ' + p);"
+
+      - name: Build
+        run: npm run build
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: npx electron-builder --linux --publish never
 
       - name: Smoke test the packaged app (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a node scripts/smoke-packaged.mjs release/linux-unpacked/purr
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          # Ubuntu 23.10+ restricts unprivileged user namespaces, which the
+          # Chromium sandbox of the packaged app needs (this setup used to
+          # come from the unit gates step, now in the test job)
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a node scripts/smoke-packaged.mjs release/linux-unpacked/purr
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -163,11 +237,12 @@ jobs:
 
   draft-release:
     name: draft release
-    needs: build
-    # runs even when one platform failed or was cancelled (e.g. no macOS
-    # runner): the draft gets the platforms that built; re-running the failed
-    # build job re-runs this job, which adds the rest and rewrites the sums
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [build, test]
+    # runs even when one platform's packaging failed or was cancelled (e.g.
+    # no macOS runner): the draft gets the platforms that built; re-running
+    # the failed build job re-runs this job, which adds the rest and rewrites
+    # the sums. It never runs when a gate failed (needs.test.result).
+    if: ${{ !cancelled() && needs.test.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

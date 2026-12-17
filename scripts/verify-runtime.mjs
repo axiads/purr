@@ -1574,7 +1574,9 @@ if (existsSync(APP_BIN)) {
       if ([...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'the user prefers terse answers')) break;
     }
     const row = [...box.querySelectorAll('.ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === 'the user prefers terse answers');
-    const badges = row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent) : null;
+    // row 83: the scope pill (Global / Project: name); the source is its tip
+    const pill = row?.querySelector('[data-role="mem-scope"]');
+    const badges = pill ? [pill.textContent.toLowerCase(), pill.title === 'Learned from a chat' ? 'auto' : 'manual'] : null;
     document.querySelector('#btnSettingsPopClose').click();
     return { badges };
   })()`).catch((e) => ({ evalError: String(e) }));
@@ -1608,13 +1610,12 @@ if (existsSync(APP_BIN)) {
     const row = [...box.querySelectorAll('.ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === 'the user prefers terse answers');
     if (!row) { document.querySelector('#btnSettingsPopClose').click(); return { error: 'row missing' }; }
     row.querySelector('[data-role="mem-remove"]').click();
-    // row 49 part 4: the trash opens the confirmation modal; Ok forgets
-    const modal = document.querySelector('#confirmModal');
-    for (let i = 0; i < 40 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
-    const confirmOpen = modal.classList.contains('open');
-    const confirmTitle = document.querySelector('#confirmTitle')?.textContent ?? '';
-    const confirmText = document.querySelector('#confirmText')?.textContent ?? '';
-    document.querySelector('#confirmOk').click();
+    // row 83: the trash asks inline ("Delete this fact? Delete / Keep")
+    await new Promise((r) => setTimeout(r, 100));
+    const confirmOpen = !!row.querySelector('[data-role="mem-confirm"]') || !!box.querySelector('[data-role="mem-confirm"]');
+    const confirmTitle = '';
+    const confirmText = box.querySelector('[data-role="mem-confirm"]')?.textContent ?? '';
+    box.querySelector('[data-role="mem-confirm-yes"]').click();
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 100));
       if (![...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'the user prefers terse answers')) break;
@@ -1628,7 +1629,7 @@ if (existsSync(APP_BIN)) {
   // confirmation modal ('Forget this memory fact?'), Ok removes the fact
   check('V6: the popover delete confirms in the modal, then removes the row, the disk entry and toasts',
     String(v6Delete.toast ?? '').includes('Fact forgotten') === true && v6Delete.confirmOpen === true
-      && /Forget this memory fact/.test(v6Delete.confirmText ?? '') && !v6Disk.some((f) => f.fact === 'the user prefers terse answers'),
+      && /Delete this fact\?/.test(v6Delete.confirmText ?? '') && !v6Disk.some((f) => f.fact === 'the user prefers terse answers'),
     JSON.stringify({ v6Delete, disk: v6Disk.map((f) => f.fact) }).slice(0, 250));
 
   // V7: the switch-away trigger, the 2-message control and the throttle
@@ -2632,8 +2633,8 @@ try {
     const msgs = [...document.querySelectorAll('#messages .msg')].slice(-2);
     return {
       cards: cards.length,
-      cardText: (last?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160),
-      lastMsgs: msgs.map((m) => (m.textContent ?? '').replace(/\s+/g, ' ').slice(0, 120)),
+      cardText: (last?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160),
+      lastMsgs: msgs.map((m) => (m.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 120)),
     };
   })()`);
   check('V28: a [false] model never gets a think field, at any level',
@@ -3261,8 +3262,8 @@ if (existsSync(APP_BIN)) {
     const msgs = [...document.querySelectorAll('#messages .msg')].slice(-2);
     return {
       cards: cards.length,
-      cardText: (last?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160),
-      lastMsgs: msgs.map((m) => (m.textContent ?? '').replace(/\s+/g, ' ').slice(0, 120)),
+      cardText: (last?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160),
+      lastMsgs: msgs.map((m) => (m.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 120)),
     };
   })()`);
   check('V24b: after Clear summary the next request restores the earlier history, no summary block',
@@ -3295,6 +3296,22 @@ if (existsSync(APP_BIN)) {
     text: `MSG-V24A-${String(n).padStart(2, '0')} ` + 'long conversation filler that makes the history pass the automatic trigger. '.repeat(7),
   });
   const v24aMessages = Array.from({ length: 12 }, (_, i) => v24aMsg(i + 1));
+  // 0.1.4: Computer access is on by default (74a462e), and a folderless
+  // session with the switch on runs with the home-root tool set: its system
+  // prompt is about 9600 chars instead of the read-only set's 5000. The
+  // arithmetic above (trigger crossed, then the cleared full history fits)
+  // is sized for the read-only set: with the switch on the cleared history
+  // plus that system prompt estimate 3825 of the 3072 usable tokens and the
+  // run ends with 'Context budget exhausted' before any request. The block
+  // runs with the switch off and puts the previous value back afterwards.
+  const v24aAccess = (on) => evalJs(`(async () => {
+    const cfg = await window.purr.settings.get();
+    const prev = cfg.computerAccess;
+    const saved = await window.purr.settings.set({ ...cfg, computerAccess: ${on} });
+    return { prev, now: saved.computerAccess };
+  })()`).catch((e) => ({ evalError: String(e) }));
+  const v24aOff = await v24aAccess(false);
+  check('V24b-auto: Computer access is switched off for the summary arithmetic (read-only tool set)', v24aOff?.now === false, JSON.stringify(v24aOff));
   await settlePersist();
   const v24aSeeded = await evalJs(`(async () => {
     const api = window.purr;
@@ -3338,7 +3355,7 @@ if (existsSync(APP_BIN)) {
   const v24aCard2 = v24aReq2 ? null : await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
-    return { cards: cards.length, cardText: (last?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160) };
+    return { cards: cards.length, cardText: (last?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160) };
   })()`);
   check('V24b-auto: after Clear summary the next send carries the full history, not a new summary',
     v24aReq2 !== null && !v24aText2.includes('Summary of the earlier conversation:') && v24aText2.includes('MSG-V24A-06'),
@@ -3350,6 +3367,7 @@ if (existsSync(APP_BIN)) {
     await __purrSeedSave({ ...s, sessions: (s.sessions ?? []).filter((x) => x.id !== 'verify-row29-auto') });
     return true;
   })()`).catch(() => undefined);
+  if (typeof v24aOff?.prev === 'boolean') await v24aAccess(v24aOff.prev);
 
   // ---- V24c: the run notes over the scripted agent fake ----
   const v24cFolder = `${verifyFiles}/row29-v24c-work`;
@@ -4106,13 +4124,44 @@ async function waitTaskBadge(eval2, areaSel, phase, timeoutMs = 60000, minRows =
   throw new Error(`no '${phase}' badge within ${timeoutMs}ms (rows: ${rowCount}, last: '${seen}')`);
 }
 
-// opens Settings and clicks "Engines & models"
+// row 83: the Engines & models manager is Settings > AI (aiSection.ts);
+// this opens it on the AI section with its Advanced part (models folder,
+// Hugging Face token, download by name) open
 async function openSetupManager(eval2) {
-  await eval2(`document.querySelector('#btnSettings').click()`);
-  await sleep(200);
-  await eval2(`document.querySelector('#btnSetupManager').click()`);
+  await eval2(`(() => { if (!document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettings').click(); return true; })()`);
   await sleep(300);
+  await eval2(`(() => { document.querySelector('.set-nav-item[data-section="ai"]').click(); const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
+  await sleep(1200);
 }
+
+// row 83: the newest visible task card of Settings > AI whose name (label +
+// what it acts on) matches, polled until it reaches the wanted phase
+async function waitAiTask(eval2, nameRe, phase, timeoutMs = 60000) {
+  const t0 = Date.now();
+  let last = null;
+  while (Date.now() - t0 < timeoutMs) {
+    last = await eval2(`(() => {
+      const re = new RegExp(${JSON.stringify(nameRe.source)});
+      const cards = [...document.querySelectorAll('#settingsPop [data-task-card]')].filter((c) => c.getClientRects().length > 0 && re.test(c.getAttribute('data-task-name') ?? ''));
+      const c = cards[cards.length - 1];
+      if (!c) return null;
+      const bar = c.querySelector('.st-bar > span');
+      return { badge: c.getAttribute('data-phase'), label: c.getAttribute('data-task-name'), stats: ((c.querySelector('[data-role="task-stats"]')?.textContent ?? '') + ' ' + (c.querySelector('[data-role="task-error"]')?.textContent ?? '')).trim(), bar: bar ? (bar.classList.contains('indet') ? '' : bar.style.width) : '', hasTrack: !!bar, hasCode: !!c.querySelector('[data-role="task-log"]') };
+    })()`);
+    if (last && last.badge === phase) return last;
+    if (last && phase !== 'error' && (last.badge === 'error' || (last.badge === 'cancelled' && phase !== 'cancelled'))) throw new Error(`task ended ${last.badge}: ${last.label} ${last.stats}`);
+    await sleep(120);
+  }
+  throw new Error(`no '${phase}' for ${nameRe} within ${timeoutMs}ms (last: ${JSON.stringify(last)})`);
+}
+
+// row 83: the engine card of Settings > AI
+const engineCardState = (eval2, id) => eval2(`(() => {
+  const card = document.querySelector('[data-engine-card="${id}"]');
+  const sw = card?.querySelector('[data-act="engine-switch"]');
+  return { card: !!card, line: card?.querySelector('[data-role="engine-line"]')?.textContent ?? '', on: sw?.checked === true, swDisabled: sw?.disabled === true,
+    badge: card?.querySelector('[data-role="engine-system-badge"]')?.textContent ?? '' };
+})()`);
 
 /* ---- V31: the wizard opens only after the boot probe, Skip persists ---- */
 try {
@@ -4202,44 +4251,30 @@ try {
     const wizardSuppressed = await app.evalJs(`document.querySelector('#setupModal')?.classList.contains('open') ?? false`);
     check('V32: the wizard stays closed while a provider is online (R02)', wizardSuppressed === false);
 
-    // R06: the manager opens from #settingsPop
+    // R06 / row 83: the manager is Settings > AI
     await openSetupManager(app.evalJs);
     const mgrState = await app.evalJs(`(() => ({
-      open: document.querySelector('#setupModal')?.classList.contains('open') ?? false,
-      title: document.querySelector('#setupTitle')?.textContent ?? '',
-      engines: [...document.querySelectorAll('#setupEngineArea .ep-row .ep-name')].map((e) => e.textContent.trim()).join(','),
-      settings: !!document.querySelector('#setupKeepRunning') && !!document.querySelector('#setupHfToken') && !!document.querySelector('#setupChooseFolder'),
+      open: document.querySelector('#settingsPop')?.classList.contains('open') ?? false,
+      ai: document.querySelector('[data-section-panel="ai"]')?.style.display !== 'none' && !!document.querySelector('#aiMain h2'),
+      settings: !!document.querySelector('#setupHfToken') && !!document.querySelector('#setupChooseFolder'),
       custom: !!document.querySelector('#setupCustomKind') && !!document.querySelector('#setupCustomGo'),
     }))()`);
-    check('V32: Engines & models opened from the settings popover (R06)',
-      mgrState.open && /Engines & models/.test(mgrState.title), mgrState.title);
-    check('V32: the manager lists the five engines + settings + custom row (R06)',
-      /llama\.cpp/.test(mgrState.engines) && mgrState.settings && mgrState.custom, mgrState.engines);
+    check('V32: Settings > AI opens from the settings button (R06, row 83)', mgrState.open && mgrState.ai, JSON.stringify(mgrState));
+    check('V32: AI > Advanced carries the settings and the custom download row (R06)', mgrState.settings && mgrState.custom, JSON.stringify(mgrState));
 
-    // V32 (R13): install llama.cpp from the fake release; the .track moves,
-    // verify + extract run, the task ends done. The engine rows render after
-    // the async engine statuses arrive, so poll for the Install button.
+    // V32 (R13): install llama.cpp (the engine alone) from the fake release:
+    // Add an engine > Use an existing install... > Or install only the engine
     let installBtn = false;
     let installDiag = {};
     for (let i = 0; i < 100; i++) {
       installDiag = await app.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-        const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-        return {
-          names: rows.map((r) => r.querySelector('.ep-name')?.textContent.trim() ?? '?'),
-          hasRow: !!row,
-          hasBtn: !!row?.querySelector('[data-act="install"]'),
-          btns: row ? [...row.querySelectorAll('button')].map((b) => b.getAttribute('data-act') ?? b.textContent.trim()) : [],
-        };
+        if (!document.querySelector('#aiUseExisting')) document.querySelector('#aiAddEngine')?.click();
+        if (document.querySelector('#aiUseExisting') && !document.querySelector('#aiInstallOnly')) document.querySelector('#aiUseExisting').click();
+        const btn = document.querySelector('#aiInstallOnly [data-act="engine-install"][data-engine="llamacpp"]');
+        return { hasBtn: !!btn, page: !!document.querySelector('#aiUseExisting'), only: document.querySelector('#aiInstallOnly')?.textContent ?? '' };
       })()`);
       if (installDiag.hasBtn) {
-        installBtn = await app.evalJs(`(() => {
-          const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-          const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-          const btn = row?.querySelector('[data-act="install"]');
-          if (btn) { btn.click(); return true; }
-          return false;
-        })()`);
+        installBtn = await app.evalJs(`(() => { const b = document.querySelector('#aiInstallOnly [data-act="engine-install"][data-engine="llamacpp"]'); if (b) { b.click(); return true; } return false; })()`);
         break;
       }
       await sleep(150);
@@ -4252,35 +4287,32 @@ try {
       let last = null;
       while (Date.now() - t0 < 90000) {
         last = await app.evalJs(`(() => {
-          const rows = [...document.querySelectorAll('#setupTaskArea > div')];
-          const row = rows[rows.length - 1];
-          return {
-            badge: row?.querySelector('.m-badge')?.textContent ?? '',
-            label: row?.querySelector('.ep-name')?.textContent ?? '',
-            stats: row?.querySelector('.mono')?.textContent ?? '',
-            bar: row?.querySelector('.track>div')?.style.width ?? '',
-            hasTrack: !!row?.querySelector('.track'),
-            hasCode: !!row?.querySelector('.codebox'),
-          };
+          const c = [...document.querySelectorAll('#settingsPop [data-task-card]')].filter((x) => x.getClientRects().length > 0 && /Installing llama/.test(x.getAttribute('data-task-name') ?? '')).pop();
+          if (!c) return null;
+          const bar = c.querySelector('.st-bar > span');
+          return { badge: c.getAttribute('data-phase'), label: c.getAttribute('data-task-name'), stats: c.querySelector('[data-role="task-stats"]')?.textContent ?? '', bar: bar && !bar.classList.contains('indet') ? bar.style.width : '', hasTrack: !!bar, hasCode: !!c.querySelector('[data-role="task-log"]') };
         })()`);
-        phases.add(last.badge);
-        if (last.badge === 'done') return last;
-        if (last.badge === 'error') throw new Error(`install errored: ${last.label} ${last.stats}`);
-        await sleep(100);
+        if (last) phases.add(last.badge);
+        if (last?.badge === 'done') return last;
+        if (last?.badge === 'error') throw new Error(`install errored: ${last.label} ${last.stats}`);
+        await sleep(80);
       }
       throw new Error(`install did not finish (last: ${JSON.stringify(last)})`);
     })();
-    check('V32: the install task reached done with a .track bar, stats and a log (R04/R13)',
+    check('V32: the install task reached done with a bar, stats and a log (R04/R13)',
       installDone.hasTrack && installDone.hasCode && /100%/.test(installDone.bar) && phases.has('done'),
       JSON.stringify({ label: installDone.label, bar: installDone.bar, phases: [...phases] }));
     check('V32: the install went through download/verify/extract phases (R13)',
       phases.has('download') || phases.has('verify') || phases.has('extract'),
       JSON.stringify([...phases]));
+    await openSetupManager(app.evalJs);
+    await app.evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
+    await sleep(600);
 
     // V32 (README item (c)): the custom GGUF download - sha from the fake
     // tree API (lfs.oid); the catalog's real upstream shas cannot match a fake.
-    // The inputs fire 'input' events: the view reads them into its state.
     await app.evalJs(`(() => {
+      document.querySelector('#aiAdvanced').open = true;
       const sel = document.querySelector('#setupCustomKind');
       sel.value = 'hf';
       sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -4292,31 +4324,31 @@ try {
       fileIn.dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('#setupCustomGo').click();
     })()`);
-    const dlDone = await waitTaskBadge(app.evalJs, '#setupTaskArea', 'done', 90000, 2);
+    const dlDone = await waitAiTask(app.evalJs, /tiny\.gguf/, 'done', 90000);
     check('V32: the custom HF download completed (R13, item (c))', /done/.test(dlDone.badge), dlDone.stats);
     const ggufOnDisk = existsSync(`${v32Dir}/models/tiny.gguf`);
     check('V32: the GGUF landed in the models folder', ggufOnDisk);
 
-    // V32 (R10 + item (d)): start the custom model; after done the renderer
-    // re-probes and selects the new endpoint + model. The re-render after the
-    // done event is async (probe + models IPC), so the row is POLLED like the
-    // Install button above: a one-shot read raced the refresh (the row 25
-    // report recorded the same flake: "a timing flake in that section's
-    // post-download refresh"). The check still fails when the row never
-    // carries a Start button - only the wait for the refresh is added.
+    // V32 (R10 + item (d)): Use on the custom model's row of the llama.cpp
+    // card; after the start the renderer re-probes and selects the endpoint
+    const tinyRowJs = `[...document.querySelectorAll('[data-engine-card="llamacpp"] [data-role="model-row"]')].find((r) => (r.querySelector('.st-mname')?.getAttribute('title') ?? '').includes('tiny.gguf'))`;
     let started = false;
     for (let i = 0; i < 100 && !started; i++) {
-      started = await app.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupModelArea .ep-row')];
-        const row = rows.find((r) => (r.querySelector('.ep-name')?.getAttribute('title') ?? '').includes('tiny.gguf'));
-        const btn = row?.querySelector('[data-act="start-model"]');
-        if (btn) { btn.click(); return true; }
-        return false;
-      })()`);
+      started = await app.evalJs(`(() => { const b = (${tinyRowJs})?.querySelector('[data-act="use-model"]'); if (b) { b.click(); return true; } return false; })()`);
       if (!started) await sleep(150);
     }
-    check('V32: the custom model row carries a Start button', started === true);
-    await waitTaskBadge(app.evalJs, '#setupTaskArea', 'done', 60000, 3);
+    check('V32: the custom model row carries a Use button', started === true);
+    const waitRunning = async (want) => {
+      for (let i = 0; i < 400; i++) {
+        const st = await engineCardState(app.evalJs, 'llamacpp');
+        const now = await app.evalJs(`document.querySelector('#aiNowUsing')?.getAttribute('data-state') ?? ''`);
+        const running = /^(Uses your|Runs on the CPU)/.test(st.line);
+        if (want ? running && now !== 'loading' : /^Off/.test(st.line)) return true;
+        await sleep(150);
+      }
+      return false;
+    };
+    await waitRunning(true);
     await sleep(1500); // the re-probe + selection run after the done event
     const selState = await app.evalJs(`(async () => {
       const s = await window.purr.settings.get();
@@ -4338,10 +4370,9 @@ try {
     check('V32: after done the provider is online and the model selected (R10, item (d))',
       /online/i.test(selState.engineState) && /tiny/.test(selState.pill) && selState.defaultModel === 'tiny',
       JSON.stringify({ engineState: selState.engineState, pill: selState.pill, defaultModel: selState.defaultModel }));
+    await app.evalJs(`(() => { if (document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettingsPopClose').click(); return true; })()`);
 
-    // V32: a chat answer arrives through the new endpoint (item (d)). Row 57
-    // part 2: no demo sessions any more - the fresh profile's one empty
-    // session (no files, no work folder) streams the plain chat path.
+    // V32: a chat answer arrives through the new endpoint (item (d))
     await app.evalJs(`(() => {
       const ta = document.querySelector('#composerInput');
       ta.value = 'V32 chat probe';
@@ -4358,40 +4389,36 @@ try {
       chatText.includes('PONG-FROM-FAKE-LLAMA-SERVER'), chatText.slice(0, 80));
 
     /* ---- V33: cancel mid-download keeps the .part; resume completes ---- */
-    const beforeSlow = await app.evalJs(`document.querySelectorAll('#setupTaskArea > div').length`);
+    await openSetupManager(app.evalJs);
     await app.evalJs(`(() => {
       const fileIn = document.querySelector('#setupCustomFile');
       fileIn.value = 'slow.gguf';
       fileIn.dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('#setupCustomGo').click();
     })()`);
-    // wait for the download to be visibly under way, then cancel it; the
-    // stale-row guard keeps the previous task's 'done' badge from ending this
     let moved = false;
     for (let i = 0; i < 200; i++) {
       await sleep(100);
       const st = await app.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupTaskArea > div')];
-        if (rows.length <= ${beforeSlow}) return { stale: true };
-        const row = rows[rows.length - 1];
-        return { stale: false, stats: row?.querySelector('.mono')?.textContent ?? '', badge: row?.querySelector('.m-badge')?.textContent ?? '' };
+        const c = [...document.querySelectorAll('#settingsPop [data-task-card]')].filter((x) => x.getClientRects().length > 0 && /slow\.gguf/.test(x.getAttribute('data-task-name') ?? '')).pop();
+        return c ? { stats: c.querySelector('[data-role="task-stats"]')?.textContent ?? '', badge: c.getAttribute('data-phase') } : null;
       })()`);
-      if (st.stale) continue;
+      if (!st) continue;
       if (/KiB|MiB/.test(st.stats) && st.badge === 'download') { moved = true; break; }
       if (st.badge === 'done' || st.badge === 'error') break;
     }
     check('V33: the download was visibly under way before the cancel (R14)', moved);
     await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupTaskArea > div')];
-      const row = rows[rows.length - 1];
-      row?.querySelector('button')?.click();
+      const c = [...document.querySelectorAll('#settingsPop [data-task-card]')].filter((x) => x.getClientRects().length > 0 && /slow\.gguf/.test(x.getAttribute('data-task-name') ?? '')).pop();
+      c?.querySelector('[data-act="task-cancel"]')?.click();
     })()`);
-    const cancelled = await waitTaskBadge(app.evalJs, '#setupTaskArea', 'cancelled', 30000, beforeSlow + 1);
+    const cancelled = await waitAiTask(app.evalJs, /slow\.gguf/, 'cancelled', 30000);
     check('V33: the cancelled task reports cancelled (R14)', /cancelled/.test(cancelled.badge), cancelled.stats);
     check('V33: the .part was kept on disk (R14)', existsSync(`${v32Dir}/models/slow.gguf.part`));
     // resume: the same download again completes from the kept .part
     await app.evalJs(`document.querySelector('#setupCustomGo').click()`);
-    await waitTaskBadge(app.evalJs, '#setupTaskArea', 'done', 90000, beforeSlow + 2);
+    await sleep(500);
+    await waitAiTask(app.evalJs, /slow\.gguf/, 'done', 90000);
     const resumedOk = existsSync(`${v32Dir}/models/slow.gguf`);
     const partGone = !existsSync(`${v32Dir}/models/slow.gguf.part`);
     let resumedSha = '';
@@ -4402,68 +4429,43 @@ try {
       resumedOk && partGone && resumedSha === HF_SHA_V32,
       JSON.stringify({ resumedOk, partGone, sha: resumedSha.slice(0, 12) }));
 
-    /* ---- V35: the manager lists the installed engine; Stop/Start/Remove ---- */
-    const v35State = await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-      const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-      return {
-        badges: row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent.trim()).join(',') : '',
-        hasStop: !!row?.querySelector('[data-act="stop"]'),
-        hasRemove: !!row?.querySelector('[data-act="remove-engine"]'),
-      };
-    })()`);
-    check('V35: the manager lists the installed fake engine with Stop/Remove (R16)',
-      v35State.hasStop && v35State.hasRemove && /b12977/.test(v35State.badges), JSON.stringify(v35State));
-    // Stop
-    await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-      const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-      row?.querySelector('[data-act="stop"]')?.click();
-    })()`);
-    let dotOff = false;
-    for (let i = 0; i < 60; i++) {
-      await sleep(150);
-      dotOff = await app.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-        const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-        return row ? !row.querySelector('.ep-dot')?.classList.contains('on') : false;
-      })()`);
-      if (dotOff) break;
-    }
+    /* ---- V35: the installed engine: Stop / Start (the card switch, Use) and
+       Remove (its Settings > Advanced, inline confirm) ---- */
+    await app.evalJs(`(async () => { await new Promise((r) => setTimeout(r, 7000)); return true; })()`); // the finished cards go
+    await app.evalJs(`document.querySelector('[data-act="open-config"][data-engine="llamacpp"]')?.click()`);
+    await sleep(1200);
+    const v35State = await app.evalJs(`(() => ({
+      hasRemove: !!document.querySelector('#aiPage [data-act="engine-remove"][data-engine="llamacpp"]'),
+      version: document.querySelector('#aiCfgAdvanced')?.textContent ?? '',
+    }))()`);
+    await app.evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
+    await sleep(600);
+    const card35 = await engineCardState(app.evalJs, 'llamacpp');
+    check('V35: the installed fake engine has its card with an enabled On switch (Stop) and Remove in its Settings (R16)',
+      card35.card && card35.on && !card35.swDisabled && v35State.hasRemove && /b12977/.test(v35State.version), JSON.stringify({ card35, v35State }).slice(0, 300));
+    // Stop: the switch off
+    await app.evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="llamacpp"]'); sw.checked = false; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const dotOff = await waitRunning(false);
     check('V35: Stop stopped the engine (R16)', dotOff);
-    // Start again, through the model row (llama.cpp needs a model)
-    await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupModelArea .ep-row')];
-      const row = rows.find((r) => (r.querySelector('.ep-name')?.getAttribute('title') ?? '').includes('tiny.gguf'));
-      row?.querySelector('[data-act="start-model"]')?.click();
-    })()`);
-    await waitTaskBadge(app.evalJs, '#setupTaskArea', 'done', 60000, beforeSlow + 3);
-    await sleep(1000);
-    const dotOn = await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-      const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-      return row?.querySelector('.ep-dot')?.classList.contains('on') ?? false;
-    })()`);
+    // Start again: the switch on (the model in use reads Selected while the
+    // engine is off; the switch starts it with that model)
+    await app.evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="llamacpp"]'); sw.checked = true; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const dotOn = await waitRunning(true);
     check('V35: Start started the engine again (R16)', dotOn === true);
-    // Remove deletes the engine folder; the row goes back to "installable"
-    // (the manager has no "not installed" badge - the Install button returning
-    // is its signal, unlike the wizard's step-1 rows)
-    await app.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-      const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-      row?.querySelector('[data-act="remove-engine"]')?.click();
-    })()`);
+    // Remove deletes the engine folder; its card goes away
+    await app.evalJs(`document.querySelector('[data-act="open-config"][data-engine="llamacpp"]')?.click()`);
+    await sleep(1000);
+    await app.evalJs(`(() => { document.querySelector('#aiCfgAdvanced').open = true; document.querySelector('#aiPage [data-act="engine-remove"]')?.click(); return true; })()`);
+    await sleep(300);
+    await app.evalJs(`document.querySelector('#aiPage [data-act="engine-remove-yes"]')?.click()`);
     let removedShown = false;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 80; i++) {
       await sleep(150);
-      removedShown = await app.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-        const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-        return row ? !!row.querySelector('[data-act="install"]') : false;
-      })()`);
-      if (removedShown) break;
+      const st = await engineCardState(app.evalJs, 'llamacpp');
+      removedShown = !st.card || /^Off/.test(st.line) === false && !st.card;
+      if (!st.card) { removedShown = true; break; }
     }
-    check('V35: Remove deleted the engine folder and the row says so (R16)',
+    check('V35: Remove deleted the engine folder and its card went away (R16)',
       removedShown && !existsSync(`${v32Dir}/engines/llamacpp`));
     // R17: only llama.cpp was ever installed on this instance (logs/run are
     // engine-agnostic helper dirs, not installs)
@@ -4503,12 +4505,19 @@ try {
     if (bad) {
       await sleep(6000);
       await openSetupManager(bad.evalJs);
-      await bad.evalJs(`(() => {
-        const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-        const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'llama.cpp');
-        row?.querySelector('[data-act="install"]')?.click();
-      })()`);
-      const errState = await waitTaskBadge(bad.evalJs, '#setupTaskArea', 'error', 90000);
+      // row 83: Add an engine > Use an existing install... > install only the engine
+      for (let i = 0; i < 60; i++) {
+        const ok = await bad.evalJs(`(() => {
+          if (!document.querySelector('#aiUseExisting')) document.querySelector('#aiAddEngine')?.click();
+          if (document.querySelector('#aiUseExisting') && !document.querySelector('#aiInstallOnly')) document.querySelector('#aiUseExisting').click();
+          const b = document.querySelector('#aiInstallOnly [data-act="engine-install"][data-engine="llamacpp"]');
+          if (b) { b.click(); return true; }
+          return false;
+        })()`);
+        if (ok) break;
+        await sleep(200);
+      }
+      const errState = await waitAiTask(bad.evalJs, /Installing llama/, 'error', 90000);
       check('V34: the wrong digest failed the install task (R15)',
         /SHA-256|checksum|digest|mismatch/i.test(errState.stats), errState.stats);
       check('V34: nothing was extracted (R15)', !existsSync(`${v34Dir}/engines/llamacpp/b12977`));
@@ -4546,14 +4555,13 @@ try {
     // one instance per signal variant: 8080 mapped onto that fake's port;
     // 11434/1234 keep the suite's fakes so the boot probe stays online
     const probeMapping = (p8080) => `11434=${fakePorts.ollama},1234=${fakePorts.openai},8080=${p8080}`;
+    // row 83: an engine card shows for an engine installed or running; its
+    // line says how it runs (Uses your GPU / Runs on the CPU) or Off
     const readStrataRow = (evalJs) => evalJs(`(() => {
-      const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-      const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Strata');
-      return {
-        found: !!row,
-        badges: row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent.trim()).join('|') : '',
-        dotOn: row ? row.querySelector('.ep-dot')?.classList.contains('on') ?? false : false,
-      };
+      const card = document.querySelector('[data-engine-card="strata"]');
+      const line = card?.querySelector('[data-role="engine-line"]')?.textContent ?? '';
+      const running = /^(Uses your|Runs on the CPU)/.test(line);
+      return { found: !!card, badges: running ? 'running' : '', dotOn: running, line };
     })()`);
 
     for (const variant of [
@@ -4596,11 +4604,11 @@ try {
         let rowState = { found: false, badges: '', dotOn: false };
         for (let i = 0; i < 60; i++) {
           rowState = await readStrataRow(inst.evalJs);
-          if (rowState.found && (rowState.badges.includes('running') === variant.expectRunning)) break;
+          if ((rowState.found || !variant.expectRunning) && (rowState.badges.includes('running') === variant.expectRunning)) break;
           await sleep(250);
         }
         check(`row 34 (C2): the manager row shows ${variant.expectRunning ? 'running' : 'NOT running'} ${variant.name}`,
-          rowState.found && rowState.badges.includes('running') === variant.expectRunning && rowState.dotOn === variant.expectRunning,
+          (variant.expectRunning ? rowState.found : true) && rowState.badges.includes('running') === variant.expectRunning && rowState.dotOn === variant.expectRunning,
           JSON.stringify(rowState));
       } catch (e) {
         check(`row 34 (C2): the ${variant.name} verification errored`, false, String(e).slice(0, 200));
@@ -4653,30 +4661,27 @@ try {
         // the report arrives async: wait for the Ollama row's Optimize button
         let hasBtn = false;
         for (let i = 0; i < 60; i++) {
-          hasBtn = await inst.evalJs(`(() => {
-            const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-            const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Ollama');
-            return !!row?.querySelector('[data-act="optimize"]');
-          })()`);
+          hasBtn = await inst.evalJs(`!!document.querySelector('[data-engine-card="ollama"] [data-act="open-optimize"]')`);
           if (hasBtn) break;
           await sleep(250);
         }
         check('row 76: the Ollama row carries the Optimize button', hasBtn);
-        await inst.evalJs(`(() => {
-          const rows = [...document.querySelectorAll('#setupEngineArea .ep-row')];
-          const row = rows.find((r) => r.querySelector('.ep-name')?.textContent.trim() === 'Ollama');
-          row?.querySelector('[data-act="optimize"]')?.click();
-        })()`);
-        await sleep(400);
+        // row 83: Optimize opens its page (findings, the copy-able step of an
+        // engine purr does not manage, the Switch model offer)
+        await inst.evalJs(`document.querySelector('[data-engine-card="ollama"] [data-act="open-optimize"]')?.click()`);
+        await sleep(600);
         const panel = await inst.evalJs(`(() => {
-          const el = document.querySelector('#setupOptimizePanel-ollama');
-          return el ? {
-            text: el.textContent ?? '',
+          const el = document.querySelector('#aiPage');
+          if (!el || !el.querySelector('[data-finding]')) return null;
+          const sugg = el.querySelector('[data-finding="switch-model"]');
+          return {
+            text: [...el.querySelectorAll('[data-finding]')].map((f) => f.textContent.replace(/\\s+/g, ' ')).join(' | '),
             hasCopy: !!el.querySelector('[data-act="copy-step"]'),
             hasApply: !!el.querySelector('[data-act="apply-optimize"]'),
-            installBtn: el.querySelector('[data-act="install-suggestion"]')?.textContent.trim() ?? '',
-            suggNames: [...el.querySelectorAll('.ep-name')].map((n) => n.textContent.trim()).join('|'),
-          } : null;
+            installBtn: sugg?.querySelector('[data-act="download-model"]')?.textContent.trim() ?? '',
+            useBtn: sugg?.querySelector('[data-act="use-model"]')?.textContent.trim() ?? '',
+            suggNames: sugg?.querySelector('.st-t')?.textContent.trim() ?? '',
+          };
         })()`);
         check('row 76 (part 4): the partly offloaded model appears as a finding with the measured GPU share',
           !!panel && /split between GPU and RAM/.test(panel.text) && /60% on GPU/.test(panel.text),
@@ -4684,11 +4689,15 @@ try {
         check('row 76 (part 4): the small context is a finding, and purr (not managing this engine) shows the step with a copy button',
           !!panel && /Context is 8192 tokens/.test(panel.text) && panel.hasCopy && !panel.hasApply,
           panel ? JSON.stringify({ copy: panel.hasCopy, apply: panel.hasApply }) : 'no panel');
-        check('row 76 (part 4): the Switch model offer names a model and carries Install (the normal setup flow)',
-          !!panel && panel.installBtn === 'Install' && /Switch model: .+/.test(panel.suggNames),
-          panel ? panel.suggNames : 'no panel');
+        // row 82 part 2: the offer is never the loaded model (qwen3-partial:8b
+        // here), and a model already on disk (the fake's /api/tags lists
+        // qwen3:8b, the offer on this machine) says Use, not Install
+        check('row 76 (part 4) + row 82: the Switch model offer names a model; one already on disk carries Use, else Install',
+          !!panel && /Switch model: .+/.test(panel.suggNames) && !/qwen3-partial/i.test(panel.suggNames) &&
+            (/Qwen3 8B/.test(panel.suggNames) ? panel.useBtn === 'Use' && panel.installBtn === '' : panel.installBtn === 'Install'),
+          panel ? JSON.stringify({ names: panel.suggNames, install: panel.installBtn, use: panel.useBtn }) : 'no panel');
         // the quiet hint in the status popover (row 76 (2))
-        await inst.evalJs(`document.querySelector('#btnTelemetry').click()`);
+        await inst.evalJs(`(() => { if (document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettingsPopClose').click(); document.querySelector('#btnTelemetry').click(); return true; })()`);
         await sleep(2500); // renderEngine tick + the optimize fetch behind it
         const hint = await inst.evalJs(`(() => {
           const el = document.querySelector('#optimizeHint');
@@ -5479,13 +5488,14 @@ try {
       row = [...pop.querySelectorAll('.ep-row')].find((el) => el.textContent.includes('v40-demo'));
       if (row) break;
     }
-    const addSkillBtn = !!document.querySelector('#btnAddSkill');
+    // row 83: Add a skill is three tabs; the scope is a pill
+    const addSkillBtn = !!document.querySelector('#skillTabUrl');
     const wasOpen = pop.classList.contains('open');
     document.querySelector('#btnSettings').click(); // close again, no native dialog
     return {
       wasOpen,
       row: row ? row.textContent.replace(/\\s+/g, ' ').trim() : null,
-      hasBadge: row ? !!row.querySelector('.m-badge') : false,
+      hasBadge: row ? !!row.querySelector('[data-role="skill-scope"]') : false,
       hasCheckbox: row ? !!row.querySelector('input[type="checkbox"]') : false,
       hasOpenBtn: row ? [...row.querySelectorAll('button')].some((b) => /open folder/i.test(b.textContent)) : false,
       addSkillBtn,
@@ -5578,7 +5588,8 @@ try {
     document.querySelector('#btnSettings').click(); // close again
     return {
       row: row ? row.textContent.replace(/\\s+/g, ' ').trim() : null,
-      hasTransportBadge: row ? /stdio/.test(row.textContent) : false,
+      // row 83: the row shows the command (the transport follows from it)
+      hasTransportBadge: row ? /node/.test(row.querySelector('.st-line.mono-sm')?.textContent ?? '') : false,
       hasTrustedBadge: row ? /trusted/.test(row.textContent) : false,
       toolsShown,
     };
@@ -6239,9 +6250,11 @@ if (existsSync(APP_BIN)) {
     // scroll probe runs on the General section - row 46 merged the Models
     // section into it ('Connections'), so the seeded endpoints AND the open
     // model editor make it the tall one at every pinned viewport
+    // row 83: the connections and the model editor live in AI > Advanced
     await evalJs(`(() => {
       const pop = document.querySelector('#settingsPop');
-      pop.querySelector('.set-nav-item[data-section="general"]').click();
+      pop.querySelector('.set-nav-item[data-section="ai"]').click();
+      document.querySelector('#aiAdvanced').open = true;
       return true;
     })()`).catch(() => undefined);
 
@@ -6252,9 +6265,11 @@ if (existsSync(APP_BIN)) {
       const pop = document.querySelector('#settingsPop');
       const modal = pop.querySelector('.modal');
       const main = pop.querySelector('.set-modal-main');
-      const head = pop.querySelector('.set-modal-head');
+      // row 83: no header bar; the Close button (X) is the fixed corner
+      // control, and the AI section's last control is the download row's
       const closeBtn = document.querySelector('#btnSettingsPopClose');
-      const defaults = document.querySelector('#btnSettingsDefaults');
+      const head = closeBtn;
+      const defaults = document.querySelector('#setupCustomGo');
       const settle = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const modalBox = () => modal.getBoundingClientRect();
       const fullyInside = (el) => {
@@ -6277,7 +6292,7 @@ if (existsSync(APP_BIN)) {
       const modalRect = modalBox();
       const headRect = head.getBoundingClientRect();
       const headAtTop = Math.round((headRect.top - modalRect.top) * 10) / 10;
-      const hit = document.elementFromPoint(modalRect.left + modalRect.width / 2, headRect.top + headRect.height / 2);
+      const hit = document.elementFromPoint(headRect.left + headRect.width / 2, headRect.top + headRect.height / 2);
       const headOnTop = !!hit && (hit === head || head.contains(hit));
       main.scrollTop = 0;
       await settle();
@@ -6304,11 +6319,11 @@ if (existsSync(APP_BIN)) {
       check(`row32: ${label} - the section scrolls (scrollHeight > clientHeight, overflow-y:auto, overscroll contained)`,
         r.scrollHeight > r.clientHeight && r.overflowY === 'auto' && r.overscrollY === 'contain',
         JSON.stringify({ scrollHeight: r.scrollHeight, clientHeight: r.clientHeight, overflowY: r.overflowY, overscrollY: r.overscrollY }).slice(0, 200));
-      check(`row32: ${label} - scrolling to the end makes the last control (#btnSettingsDefaults) fully visible`,
+      check(`row32: ${label} - scrolling to the end makes the last control (AI > Advanced, #setupCustomGo) fully visible`,
         r.endDefaultsVisible === true && r.endCloseVisible === true,
         JSON.stringify({ endDefaultsVisible: r.endDefaultsVisible, endCloseVisible: r.endCloseVisible, endDefaultsBottom: r.endDefaultsBottom, innerHeight: r.innerHeight }).slice(0, 200));
       check(`row32: ${label} - the header stays put and the close button stays visible after scrolling`,
-        r.midCloseVisible === true && r.midHeadVisible === true && Math.abs(r.headAtTop) <= 1.5 && r.headOnTop === true,
+        r.midCloseVisible === true && r.midHeadVisible === true && Math.abs(r.headAtTop - 14 * 1.08) <= 2 && r.headOnTop === true,
         JSON.stringify({ midCloseVisible: r.midCloseVisible, midHeadVisible: r.midHeadVisible, headPosition: r.headPosition, headAtTop: r.headAtTop, headOnTop: r.headOnTop }).slice(0, 240));
     };
 
@@ -6650,8 +6665,9 @@ if (existsSync(APP_BIN)) {
     // roots checked here are the Skill and MCP ones that remain
     const noSelects = await evalJs(`({
       popSelects: document.querySelectorAll('#settingsPop select').length,
-      addSkill: !!document.querySelector('#btnAddSkill'),
-      transportDD: !!document.querySelector('#setMcpTransport.dd'),
+      // row 83: the settings' dropdown is AI > Advanced's download kind
+      addSkill: !!document.querySelector('#setupCustomKind.dd'),
+      transportDD: !!document.querySelector('#setupCustomKind.dd'),
     })`);
     check('row34 B: no <select> remains in the settings popover; the roots are the .dd dropdowns',
       noSelects.popSelects === 0 && noSelects.addSkill === true && noSelects.transportDD === true, JSON.stringify(noSelects));
@@ -6665,20 +6681,42 @@ if (existsSync(APP_BIN)) {
     const r56logos = await evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
       if (!pop.classList.contains('open')) { document.querySelector('#btnSettings').click(); await new Promise((r) => setTimeout(r, 300)); }
-      pop.querySelector('.set-nav-item[data-section="general"]').click();
+      pop.querySelector('.set-nav-item[data-section="ai"]').click();
+      document.querySelector('#aiAdvanced').open = true;
       await new Promise((r) => setTimeout(r, 150));
+      // row 83: the Add a provider tiles (cloud marks + Other server), and
+      // the local engines' marks on the Add an engine page's rows and cards
       document.querySelector('#btnAddConnection').click();
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 40 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       const tiles = {};
-      for (const t of modal.querySelectorAll('[data-tile]')) {
-        const ico = t.querySelector('.cw-ico');
+      // the mark's own CSS size (the mockup's px; the settings panel renders
+      // everything at its 8% zoom, so the on-screen rect is 1.08x that) and,
+      // for the engine places, the tile box around it; visible = a non-empty
+      // on-screen rect (a hidden page measures 0x0)
+      const css = (el) => el ? [Math.round(parseFloat(getComputedStyle(el).width)), Math.round(parseFloat(getComputedStyle(el).height))] : null;
+      const mark = (key, ico, place) => {
         const svg = ico?.querySelector('svg');
         const b = svg?.getBoundingClientRect();
-        tiles[t.dataset.tile] = { logo: ico?.getAttribute('data-logo') ?? '', box: b ? [Math.round(b.width), Math.round(b.height)] : null, unsafe: /script|foreignObject|href|onload|onerror/i.test(ico?.innerHTML ?? '') };
-      }
-      modal.querySelector('[data-role="cw-cancel"]')?.click();
+        tiles[key] = { place, logo: ico?.getAttribute('data-logo') ?? '', box: css(svg), tile: place === 'tile' ? null : css(ico), visible: !!b && b.width > 0 && b.height > 0, unsafe: /script|foreignObject|href|onload|onerror/i.test(ico?.innerHTML ?? '') };
+      };
+      for (const t of modal.querySelectorAll('.st-tile[data-tile]')) mark(t.dataset.tile === 'server' ? 'other' : t.dataset.tile, t.querySelector('.st-tile-logo'), 'tile');
+      // the tile step has no Cancel (row 83 mockup): its way out is '<- AI'
+      (modal.querySelector('[data-role="cw-cancel"]') ?? document.querySelector('#connWizardBack'))?.click();
+      for (let i = 0; i < 20 && modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 50));
       await new Promise((r) => setTimeout(r, 150));
+      document.querySelector('#aiAddEngine')?.click();
+      await new Promise((r) => setTimeout(r, 400));
+      for (const row of document.querySelectorAll('#aiPage [data-option], #aiRecommended')) {
+        const ico = row.querySelector('.st-logo');
+        const id = row.getAttribute('data-option') ?? (row.querySelector('.st-logo') ? 'rec' : '');
+        if (id && !tiles[id]) mark(id, ico, 'engine');
+      }
+      document.querySelector('#aiPage [data-act="back"]')?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      // the engine cards are measured on the AI main page (visible)
+      for (const c of document.querySelectorAll('[data-engine-card]')) if (!tiles[c.dataset.engineCard]) mark(c.dataset.engineCard, c.querySelector('.st-logo'), 'engine');
+      document.querySelector('#aiAdvanced').open = true;
       const ollamaCard = pop.querySelector('[data-conn-id="auto-ollama"]');
       const cardLogo = ollamaCard?.querySelector('[data-role="conn-logo"]')?.getAttribute('data-logo') ?? '';
       ollamaCard?.querySelector('[data-role="conn-head"]')?.click();
@@ -6690,17 +6728,25 @@ if (existsSync(APP_BIN)) {
       await new Promise((r) => setTimeout(r, 150));
       const about = document.querySelector('#aboutTrademarks');
       const aboutText = about && about.offsetParent ? about.textContent.trim() : '';
-      pop.querySelector('.set-nav-item[data-section="general"]').click();
+      pop.querySelector('.set-nav-item[data-section="ai"]').click();
       return { tiles, cardLogo, ctx, aboutText };
     })()`).catch((e) => ({ evalError: String(e) }));
     {
       const t = r56logos?.tiles ?? {};
       // owner decision 2026-12-16: OpenAI and Claude show their official marks too
-      const official = ['ollama', 'lmstudio', 'llamacpp', 'vllm', 'strata', 'basalt', 'cloud-openai', 'cloud-anthropic', 'cloud-deepseek', 'cloud-openrouter'];
+      // row 83: the cloud marks on the Add a provider tiles (26px) and the
+      // engine marks (20px) on the engine cards and Add an engine rows this
+      // profile shows
+      const official = ['cloud-openai', 'cloud-anthropic', 'cloud-deepseek', 'cloud-openrouter', ...Object.keys(t).filter((k) => ['ollama', 'lmstudio', 'llamacpp', 'vllm', 'strata', 'basalt'].includes(k))];
       const glyphs = ['other'];
-      check('V56-9: the wizard tiles show the official marks (Ollama, LM Studio, llama.cpp, vLLM, Strata, Basalt, OpenAI, Claude, DeepSeek, OpenRouter) at a visible 20px box',
-        official.every((id) => t[id]?.logo === 'official' && t[id]?.box?.[0] >= 18 && t[id]?.box?.[1] >= 18 && t[id]?.unsafe === false),
-        JSON.stringify(t).slice(0, 400));
+      // per place, as the row 83 mockup draws them: a 26px mark on the
+      // provider tiles, a 20px mark in a 34px box on the engine rows and cards
+      const sized = (m) => m?.place === 'tile'
+        ? m.box?.[0] === 26 && m.box?.[1] === 26
+        : m?.place === 'engine' && m.box?.[0] === 20 && m.box?.[1] === 20 && m.tile?.[0] === 34 && m.tile?.[1] === 34;
+      check('V56-9: the provider tiles (26px) and the engine rows (20px in a 34px box) show the official marks, visible (row 83)',
+        official.length >= 6 && official.every((id) => t[id]?.logo === 'official' && t[id]?.visible === true && sized(t[id]) && t[id]?.unsafe === false),
+        JSON.stringify(t).slice(0, 600));
       check('V56-9: Other OpenAI-compatible server keeps its neutral glyph',
         glyphs.every((id) => t[id]?.logo === 'glyph'), JSON.stringify(glyphs.map((id) => t[id])));
       check('V56-9: the Connections card of the Ollama engine shows the same official mark',
@@ -6723,6 +6769,7 @@ if (existsSync(APP_BIN)) {
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 60 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       if (!modal.classList.contains('open')) return { opt: false, err: 'wizard did not open' };
+      modal.querySelector('[data-tile="server"]').click();
       modal.querySelector('[data-tile="other"]').click();
       await new Promise((r) => setTimeout(r, 150));
       const urlEl = document.querySelector('#cwAddress');
@@ -6761,12 +6808,15 @@ if (existsSync(APP_BIN)) {
       await new Promise((r) => setTimeout(r, 250));
       // row 42 part 17: the MCP add form lives in its own section of the
       // modal now; open that section and scroll the section body
-      pop.querySelector('.set-nav-item[data-section="mcp"]').click();
+      // row 83: the settings' dropdown is AI > Advanced's download kind, at
+      // the bottom of the AI section
+      pop.querySelector('.set-nav-item[data-section="ai"]').click();
+      document.querySelector('#aiAdvanced').open = true;
       await new Promise((r) => setTimeout(r, 150));
       const main = pop.querySelector('.set-modal-main');
-      main.scrollTop = main.scrollHeight; // the MCP add form sits at the bottom
+      main.scrollTop = main.scrollHeight;
       await new Promise((r) => setTimeout(r, 150));
-      const root = document.querySelector('#setMcpTransport');
+      const root = document.querySelector('#setupCustomKind');
       const r34btn = root.querySelector('button.dd-btn');
       r34btn.click();
       // poll until the menu is actually open instead of a fixed 150ms sleep:
@@ -6803,26 +6853,23 @@ if (existsSync(APP_BIN)) {
       const t0 = performance.now();
       let row = null;
       while (performance.now() - t0 < 10000) {
-        // the MANAGER's engine rows live in #setupEngineArea; the hidden
-        // wizard view of the same modal carries its own dot-only rows
-        row = [...document.querySelectorAll('#setupEngineArea .ep-row')].find((r) => r.querySelector('.ep-name')?.textContent?.trim() === 'Ollama') ?? null;
-        if (row && (row.querySelector('.m-badge') || row.querySelector('button'))) break;
+        // row 83: the engine card of Settings > AI
+        row = document.querySelector('[data-engine-card="ollama"]');
+        if (row) break;
         await new Promise((r) => setTimeout(r, 150));
       }
       if (!row) return { row: false };
-      // the row carries the 'running' badge first and the 'external' one
-      // after it: pick by text, not by position
-      const badges = [...row.querySelectorAll('.m-badge')];
-      const extBadge = badges.find((b) => b.textContent.trim() === 'external');
-      const acts = [...row.querySelectorAll('button[data-act]')].map((b) => b.getAttribute('data-act'));
+      const line = row.querySelector('[data-role="engine-line"]')?.textContent ?? '';
+      const sw = row.querySelector('[data-act="engine-switch"]');
+      const acts = [...row.querySelectorAll('[data-act]')].filter((b) => !b.disabled).map((b) => b.getAttribute('data-act'));
       return {
         row: true,
-        running: row.querySelector('.ep-dot')?.classList.contains('on') === true,
-        badgeTexts: badges.map((b) => b.textContent.trim()),
-        external: !!extBadge,
-        badgeTitle: extBadge?.getAttribute('title') ?? '',
-        acts,
-        modalSelects: document.querySelectorAll('#setupModal select').length,
+        running: /^(Uses your|Runs on the CPU)/.test(line),
+        badgeTexts: [line],
+        external: /started outside purr/.test(line) && sw?.disabled === true,
+        badgeTitle: sw?.getAttribute('title') ?? '',
+        acts: acts.map((a) => (a === 'engine-switch' ? 'stop' : a)),
+        modalSelects: document.querySelectorAll('#setupModal select').length + document.querySelectorAll('#settingsPop select').length,
       };
     })()`);
     check('row34 C1: the fake Ollama (answering on its port, not installed, not started by purr) shows external',
@@ -7283,14 +7330,15 @@ if (existsSync(APP_BIN)) {
         const main = pop.querySelector('.set-modal-main');
         out.push({ sec, visible, othersHidden, panelScrollW: panel ? panel.scrollWidth : -1, panelClientW: panel ? panel.clientWidth : -1, mainScrollW: main.scrollWidth, mainClientW: main.clientWidth, popScrollW: pop.scrollWidth, popClientW: pop.clientWidth });
       }
-      // the last control of the Engines section is reachable (row 56 part 9:
-      // About is the last section now, so Engines is opened first)
-      pop.querySelector('.set-nav-item[data-section="engines"]').click();
+      // row 83: the last control of the AI section (its Advanced part open)
+      // is reachable
+      pop.querySelector('.set-nav-item[data-section="ai"]').click();
+      document.querySelector('#aiAdvanced').open = true;
       await new Promise((r) => setTimeout(r, 150));
       const main = pop.querySelector('.set-modal-main');
       main.scrollTop = main.scrollHeight;
       await new Promise((r) => setTimeout(r, 200));
-      const mgr = document.querySelector('#btnSetupManager');
+      const mgr = document.querySelector('#setupCustomGo');
       const modal = pop.querySelector('.modal').getBoundingClientRect();
       const mr = mgr.getBoundingClientRect();
       const mgrVisible = mr.width > 0 && mr.bottom <= modal.bottom + 1 && mr.top >= modal.top - 1;
@@ -7306,15 +7354,14 @@ if (existsSync(APP_BIN)) {
       const closedAgain = !pop.classList.contains('open');
       return { out, sectionCount: nav.length, mgrVisible, escClosed, reopened, closedAgain };
     })()`).catch((e) => ({ evalError: String(e) }));
-    // row 46: the separate Models section is gone; row 56 part 9 adds About,
-    // so the modal has seven sections
-    check('row42-17: the modal has the seven sections (row 56 adds About) and each one opens alone',
-      secRes.sectionCount === 7 && secRes.out.every((s) => s.visible && s.othersHidden),
+    // row 83: AI, Agent, Memory, Skills, MCP servers, About (the mockup)
+    check('row42-17 / row 83: the modal has the six sections of the mockup and each one opens alone',
+      secRes.sectionCount === 6 && secRes.out.every((s) => s.visible && s.othersHidden),
       JSON.stringify(secRes.out?.map((s) => [s.sec, s.visible, s.othersHidden])));
     check('row42-17: no horizontal overflow in the settings at 1280x800 (panel, body and backdrop)',
       Array.isArray(secRes.out) && secRes.out.every((s) => s.panelScrollW <= s.panelClientW + 1 && s.mainScrollW <= s.mainClientW + 1 && s.popScrollW <= s.popClientW + 1),
       JSON.stringify(secRes.out?.map((s) => [s.sec, s.panelScrollW, s.panelClientW, s.mainScrollW, s.mainClientW])));
-    check('row42-17: the last control of the Engines section is reachable after scrolling', secRes.mgrVisible === true, String(secRes.mgrVisible));
+    check('row42-17 / row 83: the last control of the AI section is reachable after scrolling', secRes.mgrVisible === true, String(secRes.mgrVisible));
     check('row42-17: Esc closes, the gear reopens, the close button closes',
       secRes.escClosed === true && secRes.reopened === true && secRes.closedAgain === true,
       JSON.stringify({ escClosed: secRes.escClosed, reopened: secRes.reopened, closedAgain: secRes.closedAgain }));
@@ -7801,7 +7848,9 @@ if (existsSync(APP_BIN)) {
       pop.querySelector('.set-nav-item[data-section="memory"]').click();
       await new Promise((r) => setTimeout(r, 400));
       const row = [...pop.querySelectorAll('#settingsMemory .ep-row')].find((r2) => r2.textContent.includes('remember that I am Ada'));
-      const badges = row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent) : [];
+      // row 83: the source is the scope pill's tip (manual = an explicit save)
+      const pill = row?.querySelector('[data-role="mem-scope"]');
+      const badges = pill ? [pill.title === 'Learned from a chat' ? 'auto' : 'manual'] : [];
       document.querySelector('#btnSettingsPopClose').click();
       return { found: !!row, badges };
     })()`).catch((e) => ({ evalError: String(e) }));
@@ -10607,7 +10656,7 @@ try {
       return { title, urlVal, labelVal, testLine, keyShown, status: status(), modalClosed: !modal.classList.contains('open') };
     })()`);
     check('row49-5: Edit opens the wizard prefilled; Test shows Key rejected, the key row appears, saving the key turns the card Online - 1 model and closes the modal',
-      r46Edited.title === 'Edit connection' && r46Edited.urlVal === `http://127.0.0.1:${r46Keyed.port}` && r46Edited.labelVal === 'Row 46 keyed'
+      r46Edited.title === 'Edit Row 46 keyed' && r46Edited.urlVal === `http://127.0.0.1:${r46Keyed.port}` && r46Edited.labelVal === 'Row 46 keyed'
         && r46Edited.testLine.includes('Key rejected') && r46Edited.keyShown === true
         && r46Edited.status === 'Online - 1 model' && r46Edited.modalClosed === true,
       JSON.stringify(r46Edited).slice(0, 300));
@@ -10625,7 +10674,7 @@ try {
       for (let i = 0; i < 60 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       const addr = document.querySelector('#cwAddress');
       const info = addr ? { tag: addr.tagName, value: addr.value } : null;
-      modal.click(); // the backdrop closes the wizard without saving
+      document.querySelector('#connWizardBack').click(); // row 83: '\u2190 AI' leaves the page without saving
       await new Promise((r) => setTimeout(r, 250));
       return { copyGone, urlRowGone, info, closed: !modal.classList.contains('open') };
     })()`);
@@ -10880,6 +10929,8 @@ try {
     const r47DeadPort = await pickFreePort();
     const r47Draft = await r46.evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
+      // row 83: the connections and the model editor live in AI > Advanced
+      document.querySelector('#aiAdvanced').open = true;
       const card = () => pop.querySelector('[data-conn-id="manual:row46-conn"]');
       // row 49 part 5: the card itself is the toggle
       if (!card().querySelector('[data-role="conn-models-panel"]')) card().querySelector('[data-role="conn-head"]').click();
@@ -12097,13 +12148,13 @@ if (existsSync(APP_BIN)) {
     check('V56a part 6: closing the last tab gives the chat the full main area again',
       r56Closed?.editor === false && Math.abs(r56Closed.cw - r56Closed.mw) <= 2, JSON.stringify(r56Closed));
 
-    // ---- part 7: the app tooltip on a .help-q (Settings > Agent) ----
+    // ---- part 7: the app tooltip on a row title's example tip (Settings > Agent; row 83 replaced the ? marks) ----
     const r56TipHover = await evalJs(`(async () => {
       document.querySelector('#btnSettings').click();
       for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
       document.querySelector('.set-nav-item[data-section="agent"]')?.click();
       await new Promise((r) => setTimeout(r, 250));
-      const q = [...document.querySelectorAll('#settingsPop .help-q')].find((el) => el.getBoundingClientRect().width > 0);
+      const q = [...document.querySelectorAll('#settingsPop .st-t[data-tip], #settingsPop .st-tipped')].find((el) => el.getBoundingClientRect().width > 0);
       if (!q) return { q: false };
       const want = q.getAttribute('data-tip');
       q.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
@@ -12138,7 +12189,7 @@ if (existsSync(APP_BIN)) {
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 }).catch(() => undefined);
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 }).catch(() => undefined);
     const r56TipKey = await evalJs(`(async () => {
-      const q = [...document.querySelectorAll('#settingsPop .help-q')].find((el) => el.getBoundingClientRect().width > 0);
+      const q = [...document.querySelectorAll('#settingsPop .st-t[data-tip], #settingsPop .st-tipped')].find((el) => el.getBoundingClientRect().width > 0);
       if (!q) return { q: false };
       const tip = () => document.querySelector('#appTip');
       q.focus();
@@ -12211,7 +12262,25 @@ if (existsSync(APP_BIN)) {
   writeFileSync(r59File, 'row59 attached\n');
   writeFileSync(`${r59Picked}/inside.txt`, 'row59 picked\n');
   let r59Pid = null;
+  // 0.1.4: Computer access is on by default and the switch approves the home
+  // root (store.ts switchHomeApproved), which covers everything under the
+  // test HOME. These checks test the approval record itself, so they run with
+  // the switch off; the previous value comes back in finally.
+  const r59Switch = `${privateHome}/row59-switch-on`;
+  mkdirSync(r59Switch, { recursive: true });
+  writeFileSync(`${r59Switch}/inside.txt`, 'row59 switch on\n');
+  let r59PrevAccess = null;
+  const r59SetAccess = (on) => evalJs(`(async () => {
+    const cfg = await window.purr.settings.get();
+    const prev = cfg.computerAccess;
+    const saved = await window.purr.settings.set({ ...cfg, computerAccess: ${on} });
+    return { prev, now: saved.computerAccess };
+  })()`);
   try {
+    await settlePersist();
+    const off = await r59SetAccess(false);
+    r59PrevAccess = off?.prev ?? null;
+    check('row59-2: Computer access is switched off for the approval-record checks', off?.now === false, JSON.stringify(off));
     // (1) the renderer injects a session with a folder and an attached file
     // main never approved: plain store.save, no picker
     await settlePersist();
@@ -12308,13 +12377,32 @@ if (existsSync(APP_BIN)) {
     check('row59-2: the picker path works: projects:pick approves the root, projects:add adds it, reads inside work',
       proj?.picked === r59Picked && /^proj-[0-9a-f]{8}$/.test(proj?.id ?? '') && proj?.root === r59Picked && proj?.read === 'row59 picked\n',
       JSON.stringify(proj).slice(0, 300));
+
+    // (6) the intended 0.1.4 behaviour: with Computer access on, a session
+    // folder under the home the picker never saw (plain store.save, as in
+    // (1)) is readable and listable: the switch approves the home root
+    const on = await r59SetAccess(true);
+    await settlePersist();
+    const switchOn = await evalJs(`(async () => {
+      const api = window.purr;
+      const s = await api.store.get();
+      const sessions = (s.sessions ?? []).filter((x) => x.id !== 'verify-row59-on');
+      sessions.push({ id: 'verify-row59-on', title: 'Verify row 59 switch on', files: [], messages: [], workFolder: ${JSON.stringify(r59Switch)}, created: Date.now() });
+      await api.store.save({ ...s, sessions });
+      const read = await api.fs.readFile(${JSON.stringify(`${r59Switch}/inside.txt`)}).then((r) => r.text).catch((e) => String(e.message ?? e).slice(0, 120));
+      const list = await api.fs.listFolder(${JSON.stringify(r59Switch)}).then(() => 'ok').catch((e) => String(e.message ?? e).slice(0, 120));
+      return { read, list };
+    })()`).catch((e) => ({ evalError: String(e) }));
+    check('row59-2: with Computer access on, a session folder under the home (never picked) is readable and listable',
+      on?.now === true && switchOn?.read === 'row59 switch on\n' && switchOn?.list === 'ok', JSON.stringify({ on, switchOn }).slice(0, 300));
   } catch (e) {
     check('row 59: verificarea a dat eroare', false, String(e).slice(0, 300));
   } finally {
+    if (r59PrevAccess !== null) await r59SetAccess(r59PrevAccess).catch(() => undefined);
     await settlePersist();
     await evalJs(`(async () => {
       const st = await window.purr.store.get();
-      const sessions = (st.sessions ?? []).filter((x) => x.id !== 'verify-row59');
+      const sessions = (st.sessions ?? []).filter((x) => x.id !== 'verify-row59' && x.id !== 'verify-row59-on');
       await window.purr.store.save({ ...st, sessions, currentId: sessions[0]?.id ?? null, activeProjectId: null });
       const pid = ${JSON.stringify(r59Pid)};
       if (pid) await window.purr.projects.remove({ id: pid });
@@ -12322,7 +12410,7 @@ if (existsSync(APP_BIN)) {
       return true;
     })()`).catch(() => undefined);
     await waitBooted();
-    for (const d of [r59Injected, `${privateHome}/row59-attached`, r59Picked]) rmSync(d, { recursive: true, force: true });
+    for (const d of [r59Injected, `${privateHome}/row59-attached`, r59Picked, r59Switch]) rmSync(d, { recursive: true, force: true });
   }
 }
 
@@ -12379,11 +12467,13 @@ if (existsSync(APP_BIN)) {
       await r51.evalJs(`document.querySelector('#btnAddConnection').click()`);
       await sleep(300);
       const step1 = await r51.evalJs(`(() => {
-        const grid = document.querySelector('[data-role="cw-cloud-tiles"]');
+        // row 83: the five tiles of Add a provider (four cloud + Other server)
+        const grid = document.querySelector('[data-role="cw-tiles"]');
+        const cloudTiles = grid ? [...grid.querySelectorAll('[data-tile^="cloud-"]')] : [];
         return {
-          cloud: grid ? [...grid.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile).join('|') : '',
-          labels: grid ? [...grid.querySelectorAll('[data-tile]')].map((t) => t.textContent.trim()).join('|') : '',
-          other: !!document.querySelector('[data-tile="other"]'),
+          cloud: cloudTiles.map((t) => t.dataset.tile).join('|'),
+          labels: cloudTiles.map((t) => t.textContent.trim()).join('|'),
+          other: !!document.querySelector('[data-tile="server"]'),
           modal: !!document.querySelector('#connWizardModal.open, #connWizardModal[open]'),
         };
       })()`);
@@ -12412,11 +12502,12 @@ if (existsSync(APP_BIN)) {
       })()`);
       await r51.evalJs(`document.querySelector('#cwTest').click()`);
       let testLine = '';
-      for (let i = 0; i < 60 && !/Connected/.test(testLine); i++) {
+      for (let i = 0; i < 60 && !/Key works|Connected/.test(testLine); i++) {
         await sleep(250);
         testLine = await r51.evalJs(`document.querySelector('#cwTestLine')?.textContent ?? ''`);
       }
-      check(`V51/${p.preset}: Test answers 'Connected' with the listed models`, /Connected/.test(testLine), testLine);
+      // row 83: a cloud key that answered reads 'Key works · N models available'
+      check(`V51/${p.preset}: Test answers 'Key works' with the listed models`, /^Key works · \d+ models? available/.test(testLine), testLine);
       const urls = await fakeUrls(p.preset);
       check(`V51/${p.preset}: Test hit the preset's endpoint (${p.testUrl})`,
         urls.some((u) => u.startsWith(p.testUrl)), JSON.stringify(urls.slice(-3)));
@@ -12703,8 +12794,8 @@ if (existsSync(APP_BIN)) {
         const inputs = [...document.querySelectorAll('input')].map((el) => el.value).join('|');
         return { state, replace, remove, keyInput, testLine, inputs, html: document.documentElement.outerHTML };
       })()`).catch((e) => ({ evalError: String(e) }));
-      check('row57-5b: the Edit wizard shows Key set with Replace and Remove and no key field',
-        wiz?.state === 'Key set' && wiz?.replace === true && wiz?.remove === true && wiz?.keyInput === false,
+      check('row57-5b: the Edit wizard shows Key saved (row 83 wording) with Replace and Remove and no key field',
+        wiz?.state === 'Key saved' && wiz?.replace === true && wiz?.remove === true && wiz?.keyInput === false,
         JSON.stringify({ ...wiz, html: undefined, inputs: undefined }).slice(0, 200));
       check('row57-5b: Test of the edited connection works with the stored key (resolved in main)', /Connected/.test(wiz?.testLine ?? ''), wiz?.testLine ?? '');
       check('row57-5b: no input value and no DOM text carries the key', !String(wiz?.inputs ?? '').includes(r57Key) && !String(wiz?.html ?? '').includes(r57Key), '');
@@ -12850,7 +12941,8 @@ if (existsSync(APP_BIN)) {
         const first = checked();
         const checkbox = !!document.querySelector('#setConfirmDestructive');
         const byp = document.querySelector('#setPermBypass');
-        const bypStyle = byp?.getAttribute('style') ?? '';
+        // row 83: the segmented choice; Bypass on is the .st-tab.on.warn style
+        const bypStyle = byp?.classList.contains('warn') ? getComputedStyle(byp).color + ' var(--warn)' : '';
         document.querySelector('#setPermAsk').click();
         let pill = '';
         for (let i = 0; i < 30; i++) {
@@ -12893,7 +12985,8 @@ if (existsSync(APP_BIN)) {
         let edit = null;
         for (let i = 0; i < 60 && !edit; i++) {
           await new Promise((r) => setTimeout(r, 100));
-          pop.querySelector('.set-nav-item[data-section="general"]')?.click();
+          pop.querySelector('.set-nav-item[data-section="ai"]')?.click();
+          const adv = document.querySelector('#aiAdvanced'); if (adv) adv.open = true;
           edit = pop.querySelector('[data-conn-id="manual:row58-keyed"] [data-role="conn-edit"]');
         }
         if (!edit) return false;
@@ -12931,8 +13024,8 @@ if (existsSync(APP_BIN)) {
       })()`).catch((e) => ({ evalError: String(e) }));
       check('row58-4: Edit shows only Cancel (no Back) and one primary Save; Test is a small link-style action',
         nameOnly.footer?.back === false && nameOnly.footer?.cancel === true && nameOnly.footer?.saves === 2
-          && nameOnly.look?.text === 'Save' && nameOnly.look?.cls === 'btn-primary'
-          && nameOnly.testLink?.role === 'cw-test-link' && nameOnly.testLink?.cls === '' && nameOnly.testLink?.text === 'Test',
+          && nameOnly.look?.text === 'Save' && /primary/.test(nameOnly.look?.cls ?? '')
+          && nameOnly.testLink?.role === 'cw-test-link' && /st-link/.test(nameOnly.testLink?.cls ?? '') && nameOnly.testLink?.text === 'Test',
         JSON.stringify(nameOnly).slice(0, 300));
       check('row58-4: a name-only edit saves without testing and the form closes at once with Saved',
         nameOnly.closed === true && nameOnly.sawTesting === false && nameOnly.ms < 1500 && nameOnly.label === 'Row 58 renamed' && nameOnly.hasKey === true && nameOnly.saved === true,
@@ -12972,10 +13065,10 @@ if (existsSync(APP_BIN)) {
       })()`).catch((e) => ({ evalError: String(e) }));
       check('row58-4: a wrong key - Save shows Testing..., then Key rejected under the fields and the same button reads Save anyway (secondary); nothing saved yet',
         wrong.sawTesting === true && wrong.reason === 'Key rejected' && wrong.reasonBelowFields === true
-          && wrong.text === 'Save anyway' && wrong.cls === 'btn-ghost' && wrong.open === true && wrong.stillKeyed === true,
+          && wrong.text === 'Save anyway' && !/primary/.test(wrong.cls) && wrong.open === true && wrong.stillKeyed === true,
         JSON.stringify(wrong).slice(0, 300));
       check('row58-4: Save anyway is for that attempt only - editing a field turns it back into the primary Save',
-        wrong.afterEdit?.text === 'Save' && wrong.afterEdit?.cls === 'btn-primary', JSON.stringify(wrong.afterEdit ?? wrong).slice(0, 200));
+        wrong.afterEdit?.text === 'Save' && /primary/.test(wrong.afterEdit?.cls ?? ''), JSON.stringify(wrong.afterEdit ?? wrong).slice(0, 200));
       // (c) the good key: Save tests, passes, saves and closes with Saved
       const good = await r58.evalJs(`(async () => {
         document.querySelector('#cwSave').click();
@@ -12997,15 +13090,17 @@ if (existsSync(APP_BIN)) {
         const modal = document.querySelector('#connWizardModal');
         for (let i = 0; i < 40 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
         const step1Back = !!document.querySelector('#connWizardFoot [data-role="cw-back"]');
+        document.querySelector('[data-tile="server"]')?.click();
         document.querySelector('[data-tile="other"]')?.click();
         await new Promise((r) => setTimeout(r, 150));
         const foot = document.querySelector('#connWizardFoot');
-        const res = { step1Back, back: !!foot.querySelector('[data-role="cw-back"]'), cancel: !!foot.querySelector('[data-role="cw-cancel"]'), save: document.querySelector('#cwSave')?.textContent ?? '', anyway: !!document.querySelector('#cwSaveAnyway') };
+        // row 83: the wizard is a page; '\u2190 AI' (#connWizardBack) is the way back
+        const res = { step1Back, back: !!document.querySelector('#connWizardBack'), cancel: !!foot.querySelector('[data-role="cw-cancel"]'), save: document.querySelector('#cwSave')?.textContent ?? '', anyway: !!document.querySelector('#cwSaveAnyway') };
         foot.querySelector('[data-role="cw-cancel"]')?.click();
         document.querySelector('#btnSettingsPopClose')?.click();
         return res;
       })()`).catch((e) => ({ evalError: String(e) }));
-      check('row58-4: the Add wizard shows Back only in its later step, with Cancel and the one Save (no second save button)',
+      check('row58-4 / row 83: the Add a provider page has its way back, Cancel and the one Save (no second save button)',
         add.step1Back === false && add.back === true && add.cancel === true && add.save === 'Save' && add.anyway === false, JSON.stringify(add));
       r58.close();
     }
@@ -13099,13 +13194,14 @@ if (existsSync(APP_BIN)) {
         const pop = document.querySelector('#settingsPop');
         const panel = async (id) => {
           let btn = null;
-          for (let i = 0; i < 60 && !btn; i++) { await sleep(100); btn = pop.querySelector('[data-mcp-id="' + id + '"].ep-row [data-role="mcp-secrets"]'); }
+          for (let i = 0; i < 60 && !btn; i++) { await sleep(100); btn = pop.querySelector('[data-mcp-id="' + id + '"].ep-row [data-role="mcp-edit"]'); }
           if (!btn) return null;
           btn.click();
           await sleep(200);
           const p = pop.querySelector('[data-role="mcp-secrets-panel"][data-mcp-id="' + id + '"]');
           return p ? {
-            label: btn.textContent,
+            // row 83: the env / headers live in the server's Edit panel
+            label: [...p.closest('[data-role="mcp-edit-panel"]').querySelectorAll('.st-label')].map((l) => l.textContent).find((t) => /^(Environment|Headers)/.test(t)) ?? '',
             rows: [...p.querySelectorAll('[data-role="mcp-secret-row"]')].map((r) => ({
               name: r.getAttribute('data-name'),
               state: r.querySelector('[data-role="mcp-secret-state"]')?.textContent ?? null,
@@ -13118,7 +13214,9 @@ if (existsSync(APP_BIN)) {
         const hdr = await panel('mcp-row59-hdr');
         const htmlSettings = document.documentElement.outerHTML;
         const inputsSettings = [...document.querySelectorAll('input, textarea')].map((el) => el.value).join('|');
-        document.querySelector('#btnSetupManager').click();
+        // row 83: the Hugging Face token lives in Settings > AI > Advanced
+        document.querySelector('.set-nav-item[data-section="ai"]').click();
+        document.querySelector('#aiAdvanced').open = true;
         let state = null;
         for (let i = 0; i < 150 && !state; i++) { await sleep(100); state = document.querySelector('[data-role="hf-token-state"]')?.textContent ?? null; }
         const hf = {
@@ -13130,7 +13228,7 @@ if (existsSync(APP_BIN)) {
         return { env, hdr, hf, html: htmlSettings + document.documentElement.outerHTML, inputs: inputsSettings + '|' + [...document.querySelectorAll('input, textarea')].map((el) => el.value).join('|') };
       })()`).catch((e) => ({ evalError: String(e) }));
       check('row59-1: Settings > MCP shows Env (1) / Headers (1) with the name, set, Replace and Remove',
-        ui?.env?.label === 'Env (1)' && ui?.hdr?.label === 'Headers (1)' &&
+        /^Environment/.test(ui?.env?.label ?? '') && /^Headers/.test(ui?.hdr?.label ?? '') &&
         JSON.stringify(ui?.env?.rows) === JSON.stringify([{ name: 'FIX_TOKEN', state: 'set', replace: true, remove: true }]) &&
         JSON.stringify(ui?.hdr?.rows) === JSON.stringify([{ name: 'X-Fix-Token', state: 'set', replace: true, remove: true }]),
         JSON.stringify({ env: ui?.env, hdr: ui?.hdr, evalError: ui?.evalError }).slice(0, 300));
@@ -13173,7 +13271,8 @@ if (existsSync(APP_BIN)) {
         if (!pop.classList.contains('open')) { document.querySelector('#btnSettings').click(); await sleep(400); }
         const openPanel = async (id) => {
           if (pop.querySelector('[data-role="mcp-secrets-panel"][data-mcp-id="' + id + '"]')) return;
-          pop.querySelector('[data-mcp-id="' + id + '"].ep-row [data-role="mcp-secrets"]')?.click();
+          pop.querySelector('.set-nav-item[data-section="mcp"]').click();
+          pop.querySelector('[data-mcp-id="' + id + '"].ep-row [data-role="mcp-edit"]')?.click();
           await sleep(200);
         };
         await openPanel('mcp-row59-hdr');
@@ -13237,6 +13336,7 @@ if (existsSync(APP_BIN)) {
   rmSync(r60Dir, { recursive: true, force: true });
   for (const d of [r60Injected, r60Picked]) { rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); }
   let r60 = null;
+  let r60PrevAccess = null;
   try {
     const r60Port = await spawnFake('fake-setup-server.mjs');
     let up = false;
@@ -13263,6 +13363,19 @@ if (existsSync(APP_BIN)) {
           return { phase: fin?.phase ?? null, message: fin?.message ?? '' };
         } finally { if (typeof off === 'function') off(); }
       })()`;
+      // 0.1.4: Computer access is on by default and approves the home root,
+      // which covers both folders under the test HOME; these checks test the
+      // models-folder approval itself, so they run with the switch off (put
+      // back before the instance closes)
+      const r60Access = (on) => r60.evalJs(`(async () => {
+        const s = await window.purr.settings.get();
+        const prev = s.computerAccess;
+        const saved = await window.purr.settings.set({ ...s, computerAccess: ${on} });
+        return { prev, now: saved.computerAccess };
+      })()`);
+      const r60Off = await r60Access(false);
+      r60PrevAccess = r60Off?.prev ?? null;
+      check('row60: Computer access is switched off for the models-folder approval checks', r60Off?.now === false, JSON.stringify(r60Off));
       // (1) the renderer injects a models folder with settings:set alone
       const injectedSet = await r60.evalJs(`(async () => {
         const s = await window.purr.settings.get();
@@ -13290,8 +13403,11 @@ if (existsSync(APP_BIN)) {
         if (shown?.note) break;
         await sleep(150);
       }
-      check('row60: the manager shows the custom folder is not approved, the folder used, and Choose folder (act primary)',
-        shown?.notePath === r60Injected && /Not approved/.test(shown?.note ?? '') && shown?.path === `${r60Dir}/models` && shown?.btn === 'Choose folder' && shown?.cls === 'act primary',
+      // row 83 (5b21973): the Models folder row uses the settings button
+      // classes (st-btn, primary while the folder is not approved) and
+      // 'Choose...' once it is
+      check('row60: the manager shows the custom folder is not approved, the folder used, and Choose folder (primary, row 83 classes)',
+        shown?.notePath === r60Injected && /Not approved/.test(shown?.note ?? '') && shown?.path === `${r60Dir}/models` && shown?.btn === 'Choose folder' && shown?.cls === 'st-btn primary sm',
         JSON.stringify(shown).slice(0, 300));
       // (3) Choose folder goes through the picker: approved, the next download lands there
       const chosen = await r60.evalJs(`(async () => {
@@ -13305,7 +13421,7 @@ if (existsSync(APP_BIN)) {
         return { note: !!document.querySelector('#setupModelsDirUnapproved'), path: document.querySelector('#setupModelsDirPath')?.textContent ?? '', btn: btn?.textContent ?? '', modelsDir: (await window.purr.settings.get()).modelsDir, approvalsLeak: 'approvals' in (await window.purr.store.get()) };
       })()`);
       check('row60: Choose folder (the picker) approves the folder; the row shows it with no notice',
-        chosen?.note === false && chosen?.path === r60Picked && chosen?.modelsDir === r60Picked && chosen?.btn === 'Choose…' && chosen?.approvalsLeak === false,
+        chosen?.note === false && chosen?.path === r60Picked && chosen?.modelsDir === r60Picked && chosen?.btn === 'Choose...' && chosen?.approvalsLeak === false,
         JSON.stringify(chosen).slice(0, 300));
       rmSync(`${r60Dir}/models/tiny.gguf`, { force: true });
       const d2 = await r60.evalJs(dl('tiny.gguf'));
@@ -13316,6 +13432,9 @@ if (existsSync(APP_BIN)) {
   } catch (e) {
     check('row60: verification errored', false, String(e).slice(0, 300));
   } finally {
+    if (r60 && r60PrevAccess !== null) {
+      await r60.evalJs(`(async () => { const s = await window.purr.settings.get(); await window.purr.settings.set({ ...s, computerAccess: ${r60PrevAccess} }); return true; })()`).catch(() => undefined);
+    }
     try { r60?.close(); } catch { /* already closed */ }
     await tracker.stopTracked('row60');
     for (const d of [r60Dir, r60Injected, r60Picked]) rmSync(d, { recursive: true, force: true });
@@ -13864,9 +13983,12 @@ try {
         // let the boot's own debounced save (300 ms) land first, so the
         // renderer's beforeunload flush has nothing older to write over ours
         await new Promise((r) => setTimeout(r, 1500));
+        // a fresh profile has no data file yet (store.get answers null): the
+        // write carries a sessions array, which store:save requires since
+        // row 85 (F14); without it the save was refused and nothing landed
         const s = (await window.purr.store.get()) ?? {};
         // queued, not awaited: the quit path must wait for it
-        void window.purr.store.save({ ...s, version: s.version ?? 3, r79Marker: 'R79-SESSION-END' });
+        void window.purr.store.save({ ...s, sessions: Array.isArray(s.sessions) ? s.sessions : [], version: s.version ?? 3, r79Marker: 'R79-SESSION-END' });
         return window.purr.win.testSessionEnd();
       })()`).catch((e) => String(e));
       inst.close();

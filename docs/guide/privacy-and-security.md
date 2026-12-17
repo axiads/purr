@@ -11,10 +11,10 @@ computer, and what protects you while the agent works.
 | You use a **local model** | Nothing leaves the computer (or only goes to the server address you entered, for a server on your network) | Your engine |
 | You use a **cloud model** you connected | Your conversation, attached file contents and the run's tool results | That provider only (OpenAI, Anthropic, DeepSeek or OpenRouter), with that connection's key |
 | **Web access** is on and the agent uses a web tool | The search words or the page address | DuckDuckGo Lite (or your search server), the page the model asked for, Wikipedia, GitHub or Stack Overflow |
-| You click **Install** or **Download** in the setup or the manager | Requests for engine and model files | GitHub releases and Hugging Face (with your Hugging Face token, if you set one) |
+| You click **Install** or **Download** in the setup or in **Settings > AI** | Requests for engine and model files | GitHub releases and Hugging Face (with your Hugging Face token, if you set one) |
 | An engine downloads by itself | Requests from that engine | Ollama pulls models from the Ollama library; Strata's installer and packs come from Strata's own sources; vLLM's installer fetches Python and vLLM from PyPI; vLLM fetches model weights from Hugging Face |
-| You add a skill **From URL** | A request for that link | Only the link you typed (and the GitHub API for a GitHub folder) |
-| **Check for updates** is on (default) | A request for the latest release, with no information about you | `api.github.com` once a day; downloads from GitHub only after you click **Update now** |
+| You add a skill **From a link** | A request for that link | Only the link you typed (and the GitHub API for a GitHub folder) |
+| **Check for updates automatically** is on (default) | A request for the latest release, with no information about you | `api.github.com` once a day; downloads from GitHub only after you click **Update now** |
 | You add an **MCP server** | Whatever that server does | The server may use the network itself; purr sends nothing new for it |
 
 Nothing else. The hardware check of the setup wizard, document reading, charts, the canvas and

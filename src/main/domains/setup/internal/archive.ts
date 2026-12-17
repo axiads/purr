@@ -189,8 +189,10 @@ async function writeEntryFile(reader: BlockReader, dest: string, size: number, m
   }
   const ws = createWriteStream(dest)
   let streamError: Error | null = null
+  let onStreamError: (e: Error) => void = () => undefined
   ws.on('error', (e) => {
     streamError = e as Error
+    onStreamError(e as Error)
   })
   try {
     let written = 0
@@ -198,7 +200,14 @@ async function writeEntryFile(reader: BlockReader, dest: string, size: number, m
       const data = await reader.nextChunk(Math.min(1 << 20, size - written))
       if (streamError) throw streamError
       const ok = ws.write(data)
-      if (!ok) await new Promise<void>((r) => ws.once('drain', r))
+      // row 85 (F13): an error while backpressured never emits 'drain'
+      if (!ok) {
+        await new Promise<void>((resolve, reject) => {
+          if (streamError) { reject(streamError); return }
+          onStreamError = reject
+          ws.once('drain', () => { onStreamError = () => undefined; resolve() })
+        })
+      }
       written += data.length
     }
   } catch (e) {

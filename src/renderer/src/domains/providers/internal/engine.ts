@@ -8,6 +8,7 @@ import { renderEngine } from './footer'
 import { modelPop } from './popovers'
 import { renderModelList } from './picker'
 import { chooseConnectionModel } from '../../../../../shared/providerPresets'
+import { openSettingsAt } from '../../../settingsView'
 /* ---------------- local engine (real Ollama) ---------------- */
 
 export function selectedModel(): ModelMeta | undefined {
@@ -58,7 +59,14 @@ export async function refreshEngineStatus(): Promise<void> {
     engine.models = st.models
     if (st.vramTotalGb) engine.vramTotalGb = st.vramTotalGb
     const sel = selectedModel()
-    if (!engine.selected || !sel) {
+    // row 83: the model of the engine purr manages stays selected while that
+    // engine is off ("Selected model (not running)", Turn on <engine>);
+    // purr never jumps to another connection behind the user's back
+    const managedId = settings.managedEngine ? `purr:${settings.managedEngine.engine}` : null
+    const keepManaged = !!engine.selected && managedId !== null && engine.selectedProvider === managedId
+    if (keepManaged && !sel) {
+      // nothing to change: the card and the chat say the engine is off
+    } else if (!engine.selected || !sel) {
       // M5: modelul implicit din setari are prioritate peste primul model listat
       const def = settings.defaultModel
         ? engine.models.find((m) => m.name === settings.defaultModel) ?? null
@@ -79,6 +87,18 @@ export async function refreshEngineStatus(): Promise<void> {
   // the dot) on every refresh
   settingsViewHandle?.onEngineUpdate()
   if (modelPop.classList.contains('open')) renderModelList()
+}
+
+/** Row 83: selects a model of a connection that answers now (Settings > AI
+    > Change model, the chat's 'Or use a model that is ready now'); the same
+    steps as the picker's choice. */
+export function selectModel(providerId: string, name: string): void {
+  engine.selected = name
+  engine.selectedProvider = providerId
+  engine.ttftMs = 0
+  renderEngine()
+  if (modelPop.classList.contains('open')) renderModelList()
+  schedulePersist()
 }
 
 /** Row 75: after the connection wizard saved a cloud connection, select the
@@ -137,6 +157,6 @@ export async function selectStartedEngine(engineId: EngineId): Promise<{ label: 
 /* row 21 (§7): "I already have a server" opens the endpoints popover; the
    settings view keeps owning the pop's toggle, only the classes are set here */
 export function openSettingsPop(): void {
-  $('#settingsPop').classList.add('open')
-  $('#btnSettings').setAttribute('aria-expanded', 'true')
+  // row 83: the settings open on AI (connections and engines live there)
+  openSettingsAt('ai')
 }

@@ -338,7 +338,8 @@ function workflowIssues(text) {
   if (!/tags:\s*\n\s*- 'v\*\.\*\.\*'/.test(text)) issues.push('no v*.*.* tag trigger');
   if (!/workflow_dispatch:/.test(text)) issues.push('no manual trigger');
   if (!/os: \[ubuntu-latest, windows-latest, macos-15-intel\]/.test(text)) issues.push('matrix is not ubuntu/windows/macos-15-intel');
-  if (!/if: \$\{\{ !cancelled\(\) && startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/.test(text)) issues.push('the draft release must run even when one platform failed');
+  if (!/if: \$\{\{ !cancelled\(\) && needs\.test\.result == 'success' && startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/.test(text)) issues.push('the draft release must run even when one platform failed, and never after a failed gate');
+  if (!/needs: \[build, test\]/.test(text)) issues.push('the draft release must wait for the build and test jobs');
   // Electron 45 has no postinstall: the binary the unit gates launch comes from an explicit install step
   for (const step of ['npm ci', 'node node_modules/electron/install.js', 'npm run typecheck', 'npm run build', 'node scripts/run-unit-gates.mjs', 'electron-builder --linux --publish never', 'electron-builder --win --publish never', 'electron-builder --mac --publish never']) {
     if (!text.includes(step)) issues.push(`missing step: ${step}`);

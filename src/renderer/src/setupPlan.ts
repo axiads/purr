@@ -57,15 +57,31 @@ export type ModelAction = 'start' | 'download' | 'delete'
 
 /**
  * The manager's buttons on a model row (§7 "models per engine (download,
- * delete)"): a file-based model (llama.cpp GGUF, Basalt pack) is downloaded
- * when missing, started or deleted when present; an Ollama model lives in the
- * shared Ollama store (decision 1.2), so purr pulls it but never deletes it;
- * Strata and vLLM fetch their weights themselves at launch.
+ * delete)") - row 82: a model that is not on disk gets Download only; one
+ * that is gets 'start' (shown as Use: switch to it) unless the engine serves
+ * it now, and 'delete' (the trash with its confirmation) only when purr put
+ * it there (m.removable: a file purr downloaded, an Ollama tag purr pulled;
+ * Strata documents no delete for its packs). vLLM fetches its weights itself.
  */
 export function modelActions(engine: EngineId, m: LocalModelInfo): ModelAction[] {
-  if (engine === 'llamacpp' || engine === 'basalt') {
-    if (!m.downloaded) return m.custom ? [] : ['download']
-    return ['start', 'delete']
-  }
-  return m.downloaded ? [] : ['download']
+  if (!m.downloaded) return m.custom || engine === 'vllm' ? [] : ['download']
+  const out: ModelAction[] = []
+  // a Strata pack outside the catalog is the one the server serves; purr
+  // cannot launch it by name
+  if (m.running !== true && !(engine === 'strata' && m.custom)) out.push('start')
+  if (m.removable === true) out.push('delete')
+  return out
+}
+
+/** Row 82 (a): Tune belongs to a model that is on disk (never to a Download
+ *  row); vLLM has no tuned settings. */
+export function canTune(engine: EngineId, m: LocalModelInfo): boolean {
+  return m.downloaded && engine !== 'vllm'
+}
+
+/** Row 82 (owner): the 'models' list shows the catalog of an engine only
+ *  when that engine is installed or found running; the models already on
+ *  disk are always shown. */
+export function engineHasModels(e: { installed: string; running: boolean } | undefined): boolean {
+  return !!e && (e.installed !== 'none' || e.running)
 }

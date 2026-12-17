@@ -287,7 +287,8 @@ export async function streamChat(
     // tot, decoderul se goleste, asa cum un chunk de usage de la final nu se
     // pierde; finish_reason-ul nu mai opreste citirea, ci doar [DONE]/finalul
     buf += decoder.decode()
-    if (!sawDone && buf.trim()) handleLine(buf)
+    // row 85 (F08): a final [DONE] without a trailing newline counts too
+    if (!sawDone && buf.trim() && handleLine(buf)) sawDone = true
     // audit 55 F2: neither [DONE] nor a finish_reason arrived - the stream was
     // cut (proxy, gateway, server crash); the partial text stays, the turn
     // ends with an error instead of a clean done

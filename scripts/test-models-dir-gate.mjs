@@ -290,11 +290,12 @@ try {
     assert.ok(!/join\(this\.deps\.modelsDir\(\), `\$\{baseName\}\.purr\.json`\)/.test(mgr), 'the sidecar reads the folder twice')
     const main = src('src/main/index.ts')
     assert.match(main, /'fs:pick-folder'[\s\S]{0,700}approvePickedFolder\(picked\)/)
-    const ui = src('src/renderer/src/setupView.ts')
+    // row 83: the models folder row lives in Settings > AI > Advanced
+    const ui = src('src/renderer/src/aiSection.ts')
     assert.match(ui, /modelsDirUnapproved/)
     assert.match(ui, /'Choose folder'/)
     assert.match(ui, /setupModelsDirUnapproved/)
-    assert.match(ui, /api\.fs\.pickFolder\(\)[\s\S]{0,80}persist\(\{ modelsDir: dir \}\)/)
+    assert.match(ui, /purr\.fs\.pickFolder\(\)[\s\S]{0,120}persist\(\{ modelsDir: dir \}/)
   })
 
   await check('60d: mutation: an always-true approval would write the injected folder (so 60b is a real check)', async () => {

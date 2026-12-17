@@ -161,6 +161,9 @@ function scanObjects(buf: Buffer, raw: string): Map<number, PdfObject> {
     if (bodyEnd < 0) continue
     const body = raw.slice(bodyStart, bodyEnd)
     const streamStart = findStreamStart(body)
+    // row 85 (F27): the scan resumes AFTER this object (its stream data
+    // included): an "N 0 obj" byte pattern inside it is never an object
+    re.lastIndex = Math.max(re.lastIndex, bodyEnd + 'endobj'.length)
     if (streamStart < 0) {
       objects.set(num, { dict: body, decoded: null })
       continue
@@ -172,6 +175,7 @@ function scanObjects(buf: Buffer, raw: string): Map<number, PdfObject> {
     const endStream = raw.indexOf('endstream', dataStart)
     const rawStream =
       endStream > dataStart ? buf.subarray(dataStart, endStream) : buf.subarray(dataStart, bodyStart + body.length)
+    if (endStream > dataStart) re.lastIndex = Math.max(re.lastIndex, endStream)
     objects.set(num, { dict, decoded: decodeStream(dict, rawStream, budget) })
   }
   return objects

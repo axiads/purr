@@ -255,7 +255,8 @@ export class UpdateService {
   async download(): Promise<UpdateStatus> {
     const rel = this.latestNewer()
     if (!this.status.enabled || !rel) return this.getStatus()
-    if (this.dlAbort || this.status.download.state === 'verifying') return this.getStatus()
+    // row 85 (F22): never while an install of the verified file runs
+    if (this.dlAbort || this.status.download.state === 'verifying' || this.status.download.state === 'installing') return this.getStatus()
     if (this.status.download.state === 'ready' && this.verified?.version === rel.version) return this.getStatus()
     const kind = this.d.installKind
     const asset = pickInstallAsset(rel.assets, this.d.arch, kind)

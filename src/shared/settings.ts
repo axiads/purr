@@ -13,6 +13,7 @@ import { normalizeModelConfigs, type ModelConfig } from './modelConfig'
 import { normalizeSplitRatio } from './layoutUx'
 import type { PermMode } from './contracts/agent'
 import type { ManagedEngine } from './engineBoot'
+import type { EngineId } from './contracts/setup'
 
 export interface Settings {
   /** endpoint-uri adaugate manual de utilizator; detectia ii sondeaza la fiecare probe */
@@ -144,6 +145,20 @@ export interface Settings {
       ('0.2.0', no leading v) the title-bar pill no longer offers; null =
       nothing skipped. */
   skippedUpdateVersion: string | null
+  /** row 84 part 1: 'Open purr when you log in' (default off). Main applies
+      it wherever it changes: Electron app.setLoginItemSettings on macOS and
+      Windows, an XDG autostart .desktop file on Linux (main/lib/loginItem.ts).
+      The stored value is the truth; the OS state is synced at start and
+      after every settings save. */
+  openAtLogin: boolean
+  /** row 84: 'Start <engine> when purr opens', per managed engine (key =
+      engine id). Absent = on (the default); false = the boot decision
+      (shared/engineBoot.ts) leaves that engine stopped at launch. */
+  engineStartOnOpen: Partial<Record<EngineId, boolean>>
+  /** row 83: Settings > Memory > 'Remember things automatically' (default
+      on); off, main extracts no fact by itself (an explicit 'remember ...'
+      and remember_fact still save) */
+  memoryAuto: boolean
 }
 
 /** Row 49 part 2: an address typed with the API path (http://host:1234/v1)
@@ -154,6 +169,35 @@ export function stripTrailingV1(url: string): string {
   return url.replace(/\/v1\/?$/i, '')
 }
 
+/** Row 82 part 1: the identity of a server address for deduplication: the
+ *  host (localhost, 127.0.0.1 and ::1 are one loopback host) and the port
+ *  (the scheme's default when none is written), without any trailing /v1 or
+ *  slash. Two connections with the same key are the same server. null when
+ *  the address is not a URL. */
+export function serverKey(url: unknown): string | null {
+  if (typeof url !== 'string' || url.trim() === '') return null
+  let u: URL
+  try {
+    u = new URL(stripTrailingV1(url.trim().replace(/\/+$/, '')))
+  } catch {
+    return null
+  }
+  let host = u.hostname.toLowerCase()
+  if (host === 'localhost' || host === '[::1]' || host === '::1' || /^127\./.test(host)) host = '127.0.0.1'
+  const port = u.port || (u.protocol === 'https:' ? '443' : u.protocol === 'http:' ? '80' : '')
+  return `${host}:${port}`
+}
+
+/** Row 82 part 1: an auto-detected server that a saved (or purr-managed)
+ *  connection already covers - the same server key - is not listed or
+ *  offered as a second connection. Preset (cloud) connections never cover a
+ *  local auto candidate: they are told apart by their preset. */
+export function autoCoveredBySaved(autoBaseUrl: string, saved: readonly { baseUrl: string; preset?: unknown }[]): boolean {
+  const key = serverKey(autoBaseUrl)
+  if (key === null) return false
+  return saved.some((e) => e.preset === undefined && serverKey(e.baseUrl) === key)
+}
+
 /** Row 49 part 5 ("local ones ... are auto-checked first", review 1): the
  *  wizard tiles of the local engines purr already probes on its own default
  *  ports (detect.ts DEFAULT_CANDIDATES: 11434, 1234, 8080; PURR_OLLAMA_URL),
@@ -161,10 +205,12 @@ export function stripTrailingV1(url: string): string {
  *  hidden test mode moves the ports (row 39), so the mapping holds there too.
  *  llama.cpp and Strata share 8080 (setup/engines.ts maps Strata there). */
 export const WIZARD_TILE_AUTO_IDS: Record<string, readonly string[]> = {
-  ollama: ['auto-ollama', 'auto-ollama-env'],
+  // row 82 part 1: the purr-managed connection of the same server replaces
+  // the auto candidate (detect.ts drops the duplicate), so it counts too
+  ollama: ['auto-ollama', 'auto-ollama-env', 'purr:ollama'],
   lmstudio: ['auto-openai'],
-  llamacpp: ['auto-openai-8080'],
-  strata: ['auto-openai-8080'],
+  llamacpp: ['auto-openai-8080', 'purr:llamacpp'],
+  strata: ['auto-openai-8080', 'purr:strata'],
 }
 
 /** The wizard tiles (in the order given) whose local engine the last probe
@@ -255,7 +301,8 @@ export const DEFAULT_SETTINGS: Settings = {
   maxStepsCode: 40,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   fetchUrls: true,
-  computerAccess: false,
+  // owner 2026-12-17: on by default (the protected folders stay off-limits)
+  computerAccess: true,
   protectedFolders: [],
   modelConfigs: [],
   searchEndpoint: '',
@@ -274,6 +321,11 @@ export const DEFAULT_SETTINGS: Settings = {
   chatDockWidth: null,
   checkUpdates: true,
   skippedUpdateVersion: null,
+  // row 84 part 1: off by default (the owner's setting, never assumed)
+  openAtLogin: false,
+  // row 84: every engine starts with purr unless switched off
+  engineStartOnOpen: {},
+  memoryAuto: true,
 }
 
 function clampInt(v: unknown, def: number, min: number, max: number): number {
@@ -591,7 +643,7 @@ export function normalizeSettings(raw: unknown): Settings {
     // row 62 part 2: granular ca restul campurilor; un fisier v2 fara
     // computerAccess cade pe false (interruptorul e inchis), orice valoare
     // care nu e boolean tot pe false; protectedFolders urmeaza regula modelsDir
-    computerAccess: typeof src.computerAccess === 'boolean' ? src.computerAccess : false,
+    computerAccess: typeof src.computerAccess === 'boolean' ? src.computerAccess : true,
     protectedFolders: normalizeProtectedFolders(src.protectedFolders),
     // row 13: granular ca restul campurilor; un fisier v2 fara modelConfigs cade
     // pe [], intr-o lista de garbage cade pe [] (normalizeModelConfigs sterge
@@ -649,6 +701,11 @@ export function normalizeSettings(raw: unknown): Settings {
     skippedUpdateVersion: typeof src.skippedUpdateVersion === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(src.skippedUpdateVersion.trim())
       ? src.skippedUpdateVersion.trim()
       : null,
+    // row 84 part 1: granular ca restul campurilor; un fisier v2 fara
+    // openAtLogin cade pe false (inchis), orice valoare care nu e boolean tot pe false
+    openAtLogin: typeof src.openAtLogin === 'boolean' ? src.openAtLogin : false,
+    engineStartOnOpen: normalizeEngineStartOnOpen(src.engineStartOnOpen),
+    memoryAuto: typeof src.memoryAuto === 'boolean' ? src.memoryAuto : true,
   }
 }
 
@@ -813,6 +870,16 @@ export function defaultsCopy(): Settings {
   return normalizeSettings(null)
 }
 const MANAGED_ENGINE_IDS = ['ollama', 'llamacpp', 'strata', 'basalt', 'vllm']
+
+/** Row 84: known engine ids with a boolean only; anything else is dropped. */
+export function normalizeEngineStartOnOpen(v: unknown): Partial<Record<EngineId, boolean>> {
+  const out: Partial<Record<EngineId, boolean>> = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (MANAGED_ENGINE_IDS.includes(k) && typeof val === 'boolean') out[k as EngineId] = val
+  }
+  return out
+}
 
 /** Row 69: { engine, modelId } with a known engine id, else null. */
 export function normalizeManagedEngine(v: unknown): ManagedEngine | null {

@@ -4,7 +4,7 @@
  * din src/shared/types.ts. sandbox = true in fereastra principala.
  */
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
-import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview } from '../shared/contracts/types'
+import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview } from '../shared/contracts/types'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView } from '../shared/contracts/agent'
 import type { UpdateStatus } from '../shared/updateCheck'
 
@@ -151,6 +151,7 @@ const api: PurrApi = {
   // (app.getVersion() in main); no hardcoded version stays in index.html
   app: {
     version: () => ipcRenderer.invoke('app:version') as Promise<string>,
+    openDataFolder: () => ipcRenderer.invoke('app:open-data-folder') as Promise<boolean>,
     // row 46 part 1: how often the Connections status refreshes while the
     // settings are open (30 s). The test-only override PURR_TEST_SETTINGS_REFRESH_MS
     // is honoured ONLY with PURR_TEST_HIDDEN=1 (the row 39 pattern), so a test
@@ -302,6 +303,11 @@ const api: PurrApi = {
     catalog: () => ipcRenderer.invoke('setup:catalog') as Promise<CatalogModel[]>,
     // row 71 part 2: intrarile 'Too large' ale listei Other options din wizard
     tooLarge: () => ipcRenderer.invoke('setup:too-large') as Promise<TooLargeOption[]>,
+    // row 84 part 2: the model search of the settings redesign (row 83 UI):
+    // catalog + Strata packs + Hugging Face GGUF repos; offline or timeout
+    // answers the local rows with a note
+    search: (req: { query: string }) =>
+      ipcRenderer.invoke('setup:model-search', req) as Promise<ModelSearchResult>,
     // row 76: the Optimize panel reads the engines' current settings from
     // their own documented endpoints (main cites every one)
     optimize: () => ipcRenderer.invoke('setup:optimize') as Promise<OptimizeReport>,
@@ -320,6 +326,10 @@ const api: PurrApi = {
     cancel: (req: { taskId: string }) => ipcRenderer.invoke('setup:cancel', req) as Promise<boolean>,
     // row 69: an engine's last output lines (Show log in the main window)
     engineLog: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:engine-log', req) as Promise<string[]>,
+    // row 82: 'Use an existing install...' (main shows the dialog and checks
+    // the binary with its documented version/help command)
+    pickEngineBinary: (req: { engine: EngineId }) =>
+      ipcRenderer.invoke('setup:pick-engine-binary', req) as Promise<{ picked: boolean; ok: boolean; message: string }>,
     // row 21 (§7): modelele cunoscute de purr - catalog + GGUF-uri custom
     models: () => ipcRenderer.invoke('setup:models') as Promise<LocalModelInfo[]>,
     // row 70 (partea 2): tuning-ul de lansare (preview + overrides per

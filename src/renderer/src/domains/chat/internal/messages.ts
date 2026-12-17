@@ -10,6 +10,7 @@ import { renderRun, syncRunMetaVram } from './runCard'
 import { renderResult } from './results'
 import { closeSlashMenu } from './slash'
 import { syncThinkUI } from './reasoning'
+import { engineOffCard } from './engineStates'
 import { activeSummary, summaryMarkerEl } from './summary'
 /** Builds the collapsed <details> reasoning block (plan §3, decision 6). The
  *  summary is "Thinking" plus the frozen duration in .mono once known; the
@@ -210,7 +211,11 @@ export function renderMessages(): void {
     // ways to get a model right there - start/install one on this computer
     // (the setup wizard, which also starts an engine it finds installed) or
     // connect an external API (Settings > Connections, the add wizard)
-    if (!engine.online) box.appendChild(offlineEmptyState())
+    // row 83: the engine purr manages is off: its card (Start, or a model
+    // that is ready now) instead of the plain offline notice
+    const offCard = engineOffCard()
+    if (offCard) box.appendChild(offCard)
+    else if (!engine.online) box.appendChild(offlineEmptyState())
     // row 57 part 2: a fresh profile (its one session, still empty) offers
     // the optional example link; it fills the composer, never sends
     if (state.sessions.length === 1) box.appendChild(tryExampleLink())
@@ -221,6 +226,11 @@ export function renderMessages(): void {
     // row 29 (plan 2.6 item 8): the marker sits after message coveredCount - 1
     if (summary && i === summary.coveredCount - 1) box.appendChild(summaryMarkerEl(summary, s))
   })
+  // row 83: a chat with messages shows the off card after them
+  if (s.messages.length) {
+    const offCard = engineOffCard()
+    if (offCard) box.appendChild(offCard)
+  }
   box.scrollTop = box.scrollHeight
 }
 

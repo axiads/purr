@@ -20,7 +20,7 @@ import { listModels as anthropicList, streamChat as anthropicStream } from './an
 import { isFamilyPreset, listPresetModels, streamPresetChat } from './presetProvider'
 import type { ModelProvider } from './modelProvider'
 import { stopChat } from './types'
-import { STREAM_IDLE_BETWEEN_CHUNKS_MS, firstByteTimeoutFor, streamTimeoutMessage, type StreamTimeoutKind } from '../../../../shared/runWait'
+import { STREAM_IDLE_BETWEEN_CHUNKS_MS, firstByteTimeoutFor, idleTimeoutFor, streamTimeoutMessage, type StreamTimeoutKind } from '../../../../shared/runWait'
 
 /* Refactor C2: the four adapters behind the common ModelProvider
    interface; each method forwards to the adapter's own function with
@@ -104,7 +104,7 @@ export async function streamFor(
   opts: StreamForOpts = {},
 ): Promise<void> {
   const test = testDeadlines()
-  const idleMs = typeof opts.idleTimeoutMs === 'number' && opts.idleTimeoutMs > 0 ? opts.idleTimeoutMs : (test.idle ?? STREAM_IDLE_TIMEOUT_MS)
+  const idleMs = typeof opts.idleTimeoutMs === 'number' && opts.idleTimeoutMs > 0 ? opts.idleTimeoutMs : (test.idle ?? idleTimeoutFor(provider.baseUrl))
   const firstMs = typeof opts.firstByteTimeoutMs === 'number' && opts.firstByteTimeoutMs > 0
     ? opts.firstByteTimeoutMs
     : (test.first ?? firstByteTimeoutFor(provider.baseUrl))

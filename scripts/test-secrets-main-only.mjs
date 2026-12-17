@@ -390,14 +390,16 @@ try {
 
   await check('59/1e: the renderer never reads a value and shows set with Replace / Remove', () => {
     const sv = src('src/renderer/src/settingsView.ts')
-    const su = src('src/renderer/src/setupView.ts')
-    assert.ok(!/\.hfToken\b/.test(su + sv), 'the renderer reads hfToken')
+    // row 83: the Hugging Face token row moved from the setup manager into
+    // Settings > AI > Advanced (aiSection.ts)
+    const su = src('src/renderer/src/aiSection.ts')
+    assert.ok(!/\.hfToken\b/.test(su + sv + src('src/renderer/src/setupView.ts')), 'the renderer reads hfToken')
     assert.ok(!/\b(?:c|cfg)\.(?:env|headers)\b/.test(sv), 'the renderer reads MCP env / headers')
     assert.match(su, /Token set/)
     assert.match(su, /hf-token-replace/)
     assert.match(su, /hf-token-remove/)
     assert.match(su, /clearHfToken: true/)
-    assert.match(su, /value=""/)
+    assert.ok(!/id="setupHfToken"[^>]*value="\$\{/.test(su), 'the token field is filled')
     assert.match(sv, /'mcp-secret-replace'/)
     assert.match(sv, /'mcp-secret-remove'/)
     assert.match(sv, /clearEnv: \[name\]/)

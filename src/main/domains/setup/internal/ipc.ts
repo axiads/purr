@@ -7,13 +7,15 @@
  * payload care nu e un obiect (sau lipsa) e refuzat, niciodata ghicit.
  * Caietele (modelsDir, enginesDir) vin din setari + userData, nu din IPC.
  */
-import { app, ipcMain } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain } from 'electron'
 import { join } from 'node:path'
-import type { ApplyOptimizeResult, CatalogModel, LocalModelInfo, OptimizeReport, Recommendation, SetupProbeResult, TooLargeOption, EngineTuningPreview } from '../../../../shared/contracts/setup'
+import type { ApplyOptimizeResult, CatalogModel, HardwareReport, LocalModelInfo, ModelSearchResult, OptimizeReport, Recommendation, SetupProbeResult, TooLargeOption, EngineTuningPreview } from '../../../../shared/contracts/setup'
 import { folderApproved, getApprovals, getSettings, setSettings } from '../../memory/index'
 import { resolveModelsDir, type ModelsDirState } from './modelsDir'
 import { recommend, tooLargeOptions } from './recommend'
 import { loadCatalog } from './catalog'
+import { probeHardware } from './hardware'
+import { searchModels } from './modelSearch'
 import {
   initSetupManager,
   parseCancelPayload,
@@ -69,6 +71,29 @@ export function regSetup(): void {
     requireEmptyPayload(req)
     return Promise.resolve(loadCatalog())
   })
+  // row 84 part 2: the model search of the 0.1.4 settings UI (row 83): the
+  // catalog + the Strata packs (the catalog's strata entries) + the Hugging
+  // Face GGUF repos; the fit uses the recommend.ts budget rules on this
+  // machine's hardware (probed once a minute at most: a search per keystroke
+  // must not spawn nvidia-smi each time). Offline or timeout answers the
+  // local rows with a note (modelSearch.ts). Payload { query: string },
+  // trimmed and capped to 200 characters here.
+  let searchHw: { at: number; dir: string; hw: Promise<HardwareReport> } | null = null
+  const searchHardware = (): Promise<HardwareReport> => {
+    const dir = modelsDirOf()
+    if (!searchHw || searchHw.dir !== dir || Date.now() - searchHw.at > 60_000) {
+      const hw = probeHardware({ modelsDir: dir })
+      searchHw = { at: Date.now(), dir, hw }
+      hw.catch(() => { searchHw = null })
+    }
+    return searchHw.hw
+  }
+  ipcMain.handle('setup:model-search', async (_ev, req: unknown): Promise<ModelSearchResult> => {
+    const raw = req && typeof req === 'object' && !Array.isArray(req) ? (req as { query?: unknown }).query : undefined
+    if (typeof raw !== 'string') throw new Error('Invalid setup payload')
+    const query = raw.trim().slice(0, 200)
+    return searchModels({ query, hardware: await searchHardware() })
+  })
   // row 76: the Optimize panel - the engines' current settings, read from
   // each engine's own documented endpoints (engineSettings.ts cites every
   // one); no new process scanning beyond the existing setup detection
@@ -117,6 +142,27 @@ export function regSetup(): void {
   ipcMain.handle('setup:engine-log', (_ev, req: unknown): string[] => {
     const { engine } = parseEnginePayload(req, 'setup:engine-log')
     return manager.engineLog(engine)
+  })
+  // row 82: 'Use an existing install...' - main shows the file dialog and
+  // checks the picked binary with the engine's documented version/help
+  // command before it is saved; the renderer never names a path, so purr
+  // runs only a file the user picked. The hidden test mode answers the
+  // dialog with PURR_TEST_PICK_ENGINE_BINARY (honoured only with
+  // PURR_TEST_HIDDEN=1).
+  ipcMain.handle('setup:pick-engine-binary', async (ev, req: unknown): Promise<{ picked: boolean; ok: boolean; message: string }> => {
+    const { engine } = parseEnginePayload(req, 'setup:pick-engine-binary')
+    let path: string | undefined
+    if (process.env['PURR_TEST_HIDDEN'] === '1') {
+      path = process.env['PURR_TEST_PICK_ENGINE_BINARY'] || undefined
+    } else {
+      const win = BrowserWindow.fromWebContents(ev.sender) ?? undefined
+      const options: Electron.OpenDialogOptions = { title: 'Choose the engine program', properties: ['openFile', 'showHiddenFiles'] }
+      const r = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+      path = r.canceled ? undefined : r.filePaths[0]
+    }
+    if (!path) return { picked: false, ok: false, message: '' }
+    const res = await manager.adoptEngineBinary(engine, path)
+    return { picked: true, ...res }
   })
   ipcMain.handle('setup:cancel', (_ev, req: unknown): boolean => {
     const { taskId } = parseCancelPayload(req)

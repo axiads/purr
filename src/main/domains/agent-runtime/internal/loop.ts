@@ -889,6 +889,10 @@ async function modelTurn(
     // keeps sending tokens is never cut.
     let t: ModelTurnResult | null = null
     for (let retry = 0; retry <= MODEL_TIMEOUT_RETRIES; retry++) {
+      // row 85 (F02): a Stop that landed while no request was registered
+      // (the compaction summary, a repair or timeout retry) ends the run
+      // here; nothing else could abort the next generation
+      if (st.stopped || st.ctrl.signal.aborted) return { outcome: { kind: 'stopped' } }
       const requestId = `${runId}-${stepId}-a${attempt}${retry > 0 ? `-r${retry}` : ''}`
       st.currentRequestId = requestId
       t = await callModel(provider, model, attemptMessages, requestId, params, images, (w) => send({ kind: 'wait', runId, ...w, ...(retry > 0 && w.phase === 'reading' ? { phase: 'retry' } : {}) }))

@@ -17,6 +17,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pickFreePort } from './runtime-harness.mjs';
+const CLOSED_PORT = await pickFreePort(); // row 83: nothing listens there
 
 const scriptDir = fileURLToPath(new URL('.', import.meta.url));
 const root = join(scriptDir, '..');
@@ -119,7 +121,11 @@ const home = mkdtempSync(join(tmpdir(), 'purr-popover-'));
 let child = null;
 
 function launchApp(port, extraEnv = {}) {
-  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0', ...extraEnv };
+  const env = { ...process.env, HOME: home, DISPLAY: process.env.DISPLAY || ':0',
+    // row 83: Settings > AI reads the engines on every open; in the hidden
+    // test mode their default ports map onto a closed port (11434/1234/8080
+    // never touched)
+    PURR_TEST_HIDDEN: '1', PURR_TEST_PROBE_PORTS: `11434=${CLOSED_PORT},1234=${CLOSED_PORT},8080=${CLOSED_PORT}`, ...extraEnv };
   // ELECTRON_RUN_AS_NODE din sesiune ar face binarul sa ruleze ca Node simplu (see verify-runtime)
   delete env.ELECTRON_RUN_AS_NODE;
   return spawn(ELECTRON_BIN, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${join(home, '.config/purr')}`, '--no-sandbox'], {
@@ -288,7 +294,8 @@ check('popover: Restore defaults resets the setting and the textarea', restored.
 const fetchOff = await evalJs(`(async () => {
   const cb = document.querySelector('#setFetchUrls');
   if (!cb) return { error: 'checkbox missing' };
-  const label = cb.parentElement?.textContent?.trim() ?? '';
+  // row 83: a switch in the Web card; its row carries the title and the description
+  const label = cb.closest('.st-row')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '';
   const ariaLabel = cb.getAttribute('aria-label') ?? '';
   const initial = cb.checked;
   cb.checked = false;
@@ -296,12 +303,13 @@ const fetchOff = await evalJs(`(async () => {
   await new Promise((r) => setTimeout(r, 400));
   return { label, ariaLabel, initial, persisted: (await window.purr.settings.get()).fetchUrls };
 })()`).catch((e) => ({ error: String(e) }));
+const cbIsSwitch = await evalJs(`document.querySelector('#setFetchUrls')?.classList.contains('st-switch') === true`);
 let fetchDisk = null;
 try { fetchDisk = JSON.parse(readFileSync(join(home, '.config/purr/purr-data.json'), 'utf8')); } catch { /* verificarea de mai sus il prinde */ }
 check('popover: unchecking Allow web access persists fetchUrls false (row 06; label names web_search too, row 11)',
   // row 49 part 6 puts the help text under the label, so the visible text is
   // the pinned label plus the help line; the aria-label stays the exact pin
-  fetchOff.initial === true && fetchOff.label.startsWith('Allow web access (fetch_url, web_search)') && fetchOff.ariaLabel === 'Allow web access (fetch_url, web_search)' && fetchOff.persisted === false && fetchDisk?.settings?.fetchUrls === false,
+  fetchOff.initial === true && fetchOff.label.startsWith('Web access') && /open web pages and search/.test(fetchOff.label) && fetchOff.ariaLabel === 'Web access' && cbIsSwitch && fetchOff.persisted === false && fetchDisk?.settings?.fetchUrls === false,
   JSON.stringify({ ...fetchOff, disk: fetchDisk?.settings?.fetchUrls }).slice(0, 240));
 const fetchOn = await evalJs(`(async () => {
   const cb = document.querySelector('#setFetchUrls');
@@ -388,13 +396,12 @@ const skillsUi = await evalJs(`(async () => {
   const out = {
     row: row.textContent.replace(/\\s+/g, ' ').trim(),
     name: row.querySelector('.ep-name')?.textContent ?? '',
-    badge: row.querySelector('.m-badge')?.textContent ?? '',
+    badge: row.querySelector('[data-role="skill-scope"]')?.textContent ?? '',
     aria: cb?.getAttribute('aria-label') ?? '',
     checkedBefore: cb?.checked ?? null,
     openBtn: [...row.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open folder'),
-    // row 46 part 3: 'Import skill folder' became 'Add skill', the dropdown
-    // component mounted as #btnAddSkill (the feature changed this pin)
-    addSkillBtn: !!document.querySelector('#btnAddSkill'),
+    // row 83: Add a skill is three tabs (From a link / From a folder / Create one)
+    addSkillBtn: !!document.querySelector('#skillTabUrl') && !!document.querySelector('#skillTabFolder') && !!document.querySelector('#skillTabCreate'),
     count: document.querySelector('#skillCount')?.textContent ?? '',
   };
   // disable: the checkbox writes global:pop-demo into disabledSkills
@@ -447,7 +454,7 @@ check('popover row 25: re-ticking removes the entry again',
   JSON.stringify(skillsUiOn).slice(0, 200));
 
 check('popover row 25: the fixture skill is listed with name, scope badge, checkbox, Open folder and the Add skill menu',
-  skillsUi.row !== null && skillsUi.name === 'pop-demo' && skillsUi.badge === 'global' &&
+  skillsUi.row !== null && skillsUi.name === 'pop-demo' && skillsUi.badge === 'Global' &&
   skillsUi.aria === 'Enable skill pop-demo' && skillsUi.checkedBefore === true &&
   skillsUi.openBtn === true && skillsUi.addSkillBtn === true && /1 skill/.test(skillsUi.count),
   JSON.stringify(skillsUi).slice(0, 300));
@@ -514,38 +521,36 @@ if (!wsUrl) {
   check('popover: the picked Concise prompt survives an app restart (V8)', persisted?.systemPrompt === CHIPS[1][2], JSON.stringify(persisted?.systemPrompt ?? persisted).slice(0, 200));
 }
 
-// 7. row 42 parts 14 + 16 inside the modal: ONE opaque header (surface
-// background, bottom border) with ONE close button; every visible checkbox
-// row keeps the box and the label on one line, the text wrapping beside it
+// 7. row 83 (replaces row 42 parts 14 + 16): ONE visible Close button (X)
+// in the top-right corner of the larger modal; every switch row keeps the
+// switch on the title's line (the text wraps beside it)
 const headUi = await evalJs(`(async () => {
   const pop = document.querySelector('#settingsPop');
   if (!pop.classList.contains('open')) { document.querySelector('#btnSettings').click(); await new Promise((r) => setTimeout(r, 400)); }
-  const head = pop.querySelector('.set-modal-head');
-  if (!head) return { head: false };
-  const cs = getComputedStyle(head);
-  const opaque = (c) => /^rgb\\(/.test(c) || (/^rgba\\(/.test(c) && /,\\s*1\\s*\\)$/.test(c));
+  const modal = pop.querySelector('.modal').getBoundingClientRect();
+  const close = pop.querySelector('#btnSettingsPopClose').getBoundingClientRect();
   const rows = [];
   for (const item of [...pop.querySelectorAll('.set-modal-nav .set-nav-item')]) {
     item.click();
     await new Promise((r) => setTimeout(r, 120));
-    for (const row of pop.querySelectorAll('.set-row.chk')) {
-      if (!row.offsetParent) continue;
-      const box = row.querySelector('input[type="checkbox"]');
-      const lab = row.querySelector(':scope > span');
-      if (!box || !lab) { rows.push({ ok: false, why: 'no box or label' }); continue; }
-      const b = box.getBoundingClientRect(), l = lab.getBoundingClientRect();
-      rows.push({ sec: item.dataset.section, ok: l.top >= b.top - 8 && l.top <= b.bottom && l.left >= b.right - 2, dt: Math.round(l.top - b.top), dx: Math.round(l.left - b.right) });
+    for (const sw of pop.querySelectorAll('.st-row > .st-switch')) {
+      if (!sw.offsetParent) continue;
+      const t = sw.parentElement.querySelector('.st-row-text');
+      if (!t) { rows.push({ ok: false, why: 'no text' }); continue; }
+      const b = sw.getBoundingClientRect(), l = t.getBoundingClientRect();
+      rows.push({ sec: item.dataset.section, ok: b.top >= l.top - 4 && b.top <= l.bottom && b.left >= l.right - 2 });
     }
   }
-  document.querySelector('#btnSettings').click();
-  return { head: true, opaqueHead: opaque(cs.backgroundColor), bg: cs.backgroundColor, borderB: cs.borderBottomWidth, closes: pop.querySelectorAll('button[aria-label="Close settings"]').length, rows };
+  document.querySelector('#btnSettingsPopClose').click();
+  await new Promise((r) => setTimeout(r, 200));
+  return { closes: pop.querySelectorAll('button[aria-label="Close settings"]').length, topRight: Math.abs(close.right - modal.right) < 40 && Math.abs(close.top - modal.top) < 40 && close.width >= 30, closed: !pop.classList.contains('open'), wide: modal.width >= 1000, rows };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('row 42 part 14: one opaque header (surface background, bottom border) with ONE close button',
-  headUi.head === true && headUi.opaqueHead === true && parseFloat(headUi.borderB) > 0 && headUi.closes === 1,
-  JSON.stringify({ bg: headUi.bg, borderB: headUi.borderB, closes: headUi.closes, err: headUi.evalError }).slice(0, 220));
-check('row 42 part 16: every checkbox row keeps the box and the label on one line, text beside the box',
-  Array.isArray(headUi.rows) && headUi.rows.length >= 2 && headUi.rows.every((r) => r.ok === true),
-  JSON.stringify(headUi.rows).slice(0, 300));
+check('row 83: ONE Close button (X) in the top-right corner closes the larger modal',
+  headUi.closes === 1 && headUi.topRight === true && headUi.closed === true && headUi.wide === true,
+  JSON.stringify(headUi).slice(0, 220));
+check('row 83: every switch row keeps the switch beside its title and description',
+  Array.isArray(headUi.rows) && headUi.rows.length >= 4 && headUi.rows.every((r) => r.ok === true),
+  JSON.stringify(headUi.rows ?? headUi).slice(0, 300));
 
 /* ---------------- row 46 part 3: Add skill (From URL / Create new / Remove) ----------------
    The app restarts under the SAME isolated home with the test-only env the
@@ -583,25 +588,18 @@ check('row 46 part 3: app restarts with the test-only skill env', await waitBoot
 // the skills folder of this home starts empty (the row 25 fixture was removed)
 const skillsDir46 = join(home, '.config/purr', 'skills');
 
-// 1. the Add skill menu: the dropdown component with the three options
+// 1. row 83: Add a skill is three tabs; From a link is open by default
 const addMenu = await evalJs(`(async () => {
   document.querySelector('#btnSettings').click();
   await new Promise((r) => setTimeout(r, 400));
   const nav = [...document.querySelectorAll('.set-nav-item')].find((n) => n.dataset.section === 'skills');
   nav.click();
   await new Promise((r) => setTimeout(r, 200));
-  const btn = document.querySelector('#btnAddSkill .dd-btn');
-  if (!btn) return { btn: false };
-  btn.click();
-  await new Promise((r) => setTimeout(r, 200));
-  const menu = document.querySelector('.dd-menu.open') ?? [...document.querySelectorAll('.dd-menu')].find((m) => m.style.display !== 'none');
-  const labels = menu ? [...menu.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim()) : [];
-  return { btn: true, labels, urlBlockHidden: document.querySelector('#skillUrlBlock').style.display === 'none' };
+  const labels = [...document.querySelectorAll('[data-skill-tab]')].map((b) => b.textContent.trim());
+  return { labels, urlBlockShown: document.querySelector('#skillUrlBlock').style.display !== 'none', urlTabOn: document.querySelector('#skillTabUrl').classList.contains('on') };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('row 46 part 3: Add skill is a dropdown menu with From folder, From URL and Create new',
-  addMenu.btn === true && addMenu.labels.length === 4 &&
-  addMenu.labels[1] === 'From folder' && addMenu.labels[2] === 'From URL' && addMenu.labels[3] === 'Create new' &&
-  addMenu.urlBlockHidden === true,
+check('row 83: Add a skill has the tabs From a link, From a folder and Create one (link first)',
+  JSON.stringify(addMenu.labels) === JSON.stringify(['From a link', 'From a folder', 'Create one']) && addMenu.urlBlockShown === true && addMenu.urlTabOn === true,
   JSON.stringify(addMenu).slice(0, 240));
 
 // 2. From URL: pick the option, type the fake URL, Fetch shows the preview
@@ -611,12 +609,7 @@ const urlFlow = await evalJs(`(async () => {
   const out = {};
   // clear stale toasts: this flow's assertions see only their own
   document.querySelector('#toasts').innerHTML = '';
-  const btn = document.querySelector('#btnAddSkill .dd-btn');
-  if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
-  await new Promise((r) => setTimeout(r, 150));
-  const menu = document.querySelector('.dd-menu.open') ?? [...document.querySelectorAll('.dd-menu')].find((m) => m.style.display !== 'none');
-  const opt = [...menu.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'From URL');
-  opt.click();
+  document.querySelector('#skillTabUrl').click();
   await new Promise((r) => setTimeout(r, 150));
   out.urlBlockShown = document.querySelector('#skillUrlBlock').style.display !== 'none';
   document.querySelector('#setSkillUrl').value = ${JSON.stringify(`${fakeSkillBase}/skill-url-demo/SKILL.md`)};
@@ -636,9 +629,10 @@ const urlFlow = await evalJs(`(async () => {
   }
   const row = document.querySelector('[data-skill="skill-url-demo"]');
   out.rowListed = !!row;
-  out.rowBadges = row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent.trim()) : [];
+  // row 83: the source shows as the scope pill's tip
+  out.rowBadges = row ? [row.querySelector('[data-role="skill-scope"]')?.title ?? ''] : [];
   out.toast = [...document.querySelectorAll('#toasts *')].map((t) => t.textContent).join(' ');
-  if (document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettings').click();
+  if (document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettingsPopClose').click();
   return out;
 })()`).catch((e) => ({ evalError: String(e) }));
 let fakeRequests = null;
@@ -648,7 +642,7 @@ try {
 check('row 46 part 3: From URL fetches the typed URL, previews it, and Install lists the skill with the url source',
   urlFlow.urlBlockShown === true && urlFlow.previewShown === true && urlFlow.actionsShown === true &&
   /skill-url-demo/.test(urlFlow.previewText ?? '') && /ROW46-SKILL-BODY/.test(urlFlow.previewText ?? '') &&
-  urlFlow.rowListed === true && urlFlow.rowBadges.includes('url') &&
+  urlFlow.rowListed === true && urlFlow.rowBadges.includes('Added from a link') &&
   Array.isArray(fakeRequests) && fakeRequests.some((r) => r.url === '/skill-url-demo/SKILL.md'),
   JSON.stringify({ ...urlFlow, requests: fakeRequests }).slice(0, 300));
 check('row 46 part 3: the installed skill carries the url source marker on disk',
@@ -665,11 +659,7 @@ const urlError = await evalJs(`(async () => {
   nav.click();
   await new Promise((r) => setTimeout(r, 150));
   document.querySelector('#toasts').innerHTML = '';
-  const ddBtn3 = document.querySelector('#btnAddSkill .dd-btn');
-  if (ddBtn3.getAttribute('aria-expanded') !== 'true') ddBtn3.click();
-  await new Promise((r) => setTimeout(r, 150));
-  const menu = document.querySelector('.dd-menu.open') ?? [...document.querySelectorAll('.dd-menu')].find((m) => m.style.display !== 'none');
-  [...menu.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'From URL').click();
+  document.querySelector('#skillTabUrl').click();
   await new Promise((r) => setTimeout(r, 150));
   document.querySelector('#setSkillUrl').value = ${JSON.stringify(`${fakeSkillBase}/skill/mismatch/SKILL.md`)};
   document.querySelector('#btnSkillUrlFetch').click();
@@ -694,18 +684,14 @@ const createFlow = await evalJs(`(async () => {
   nav.click();
   await new Promise((r) => setTimeout(r, 150));
   document.querySelector('#toasts').innerHTML = '';
-  const ddBtn4 = document.querySelector('#btnAddSkill .dd-btn');
-  if (ddBtn4.getAttribute('aria-expanded') !== 'true') ddBtn4.click();
-  await new Promise((r) => setTimeout(r, 150));
-  const menu = document.querySelector('.dd-menu.open') ?? [...document.querySelectorAll('.dd-menu')].find((m) => m.style.display !== 'none');
-  [...menu.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'Create new').click();
+  document.querySelector('#skillTabCreate').click();
   await new Promise((r) => setTimeout(r, 150));
   const out = { createBlockShown: document.querySelector('#skillCreateBlock').style.display !== 'none' };
   // review-1 F1: the Create skill button must be VISIBLE to a user (a
   // programmatic click on a hidden button proves nothing about the UI)
   out.createBtnVisible = document.querySelector('#btnSkillCreate').getClientRects().length > 0;
-  // review-1 F3: the menu button keeps reading 'Add skill' after a pick
-  out.menuLabel = document.querySelector('#btnAddSkill .dd-btn')?.textContent.trim() ?? '';
+  // row 83 (was review-1 F3): the picked tab stays highlighted
+  out.menuLabel = document.querySelector('#skillTabCreate')?.classList.contains('on') ? 'Create one' : '';
   document.querySelector('#setSkillName').value = 'ui-created-demo';
   document.querySelector('#setSkillDesc').value = 'Created from the settings UI by the row 46 test.';
   document.querySelector('#setSkillBody').value = '# Created\\n\\nROW46-CREATE-BODY\\n';
@@ -716,7 +702,7 @@ const createFlow = await evalJs(`(async () => {
   }
   const row = document.querySelector('[data-skill="ui-created-demo"]');
   out.rowListed = !!row;
-  out.rowBadges = row ? [...row.querySelectorAll('.m-badge')].map((b) => b.textContent.trim()) : [];
+  out.rowBadges = row ? [row.querySelector('[data-role="skill-scope"]')?.title ?? ''] : [];
   out.toast = [...document.querySelectorAll('#toasts *')].map((t) => t.textContent).join(' ');
   // an invalid name is refused with a toast, nothing listed
   document.querySelector('#setSkillName').value = 'Bad Name';
@@ -731,11 +717,11 @@ const createFlow = await evalJs(`(async () => {
 })()`).catch((e) => ({ evalError: String(e) }));
 check('row 46 review-1 F1: the Create skill button is visible in the Create new block',
   createFlow.createBtnVisible === true, JSON.stringify({ visible: createFlow.createBtnVisible }));
-check('row 46 review-1 F3: the Add skill menu keeps its label after a pick',
-  createFlow.menuLabel === 'Add skill', JSON.stringify({ label: createFlow.menuLabel }));
+check('row 83: the Create one tab stays highlighted after the pick',
+  createFlow.menuLabel === 'Create one', JSON.stringify({ label: createFlow.menuLabel }));
 check('row 46 part 3: Create new writes a validated SKILL.md, lists it with the created source',
   createFlow.createBlockShown === true && createFlow.rowListed === true &&
-  createFlow.rowBadges.includes('created') && /Skill created/.test(createFlow.toast ?? ''),
+  createFlow.rowBadges.includes('Created in Settings') && /Skill created/.test(createFlow.toast ?? ''),
   JSON.stringify(createFlow).slice(0, 240));
 check('row 46 part 3: an invalid skill name is refused with a toast and nothing is listed',
   createFlow.badNameListed === false && /name must be/i.test(createFlow.badNameToast ?? ''),
@@ -757,23 +743,25 @@ const removeFlow = await evalJs(`(async () => {
   // row 47 part 7: the x asks first - nothing is removed until Remove.
   // Row 49 part 4 aligns the inline confirm to the shared modal: the question
   // is #confirmModal now (Cancel / Remove), the old inline confirm row is gone
-  const confirmOpen = () => document.querySelector('#confirmModal')?.classList.contains('open');
+  // row 83: the mockup's inline confirmation: "Delete its folder? Remove / Keep"
+  const confirmOpen = () => !!document.querySelector('[data-skill="ui-created-demo"] [data-role="skill-confirm"]');
   del.click();
   await new Promise((r) => setTimeout(r, 400));
   const armed = {
     confirmShown: confirmOpen(),
-    confirmText: document.querySelector('#confirmText')?.textContent ?? '',
+    confirmText: document.querySelector('[data-role="skill-confirm"]')?.textContent ?? '',
     stillListed: !!document.querySelector('[data-skill="ui-created-demo"]'),
     noRemovedToast: !/removed/i.test([...document.querySelectorAll('#toasts *')].map((t) => t.textContent).join(' ')),
   };
   // Cancel keeps the skill and drops the confirmation
-  document.querySelector('#confirmCancel')?.click();
+  document.querySelector('[data-role="skill-confirm-no"]')?.click();
   await new Promise((r) => setTimeout(r, 300));
   const cancelled = { confirmGone: !confirmOpen(), stillListed: !!document.querySelector('[data-skill="ui-created-demo"]') };
   // x again, then Remove
   document.querySelector('[data-skill="ui-created-demo"] [data-role="skill-remove"]')?.click();
   await new Promise((r) => setTimeout(r, 200));
-  document.querySelector('#confirmOk')?.click();
+  await new Promise((r) => setTimeout(r, 100));
+  document.querySelector('[data-role="skill-confirm-yes"]')?.click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
     if (!document.querySelector('[data-skill="ui-created-demo"]')) break;
@@ -787,7 +775,7 @@ const removeFlow = await evalJs(`(async () => {
   return out;
 })()`).catch((e) => ({ evalError: String(e) }));
 check('row 47 part 7: the skill x asks for confirmation first; nothing is removed and Cancel keeps the skill',
-  removeFlow.armed?.confirmShown === true && /Remove the skill/.test(removeFlow.armed?.confirmText ?? '')
+  removeFlow.armed?.confirmShown === true && /Delete its folder\?/.test(removeFlow.armed?.confirmText ?? '')
     && removeFlow.armed?.stillListed === true && removeFlow.armed?.noRemovedToast === true
     && removeFlow.cancelled?.confirmGone === true && removeFlow.cancelled?.stillListed === true,
   JSON.stringify({ armed: removeFlow.armed, cancelled: removeFlow.cancelled }).slice(0, 280));

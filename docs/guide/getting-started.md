@@ -115,13 +115,13 @@ The buttons at the bottom:
 
 In the **other options** list:
 
-- **I already have a server**: closes the wizard and opens **Settings > Connections**, where you
-  add the address of a server you run yourself (see [Connections](connections.md)).
-- **Use a cloud API**: closes the wizard and opens the add-connection steps in **Settings >
-  Connections**, for a cloud provider and its key (see [Connections](connections.md)).
+- **I already have a server**: closes the wizard and opens **Settings > AI**, where you add the
+  address of a server you run yourself (see [Connections](connections.md)).
+- **Use a cloud API**: closes the wizard and opens **Add a provider** in **Settings > AI**, for
+  a cloud provider and its key (see [Connections](connections.md)).
 
-If no card fits your computer, the wizard says so. Install an engine yourself from the
-manager ([Engines](engines.md#the-engines-and-models-manager)) or connect a cloud API.
+If no card fits your computer, the wizard says so. Install an engine yourself from
+**Settings > AI** ([Engines](engines.md#engines-in-the-ai-settings)) or connect a cloud API.
 
 ### Step two: Installing
 
@@ -158,9 +158,11 @@ not answer it, the line is left out. Click **Start chatting**. If purr cannot re
 another model** and **Show log**.
 
 The engine now runs in the background on your computer. When you quit purr, purr stops the
-engines it started, unless you turn on **Keep engines running after purr quits** in the manager.
-The next time you open purr, it starts that engine again by itself (the model pill shows
-"Starting..." and "Loading model..."); the wizard does not come back.
+engines it started, unless you turn on **Keep running after purr quits** in the engine's
+**Settings** page (**Settings > AI**). The next time you open purr, it starts that engine again
+by itself (the model pill shows "Starting..." and "Loading model...", and a banner above the
+chat shows the progress, see [Starting an engine](engines.md#starting-an-engine)); the wizard
+does not come back.
 
 ### The server controls
 
@@ -176,8 +178,8 @@ memory, the model file is missing) and what to do, with **Retry** and **Open set
 - In an empty chat with no model connected, click **Set up a local model**.
 - Click the model pill at the bottom of the left sidebar: when no model is connected it offers
   **Set up a local model** and **Connect a cloud API**.
-- For full control (several engines, several models), use **Settings > Engines > Engines &
-  models**; see [Engines](engines.md#the-engines-and-models-manager).
+- For full control (several engines, several models), use **Settings > AI**; see
+  [Engines](engines.md#engines-in-the-ai-settings).
 
 ## Local or cloud?
 
@@ -190,8 +192,8 @@ memory, the model file is missing) and what to do, with **Retry** and **Open set
 | Offline | Works offline | Needs internet |
 
 You can add a cloud connection next to a local one and switch in the model picker. To add a
-cloud API: click **Connect a cloud API** (or **Settings > Connections > + Add connection**), pick
-the provider under **Cloud**, paste your key and click **Save**. Details in
+cloud API: click **Connect a cloud API** (or **Settings > AI > + Add a cloud provider or another
+server**), pick the provider, paste your key and click **Save and use**. Details in
 [Connections](connections.md#cloud-apis).
 
 ## 5. Send your first message

@@ -462,6 +462,36 @@ await check('S20 (O13): Windows session-end runs the before-quit work at once (p
   assert.match(readSrc('src/main/domains/updates/internal/wire.ts'), /setTimeout\(\(\) => app\.exit\(0\), 15_000\)/)
 })
 
+await check('S20b (0.1.4): the will-quit hold exits only after the writes queued while it waited land; a write that never lands still exits at the cap', async () => {
+  // a real write chain like store.ts (each write appended to the tail)
+  const log = []
+  let chain = Promise.resolve()
+  const queue = (name, ms) => { chain = chain.then(() => new Promise((r) => setTimeout(() => { log.push(name); r() }, ms))) }
+  const ev = () => { const e = { prevented: false, preventDefault() { e.prevented = true } }; return e }
+  const deps = {
+    stopProcesses() {}, stopUpdates() {}, stopEngines: () => undefined,
+    queuedWrites: () => chain,
+    hasLiveServers: () => false, shutdownServers: () => Promise.resolve(),
+    quit: () => log.push('quit'), closeWindows() {}, exit: () => log.push('exit'),
+    setTimer: (fn, ms) => { setTimeout(fn, ms) },
+  }
+  const seq = createQuitSequence(deps, { shutdownCapMs: 8000, writesCapMs: 2000, sessionEndEngineGraceMs: 1000 })
+  queue('first', 20)
+  const wq = ev()
+  seq.onWillQuit(wq)
+  assert.equal(wq.prevented, true)
+  // the closing window's save reaches main while the hold already waits
+  setTimeout(() => queue('late', 30), 10)
+  await sleep(200)
+  assert.deepEqual(log, ['first', 'late', 'exit'], log.join(','))
+  // the guarantee stays: writes that never land do not keep the app open
+  log.length = 0
+  const stuck = createQuitSequence({ ...deps, queuedWrites: () => new Promise(() => undefined) }, { shutdownCapMs: 8000, writesCapMs: 50, sessionEndEngineGraceMs: 1000 })
+  stuck.onWillQuit(ev())
+  await sleep(150)
+  assert.deepEqual(log, ['exit'], log.join(','))
+})
+
 await check('S21 (O1): engines end with their whole tree on Windows (taskkill /t /f); POSIX keeps child.kill(signal)', () => {
   const calls = []
   const child = { pid: 4321, kill: (sig) => { calls.push(`kill:${sig}`); return true } }
