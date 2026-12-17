@@ -139,7 +139,7 @@ export type AgentEvent =
   // keeps the steps after the failure neutral instead of checking them.
   // row 80: engine names the connection when the run ended because the model
   // did not answer (managed: purr started it, so the card offers Restart).
-  | { kind: 'done';       runId: string; stats: ChatStats; summary: string; canUndo?: boolean; shellRan?: boolean; mcpRan?: boolean; docsRead?: { path: string; digest: string }[]; codeModeHint?: boolean; autoMode?: 'code' | 'docs' | 'chat'; endedWithError?: boolean; filesChanged?: { path: string; added: number; removed: number; tag?: 'new' | 'deleted' | 'moved' }[]; engine?: { providerId: string; label: string; managed: boolean } }
+  | { kind: 'done';       runId: string; stats: ChatStats; summary: string; canUndo?: boolean; shellRan?: boolean; mcpRan?: boolean; docsRead?: { path: string; digest: string }[]; codeModeHint?: boolean; autoMode?: 'code' | 'docs' | 'chat'; endedWithError?: boolean; /** row 87 item 9d: the run hit its step limit and answered with what it had; the card notes the answer is partial above it */ partial?: boolean; filesChanged?: { path: string; added: number; removed: number; tag?: 'new' | 'deleted' | 'moved' }[]; engine?: { providerId: string; label: string; managed: boolean } }
   // row 80: what the run waits for right now (shared/runWait.ts): the model
   // phases ('reading' until the first token, 'generating' with the live
   // count, 'retry', 'none'), from purr's own timing for every engine

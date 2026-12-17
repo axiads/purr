@@ -223,6 +223,7 @@ const FOLDERLESS_BRIEF =
   'Act through tool calls, never by announcing them: a reply without a tool call is your final answer and ends the task. ' +
   'This session has no work folder and Computer access is off, so you have no file tools and no shell here. ' +
   'A plain question needs no tool: answer it directly in one reply. ' +
+  'Making a page, a script or a document needs no file tool: write it in full in your answer, in an artifact fence. ' +
   'When the user asks for something your tools cannot do, say which setting enables it: the Computer access switch in Settings > Agent gives the session file tools and a shell rooted at the home folder.'
 
 /** Row 62 part 1b (as superseded by the part 2 decision): the tool set
@@ -278,6 +279,19 @@ export const AGENT_CHART_RULE =
  * replaces the hard-coded language sentence; the contract lines stay in
  * English in every run, whatever the user prompt says.
  */
+/** Owner 2026-12-17: never state what was not read (the model answered
+    'here is the time' without running anything). */
+export const NEVER_INVENT_RULE =
+  'Never state a value you have not read in this conversation (the time, a file\'s content, a command\'s output, a number): call the tool that reads it, and never say a tool ran when you did not call it.'
+
+/** 'Today is Thursday, 17 December 2026 (time zone Europe/Bucharest).' */
+export function todayLine(now: Date): string {
+  const day = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  let tz = ''
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone } catch { /* no zone */ }
+  return `Today is ${day}${tz ? ` (time zone ${tz})` : ''}. For the time, read the clock with a tool.`
+}
+
 export function systemPrompt(
   ctx: {
     workFolder: string | null
@@ -307,6 +321,9 @@ export function systemPrompt(
         on): the work folder line becomes the home-root line with the
         protected folders. */
     homeRooted?: boolean
+    /** owner 2026-12-17: the date the prompt names (tests pass a fixed one);
+        default now */
+    now?: Date
     /** row 62 part 2: the user's own protected folders (Settings), named on
         the home-root line after the defaults. */
     protectedFolders?: string[]
@@ -321,6 +338,11 @@ export function systemPrompt(
   const fullSet = ALL_TOOLS.every((t) => tools.includes(t))
   const lines: string[] = [
     'You are purr, a local assistant running on the user machine. Everything stays local; never send data anywhere.',
+    // owner 2026-12-17: the model invented a date ('25 March 2026') when
+    // asked the time. The day only (it stays the same all day, so a local
+    // engine's reused prompt prefix stays valid); the time needs a tool.
+    todayLine(ctx.now ?? new Date()),
+    NEVER_INVENT_RULE,
     // row 42 part 19: the model knows it has a memory (the one shared note,
     // the same the plain chat systemPromptBase carries)
     MEMORY_PROMPT_NOTE,
@@ -421,7 +443,7 @@ export function systemPrompt(
     'After each tool call you receive an observation as the next user message; use it to decide the next step.',
     // row 48 part 9b: the final answer is a short plain-words summary
     // row 52: a question's final answer is the answer itself
-    'When the task is complete, give the final answer. For a question it is the answer itself with its sources, without describing your steps. For a change it is a short plain-words summary of what changed and why, and what the check showed. Do not paste raw verification commands or their output unless the user asked for them; the commands stay visible in the run activity list.',
+    'When the task is complete, give the final answer. For a question it is the answer itself with its sources, without describing your steps. For a change it is a short plain-words summary of what changed and why, and what the check showed. For something to make that no tool wrote to a file (a page, a script, a document), it is the thing itself, written in full in an artifact fence; never describe a deliverable you did not write. Do not paste raw verification commands or their output unless the user asked for them; the commands stay visible in the run activity list.',
     // row 42 part 24: the card renders the answer like a chat answer now, so
     // the model writes it in Markdown
     'Write the final answer in Markdown: one list item per line, paths and commands in backticks; an overview is a short list or a fenced tree.',

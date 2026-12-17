@@ -116,20 +116,51 @@ export function cleanTypedTitle(text: unknown): string | null {
   return t === '' ? null : t
 }
 
-interface EmptyCandidate { id: string; messages?: unknown; files?: unknown; projectId?: unknown }
+interface EmptyCandidate { id: string; messages?: unknown; files?: unknown; projectId?: unknown; workFolder?: unknown }
+
+/** Row 87 item 2: true when the session points at a real work folder. */
+function hasWorkFolder(s: EmptyCandidate): boolean {
+  return typeof s.workFolder === 'string' && s.workFolder !== ''
+}
 
 /** Owner addition 3: the session a 'New session' click (or a project's '+')
     reuses instead of stacking another empty one: an existing session with
     no messages and no attached files in the same project (null = General).
-    The current session wins when it qualifies. */
+    The current session wins when it qualifies. Row 87 item 2: in General
+    (projectId null) an empty session that HAS a work folder is never
+    reused - the click means 'a clean chat without a folder', and reusing
+    the folder-bound one would drag it along. */
 export function reusableEmptySession<S extends EmptyCandidate>(sessions: readonly S[], projectId: string | null, currentId: string | null): S | null {
   const isEmpty = (s: S): boolean =>
     (!Array.isArray(s.messages) || s.messages.length === 0) &&
     (!Array.isArray(s.files) || s.files.length === 0) &&
-    ((typeof s.projectId === 'string' && s.projectId !== '' ? s.projectId : null) === projectId)
+    ((typeof s.projectId === 'string' && s.projectId !== '' ? s.projectId : null) === projectId) &&
+    (projectId === null ? !hasWorkFolder(s) : true)
   const current = currentId === null ? undefined : sessions.find((s) => s.id === currentId)
   if (current && isEmpty(current)) return current
   return sessions.find(isEmpty) ?? null
+}
+
+/** Row 87 item 2: removing a project re-points its sessions to General. A
+    moved session whose work folder still equals the removed project's root
+    folder loses it (a General chat must not silently keep a deleted
+    project's folder); a session that chose a different folder keeps its
+    choice. Mutates the sessions in place; returns how many moved. */
+export function repointMovedSessions<S extends { projectId?: unknown; workFolder?: unknown }>(
+  sessions: readonly S[],
+  projectId: string,
+  rootFolder: string | null,
+): number {
+  let moved = 0
+  for (const s of sessions) {
+    if (s.projectId !== projectId) continue
+    s.projectId = null
+    moved++
+    if (rootFolder !== null && typeof s.workFolder === 'string' && s.workFolder === rootFolder) {
+      s.workFolder = null
+    }
+  }
+  return moved
 }
 
 /* ---------------- item 5: the header's folder count ---------------- */

@@ -15,8 +15,9 @@
 // The flow: Add connection > OpenAI > key > Save: the wizard shows the model
 // choice (cards first, the Recommended one selected, then 'All models' with
 // a search box over the 20 entries); Save again: the new connection selects
-// gpt-6.2-sol by itself; the footer picker shows the cards first, the search
-// filters, a card click selects that model.
+// gpt-6.2-sol by itself. Owner 2026-12-17: the footer picker is a plain model
+// list (no cards): the Cloud group, the search box over the 20 entries, the
+// selected model marked; the search filters, a row click selects that model.
 //
 // Usage: node scripts/verify-cloud-picks.mjs   (exit 1 on any failed check)
 import { mkdirSync, existsSync } from 'node:fs';
@@ -123,7 +124,13 @@ try {
   // reads 'Save and use X' and 'Choose another model' holds the picks
   await evalJs(`document.querySelector('#btnSettings').click()`);
   await sleep(250);
-  await evalJs(`document.querySelector('#btnAddConnection').click()`);
+  // owner 2026-12-17: Add a provider is the AI page's button
+  await evalJs(`(async () => {
+    document.querySelector('#settingsPop .set-nav-item[data-section="ai"]')?.click();
+    for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('#aiAddProvider').click();
+    return true;
+  })()`);
   await sleep(300);
   await evalJs(`document.querySelector('[data-tile="cloud-openai"]').click()`);
   await sleep(250);
@@ -182,7 +189,8 @@ try {
   check('wizard: Save and use saves and closes the page', !!closed);
   const pill = await waitFor(`(() => { const t = document.querySelector('#modelPillText')?.textContent ?? ''; return t.includes('gpt-6.2-sol') ? t : ''; })()`, 40, 300);
   check('auto-select: the new connection selected the Recommended pick (gpt-6.2-sol)', /gpt-6\.2-sol/.test(pill ?? ''), String(pill));
-  // the footer picker: the cards first, then All models and the search
+  // the footer picker (owner 2026-12-17): the Cloud group, the search box,
+  // the model rows; the selected one is marked
   if (await evalJs(`document.querySelector('#settingsPop')?.classList.contains('open') ?? false`)) {
     await evalJs(`document.querySelector('#btnSettings').click()`);
     await sleep(250);
@@ -191,18 +199,20 @@ try {
   await sleep(300);
   const picker = await waitFor(`(() => {
     const kids = [...document.querySelectorAll('#modelList > *')];
-    if (!kids.some((k) => k.getAttribute('data-role') === 'pick-card')) return null;
+    if (!kids.some((k) => k.getAttribute('data-role') === 'picker-model')) return null;
+    const rows = kids.filter((k) => k.getAttribute('data-role') === 'picker-model');
     return {
-      roles: kids.slice(0, 5).map((k) => k.getAttribute('data-role') ?? k.className),
-      cards: kids.filter((k) => k.getAttribute('data-role') === 'pick-card').map((k) => k.dataset.model),
-      active: kids.find((k) => k.getAttribute('data-role') === 'pick-card' && k.classList.contains('active'))?.dataset.model ?? null,
-      items: kids.filter((k) => k.classList.contains('m-item') && !k.getAttribute('data-role')).length,
+      roles: kids.slice(0, 3).map((k) => k.getAttribute('data-role') ?? k.className),
+      group: kids[0]?.textContent.trim() ?? '',
+      cards: kids.filter((k) => k.getAttribute('data-role') === 'pick-card').length,
+      active: (rows.find((k) => k.classList.contains('active'))?.title ?? '').split(' on ')[0] || null,
+      items: rows.length,
     };
   })()`, 30, 300);
-  check('picker: the cards come first, then All models and the search box (20+ models)',
-    !!picker && picker.roles[0] === 'pick-card' && picker.roles[3] === 'all-models-head' && picker.roles[4] === 'model-search' && picker.items >= 20,
+  check('picker: the Cloud group, then the search box and the model rows (20+ models), no pick cards',
+    !!picker && picker.roles[0] === 'picker-group' && picker.group === 'Cloud' && picker.roles[1] === 'model-search' && picker.roles[2] === 'picker-model' && picker.items >= 20 && picker.cards === 0,
     JSON.stringify(picker));
-  check('picker: the selected Recommended card is marked active', picker?.active === 'gpt-6.2-sol', JSON.stringify(picker?.active));
+  check('picker: the selected Recommended model is marked active', picker?.active === 'gpt-6.2-sol', JSON.stringify(picker?.active));
   await evalJs(`(() => {
     const s = document.querySelector('#modelList [data-role="model-search"]');
     s.focus();
@@ -211,16 +221,23 @@ try {
   })()`);
   await sleep(200);
   const pSearch = await evalJs(`(() => ({
-    rows: [...document.querySelectorAll('#modelList .m-item:not([data-role])')].map((r) => r.querySelector('.m-name')?.textContent),
+    rows: [...document.querySelectorAll('#modelList [data-role="picker-model"]')].map((r) => (r.title ?? '').split(' on ')[0]),
     focused: document.activeElement?.getAttribute('data-role') ?? '',
   }))()`);
   check('picker: the search filters All models and keeps the focus',
     pSearch.rows.length >= 1 && pSearch.rows.every((n) => /astra/.test(n)) && pSearch.focused === 'model-search',
     JSON.stringify(pSearch));
-  // picking a card selects that model
-  await evalJs(`document.querySelector('#modelList [data-role="pick-card"][data-model="gpt-6-luna"]').click()`);
+  // picking a row selects that model (the search is cleared first)
+  await evalJs(`(() => {
+    const s = document.querySelector('#modelList [data-role="model-search"]');
+    s.value = '';
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(200);
+  await evalJs(`[...document.querySelectorAll('#modelList [data-role="picker-model"]')].find((r) => (r.title ?? '').startsWith('gpt-6-luna on ')).click()`);
   const pill2 = await waitFor(`(() => { const t = document.querySelector('#modelPillText')?.textContent ?? ''; return t.includes('gpt-6-luna') ? t : ''; })()`, 20);
-  check('picker: a card click selects that model', /gpt-6-luna/.test(pill2 ?? ''), String(pill2));
+  check('picker: a row click selects that model', /gpt-6-luna/.test(pill2 ?? ''), String(pill2));
   // the key never shows in the page
   const leak = await evalJs(`document.body.innerHTML.includes('purr-test-good-key')`);
   check('the key is not in the page', leak === false);

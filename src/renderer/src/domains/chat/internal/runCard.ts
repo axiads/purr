@@ -3,7 +3,6 @@
 import type { RunMsg } from './types'
 import { esc, api, schedulePersist, basename, dirname, toast, LOGO_SVG } from '../../../shell'
 import { localVramGb } from '../../providers'
-import { runMetaStats } from '../../../../../shared/uxBatch4a'
 import { renderStreamingInto, renderRichInto } from '../../../richRender'
 import { renderCodeTokens } from '../../../highlight'
 import { setConfirmAnswer } from '../../../agentView'
@@ -12,112 +11,85 @@ import { openEditorFile, openRunDiff } from '../../workspace'
 import { undoRunChanges } from './runActions'
 import { restartManaged } from '../../providers'
 import { waitingLine, toolWaitLabel } from '../../../../../shared/runWait'
-import { visiblePlanSteps, stepInner, progressOf, renderActivitySection, retryRun, markRunInactive } from './runActivity'
+import { retryRun, markRunInactive } from './runActivity'
+import { computeStages, fmtStageTime } from './runStages'
 import { renderMessages } from './messages'
 import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
+const CHECK_ICON = '<svg class="rs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+const SPIN_ICON = '<svg class="rs-ico rs-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>'
+
 /** Row 56 part 2: the cards on screen follow the connection - the memory
     figure is added once a local engine is known (a card rendered before the
     first probe) and removed for a remote one. Called on every footer render
     (engine:rendered); speed and tokens stay per run. */
 export function syncRunMetaVram(): void {
-  const gb = localVramGb()
-  document.querySelectorAll<HTMLElement>('#messages .run-card .run-meta').forEach((meta) => {
-    const b = meta.querySelector('b[data-role="vram"]')
-    if (gb === null) {
-      b?.parentElement?.remove()
-      return
-    }
-    if (b) return
-    const span = document.createElement('span')
-    const nb = document.createElement('b')
-    nb.setAttribute('data-role', 'vram')
-    nb.textContent = gb.toFixed(1)
-    span.append(nb, ' GB')
-    meta.appendChild(span)
-  })
+  // owner 2026-12-17: the card shows only ctx and tok/s; the memory figure
+  // lives in the telemetry panel
 }
 
 export function renderRun(m: RunMsg): HTMLElement {
   const card = document.createElement('div')
   card.className = 'run-card'
   card.dataset.msgId = m.id
+  // the run's state on the card itself (running / done / error / stopped):
+  // the live line appears only once the run reports what it does
+  card.dataset.status = m.status ?? 'running'
+  // owner 2026-12-17 redesign: one compact header - the purr mark, the four
+  // stage pills (Find, Modify, Verify, Respond) with their times, and only
+  // ctx and tok/s on the right; a 2 px accent line; one live line while the
+  // run works. The stage times and the summary chip's total come from one
+  // timeline (runStages.ts), so they always agree.
+  const promptTokens = m.wait?.promptTokens
+  if (typeof promptTokens === 'number' && promptTokens > (m.ctxTokens ?? 0)) m.ctxTokens = promptTokens
+  const now = Date.now()
+  const sv = computeStages(m, now)
   const top = document.createElement('div')
-  top.className = 'run-top'
-  // row 56 part 1: the prompt lives in the user bubble only; the card header
-  // carries the purr mark + 'purr' label (the agent messages' .agent-mark),
-  // the stats on the right. Part 2: the memory figure only for a local
-  // engine on this machine (runMetaStats drops it for a remote connection).
-  const stats = runMetaStats({ speed: m.speed, tokens: m.tokens, vramGb: localVramGb() })
+  top.className = 'run-top run-head'
+  const pills = sv.stages.map((st) => {
+    const icon = st.state === 'done' ? CHECK_ICON : st.state === 'active' ? SPIN_ICON : '<span class="rs-dot"></span>'
+    const time = st.state === 'pending' ? '' : `<span class="rs-time mono" data-stage-time="${st.id}">${esc(fmtStageTime(st.ms))}</span>`
+    return `<span class="rs-pill ${st.state}" data-stage="${st.id}">${icon}<span class="rs-label">${esc(st.label)}</span>${time}</span>`
+  }).join('<span class="rs-dash"></span>')
+  const metrics: string[] = []
+  // owner 2026-12-17: no ctx figure on the card, only tok/s
+  const liveSpeed = m.status === 'running' ? (m.wait?.tokPerSec ?? m.speed) : m.speed
+  if (liveSpeed && liveSpeed > 0) metrics.push(`<span><b data-role="speed">${esc(liveSpeed >= 10 ? liveSpeed.toFixed(0) : liveSpeed.toFixed(1))}</b> tok/s</span>`)
   top.innerHTML = `
     <span class="agent-mark run-mark">${LOGO_SVG}<span>purr</span></span>
-    <span class="run-meta mono">
-      ${stats.map((st) => `<span><b data-role="${st.role}">${esc(st.value)}</b> ${esc(st.unit)}</span>`).join('')}
-    </span>`
-  // row 80: Stop lives in ONE place, the composer's Stop button (Esc);
-  // the card header no longer carries a second plain-text Stop
+    <span class="rs-pills" data-msg-id="${esc(m.id)}">${pills}</span>
+    <span class="run-meta mono">${metrics.join('<span class="rs-sep">·</span>')}</span>`
+  // row 80: Stop lives in ONE place, the composer's Stop button (Esc)
   card.appendChild(top)
 
-  // row 48 part 8: the horizontal stepper is for the model's PLAN steps only
-  // (update_plan, at most ~6, one line, ellipsis); tool calls are NOT stepper
-  // items - they live in the activity list below. The blank rows the loop
-  // creates for tool calls carry no plan label and are skipped; no 'Step N'
-  // label is created anywhere (agentView.findStep).
-  const planSteps = visiblePlanSteps(m)
-  if (planSteps.length > 0) {
-    const stepper = document.createElement('div')
-    stepper.className = 'stepper'
-    planSteps.forEach((st, i) => {
-      if (i > 0) {
-        const line = document.createElement('div')
-        line.className = 's-line' + (planSteps[i - 1].state === 'done' ? ' done' : '')
-        stepper.appendChild(line)
-      }
-      const el = document.createElement('div')
-      el.className = 's-step ' + st.state
-      el.innerHTML = stepInner(st)
-      // row 50 audit: a narrow chat column ellipsizes the label; the full
-      // label stays reachable on hover
-      el.title = st.label
-      stepper.appendChild(el)
-    })
-    card.appendChild(stepper)
-  }
-
   const bar = document.createElement('div')
-  bar.className = 'run-bar'
+  bar.className = 'run-bar thin'
   const fill = document.createElement('div')
-  fill.style.width = (m.status === 'done' ? 100 : progressOf(m)) + '%'
-  // row 80: while the engine reads the prompt the bar shows its percent
-  // when the engine reports one, else it pulses (the existing keyframes):
-  // the card never sits still while the run waits
+  const doneStages = sv.stages.filter((x) => x.state === 'done').length
+  fill.style.width = (m.status !== 'running' ? 100 : Math.max(8, Math.round(((doneStages + 0.5) / 4) * 100))) + '%'
   const w = m.status === 'running' ? m.wait ?? null : null
   if (w && (w.phase === 'reading' || w.phase === 'retry')) {
     if (typeof w.progress === 'number') fill.style.width = Math.round(w.progress * 100) + '%'
-    else { fill.style.width = '100%'; fill.style.animation = 'pulse 1.6s ease-in-out infinite' }
+    else fill.style.animation = 'pulse 1.6s ease-in-out infinite'
   }
   bar.appendChild(fill)
   card.appendChild(bar)
-  // row 80: the phase line - what the run waits for, with the elapsed
-  // time, for every engine (purr's own timing): 'Reading your request
-  // (7,400 tokens)... 34 s', 'Writing... 18.2 tok/s', the running tool.
-  // The 1 s ticker (tickRunWaits) refreshes the text without a re-render.
+  // one live line while the run works: a spinner, what it does now, the
+  // elapsed time (the 1 s ticker rewrites it and the stage times in place)
   if (m.status === 'running') {
     const line = document.createElement('div')
-    line.className = 'run-detail run-wait'
-    line.dataset.msgId = m.id
+    line.className = 'run-live'
     line.setAttribute('aria-live', 'polite')
+    const text = document.createElement('span')
+    text.className = 'run-wait'
+    text.dataset.msgId = m.id
     trackRunWait(m)
-    line.textContent = runWaitText(m, Date.now())
-    card.appendChild(line)
+    text.textContent = runWaitText(m, now)
+    line.innerHTML = SPIN_ICON
+    line.appendChild(text)
+    if (text.textContent) card.appendChild(line)
     ensureWaitTicker()
   }
 
-  const detail = document.createElement('div')
-  detail.className = 'run-detail'
-  const active = m.steps.find((s) => s.state === 'active')
-  const lastDone = [...m.steps].reverse().find((s) => s.state === 'done')
-  detail.textContent = active ? active.detail : (lastDone ? lastDone.detail : '')
-  card.appendChild(detail)
   // row 11 review (plan §7): every web_search query the run sent stays on
   // the card (`web_search: "<query>"`), so the user sees what left the
   // machine; same .run-detail style, .run-search only marks the line
@@ -133,8 +105,8 @@ export function renderRun(m: RunMsg): HTMLElement {
   // call (icon by family, human label with the main argument, duration, red
   // on failures, click shows the observation). While the run works, the
   // summary shows the current call ('Editing Navbar.astro...').
-  const act = renderActivitySection(m)
-  if (act) card.appendChild(act)
+  // owner 2026-12-17: no activity summary on the card; every step lives in
+  // the session's Trajectory (the right panel's second tab)
 
   // row 80: the notes the user sent to the running task ('You: <note>'),
   // in the run's activity, so the user sees each one was received
@@ -155,6 +127,14 @@ export function renderRun(m: RunMsg): HTMLElement {
   }
 
   // agent run (M3): answer text, guard/transport error note, destructive-action confirm
+  // row 87 item 9d: a step-limit run answered with what it had - the short
+  // partial note goes ABOVE the answer (the .run-note look the MCP note uses)
+  if (m.partial && m.answer) {
+    const partialNote = document.createElement('div')
+    partialNote.className = 'run-note'
+    partialNote.textContent = 'Partial answer: the run stopped before it finished.'
+    card.appendChild(partialNote)
+  }
   if (m.answer) {
     const ans = document.createElement('div')
     ans.className = 'agent-text agent-answer'
@@ -489,6 +469,17 @@ function tickRunWaits(): void {
   const now = Date.now()
   lines.forEach((el) => {
     const m = waitMsgs.get(el.dataset.msgId ?? '')
-    if (m && m.status === 'running') el.textContent = runWaitText(m, now)
+    if (!m || m.status !== 'running') return
+    el.textContent = runWaitText(m, now)
+    // the stage times and the summary total tick with it, in place
+    const card = el.closest('.run-card')
+    if (!card) return
+    const sv = computeStages(m, now)
+    for (const st of sv.stages) {
+      const t = card.querySelector<HTMLElement>(`[data-stage-time="${st.id}"]`)
+      if (t) t.textContent = fmtStageTime(st.ms)
+    }
+    const total = card.querySelector<HTMLElement>('[data-run-total]')
+    if (total) total.textContent = fmtStageTime(sv.totalMs)
   })
 }

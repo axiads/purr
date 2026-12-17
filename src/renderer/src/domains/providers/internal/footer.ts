@@ -54,11 +54,20 @@ export function renderEngine(): void {
     $('#engineDot').className = 'dot' + (ctlView.state === 'starting' ? ' wait' : ' off')
     $('#modelPillText').innerHTML = `<b>${esc(ctlView.text)}</b>`
     $('#modelPill').setAttribute('data-state', ctlView.state === 'starting' ? 'starting' : 'offline')
-    $('#modelPill').title = `${ctlView.text}. Click for the server controls.`
+    $('#modelPill').title = `${ctlView.text}. Start or stop it in Settings > AI.`
   }
   renderEngineCtl()
   const prov = engine.providers.find((p) => p.id === engine.selectedProvider)
-  $('#engineState').textContent = !engine.online ? 'offline' : `${prov?.label ?? 'Local engine'} · online`
+  // owner 2026-12-17: the server's name and a coloured state badge (green
+  // Online / red Offline) instead of 'name · online'
+  const stateSig = `${engine.online}|${prov?.label ?? ''}`
+  const stateEl = $('#engineState')
+  if (stateEl.getAttribute('data-sig') !== stateSig) {
+    stateEl.setAttribute('data-sig', stateSig)
+    stateEl.innerHTML = engine.online
+      ? `${esc(prov?.label ?? 'Local engine')} <span class="st-pill badge ok" data-role="engine-online"><span class="st-pill-dot"></span>Online</span>`
+      : `<span class="st-pill badge bad" data-role="engine-online"><span class="st-pill-dot"></span>Offline</span>`
+  }
   if (sel) {
     const bits = [sel.quantization, sel.parameterSize ? `${sel.parameterSize} par.` : '', sel.contextLength ? `ctx ${sel.contextLength}` : ''].filter(Boolean)
     $('#modelMeta').textContent = `${bits.join(' · ')} · VRAM ${used.toFixed(1)} GB`.trim()
@@ -77,6 +86,10 @@ export function renderEngine(): void {
   // KV cache: Ollama does not expose this metric; keep it discreet
   $('#kvText').textContent = engine.running ? '~active' : '-'
   $('#kvFill').style.width = engine.running ? '35%' : '0%'
+  // owner 2026-12-17: a Strata or Basalt reports the cards' memory and the
+  // KV in use itself; those figures replace the model-size estimate
+  if (pop.classList.contains('open') && engine.online && isLoopbackConnection()) void refreshLiveStats()
+  applyLiveStats(segs)
   $('#speedText').textContent = engine.speed.toFixed(0)
   $('#ttftText').textContent = engine.online && engine.ttftMs > 0 ? `${(engine.ttftMs / 1000).toFixed(2)} s` : '-'
   const h = engine.speedHistory
@@ -99,14 +112,67 @@ export function renderEngine(): void {
   // row 76: the findings are read only for a loopback connection with the
   // popover open (the local engines'; a remote server is not purr's to
   // tune); row 82 part 4: the Engines & models link itself is always there
-  if (engine.online && loopback && pop.classList.contains('open')) void maybeRefreshOptimizeHint()
-  else if (optimizeHintCache && engine.online && loopback) renderOptimizeHint(optimizeHintCache.count)
-  else { optimizeHintCache = null; renderOptimizeHint(0) }
+  // owner 2026-12-17: no Optimize link or count in this panel
+  renderOptimizeHint(0)
   // row 14: the thinking controls follow the selected model (support) and
   // the current session (choice); renderEngine is the choke point every
   // state change that can move either one goes through (the chat's
   // syncThinkUI, subscribed on the bus)
   emit('engine:rendered', undefined)
+}
+
+/* owner 2026-12-17: live figures of a Strata / Basalt (setup:liveStats),
+   read at most every 3 s while the panel is open */
+let live: { pid: string; at: number; stats: Awaited<ReturnType<typeof window.purr.setup.liveStats>> } | null = null
+let liveInFlight = false
+
+async function refreshLiveStats(): Promise<void> {
+  const pid = engine.selectedProvider
+  if (!pid || liveInFlight) return
+  if (live && live.pid === pid && Date.now() - live.at < 3000) return
+  liveInFlight = true
+  try {
+    const stats = await window.purr.setup.liveStats({ providerId: pid })
+    live = { pid, at: Date.now(), stats }
+  } catch {
+    live = { pid, at: Date.now(), stats: null }
+  } finally {
+    liveInFlight = false
+  }
+}
+
+function applyLiveStats(segs: number): void {
+  const s = live && live.pid === engine.selectedProvider ? live.stats : null
+  if (!s) return
+  const gb = (b: number) => b / (1024 * 1024 * 1024)
+  if (s.vramUsedBytes !== null && s.vramTotalBytes !== null && s.vramTotalBytes > 0) {
+    const usedGb = gb(s.vramUsedBytes)
+    const totalGb = gb(s.vramTotalBytes)
+    $('#vramText').textContent = `${usedGb.toFixed(1)} / ${totalGb.toFixed(0)} GB`
+    const filled = Math.max(0, Math.min(segs, Math.round((usedGb / totalGb) * segs)))
+    ;[...$('#vramBar').children].forEach((el, i) => { (el as HTMLElement).className = 'vseg' + (i < filled ? ' on' : '') })
+    const meta = $('#modelMeta')
+    meta.textContent = meta.textContent.replace(/VRAM [0-9.]+ GB/, `VRAM ${usedGb.toFixed(1)} GB`)
+  }
+  if (s.kvUsedTokens !== null && s.kvCapacityTokens !== null && s.kvCapacityTokens > 0) {
+    const pct = Math.round((s.kvUsedTokens / s.kvCapacityTokens) * 100)
+    $('#kvText').textContent = `${s.kvUsedTokens.toLocaleString('en-US')} / ${s.kvCapacityTokens.toLocaleString('en-US')} tokens`
+    $('#kvFill').style.width = `${Math.max(0, Math.min(100, pct))}%`
+  } else if (s.kvResidentTokens !== null && s.contextTokens !== null && s.contextTokens > 0) {
+    // Strata reports how its KV is placed, not how full it is: the context
+    // tokens whose KV stays on the GPU; the rest streams from RAM
+    const k = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n))
+    const kvText = $('#kvText')
+    kvText.textContent = `${s.kvFormat ? `${s.kvFormat} · ` : ''}${k(s.kvResidentTokens)} of ${k(s.contextTokens)} on the GPU`
+    const cc = s.convCacheBytes !== null && s.convCacheBudgetMib !== null
+      ? ` Conversation cache in RAM: ${gb(s.convCacheBytes).toFixed(1)} of ${(s.convCacheBudgetMib / 1024).toFixed(0)} GB.`
+      : ''
+    kvText.title = `The KV of the first ${k(s.kvResidentTokens)} context tokens stays on the GPU; the rest is kept in RAM.${cc}`
+    $('#kvFill').style.width = `${Math.max(1, Math.min(100, Math.round((s.kvResidentTokens / s.contextTokens) * 100)))}%`
+  } else {
+    $('#kvText').textContent = 'not reported'
+    $('#kvFill').style.width = '0%'
+  }
 }
 
 /* row 76: the quiet hint in the status popover - when something is clearly
@@ -121,18 +187,13 @@ let optimizeHintInFlight = false
 function renderOptimizeHint(count: number): void {
   const hint = $('#optimizeHint')
   if (!hint) return
-  // row 82 part 4: the popover always carries the way to Engines & models
-  // (and its Optimize panels); when something is clearly off, one quiet line
-  // above it names the count
-  const sig = String(count > 0 ? count : 0)
-  if (hint.getAttribute('data-sig') === sig && hint.childElementCount > 0) return
-  hint.setAttribute('data-sig', sig)
-  hint.style.display = ''
-  const line = count > 0
-    ? `<div class="set-row" style="font-size:10.5px;color:var(--warn);">${count} thing${count === 1 ? '' : 's'} on the local engine could be tuned.</div>`
-    : ''
-  hint.innerHTML = `${line}<button class="act" id="optimizeHintOpen" style="padding:2px 8px;font-size:10.5px;margin-top:4px;" title="Engines, models and Optimize in Settings > AI">${count > 0 ? 'Optimize in Settings &gt; AI' : 'Settings &gt; AI · Optimize'}</button>`
-  $('#optimizeHintOpen', hint).addEventListener('click', () => setupViewRef?.openManager())
+  // owner 2026-12-17: no Settings > AI · Optimize link in this panel any
+  // more; Optimize lives on the engine card
+  void count
+  hint.style.display = 'none'
+  hint.innerHTML = ''
+  hint.removeAttribute('data-sig')
+  return
 }
 
 export async function maybeRefreshOptimizeHint(): Promise<void> {

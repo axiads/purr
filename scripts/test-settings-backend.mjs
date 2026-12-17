@@ -594,6 +594,24 @@ await check('setup:model-search: nothing private leaves: the stored HF token is 
 
 const engineBoot = await import('../src/shared/engineBoot.ts')
 
+await check('engineStateApplies: a local engine\'s state shows only for its own connection or none selected (owner 2026-12-17)', () => {
+  // the bug: Strata failed to start, the user picked Qwen 4 on another server, the pill still said 'Strata · Failed'
+  assert.equal(engineBoot.engineStateApplies('manual:basalt-qwen4', 'strata'), false)
+  assert.equal(engineBoot.engineStateApplies('purr:ollama', 'strata'), false)
+  assert.equal(engineBoot.engineStateApplies('purr:strata', 'strata'), true)
+  assert.equal(engineBoot.engineStateApplies(null, 'strata'), true)
+  assert.equal(engineBoot.engineStateApplies(undefined, 'llamacpp'), true)
+})
+
+await check('the footer pill and the chat banner both go through engineStateApplies', () => {
+  const pill = readFileSync(new URL('../src/renderer/src/domains/providers/internal/engineControl.ts', import.meta.url), 'utf8')
+  const fn = pill.slice(pill.indexOf('export function ctlPill('), pill.indexOf('function ensureListening('))
+  assert.match(fn, /engineStateApplies\(engine\.selectedProvider, id\)/)
+  const chat = readFileSync(new URL('../src/renderer/src/domains/chat/internal/engineStates.ts', import.meta.url), 'utf8')
+  const view = chat.slice(chat.indexOf('export function chatEngineView('), chat.indexOf('function logo('))
+  assert.match(view, /engineStateApplies\(engine\.selectedProvider, p\.engine\)/)
+})
+
 await check('engineStartOnOpen: default on, known engines and booleans only', () => {
   assert.deepEqual(settingsMod.DEFAULT_SETTINGS.engineStartOnOpen, {})
   assert.deepEqual(settingsMod.normalizeSettings(null).engineStartOnOpen, {})

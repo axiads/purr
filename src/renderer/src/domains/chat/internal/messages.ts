@@ -1,10 +1,11 @@
 /* chat: the timeline (message push, the bubbles, reasoning block, stats
    line, the empty and offline states) */
+import { renderTrajectory } from './trajectory'
 import type { TextMsg, Msg, MsgStats } from './types'
 import { $, LOGO_SVG, on } from '../../../shell'
 import { renderStreamingInto, renderRichInto } from '../../../richRender'
 import { connectActionsRow, engine } from '../../providers'
-import { cur, maybeExtractCurrent, state } from '../../workspace'
+import { cur, maybeExtractCurrent } from '../../workspace'
 import { activeStream } from './stream'
 import { renderRun, syncRunMetaVram } from './runCard'
 import { renderResult } from './results'
@@ -153,39 +154,9 @@ function offlineEmptyState(): HTMLElement {
   return hint
 }
 
-/** Row 57 part 2: the one harmless example the link puts in the composer. */
-export const EXAMPLE_PROMPT = 'In three short bullet points, what can you help me with in this app?'
-
-/** Row 57 part 2 (owner decision 2026-12-16): the small 'Try an example
-    prompt' link of a fresh profile's empty chat. A click fills the composer
-    with EXAMPLE_PROMPT and focuses it; nothing is sent. Frozen classes only
-    (.msg, .agent-text and its link style). */
-function tryExampleLink(): HTMLElement {
-  const wrap = document.createElement('div')
-  wrap.className = 'msg'
-  wrap.setAttribute('data-role', 'try-example')
-  const text = document.createElement('div')
-  text.className = 'agent-text'
-  const p = document.createElement('p')
-  const a = document.createElement('a')
-  a.setAttribute('data-role', 'try-example-link')
-  a.setAttribute('role', 'button')
-  a.tabIndex = 0
-  a.textContent = 'Try an example prompt'
-  const fill = (): void => {
-    const input = $<HTMLTextAreaElement>('#composerInput')
-    input.value = EXAMPLE_PROMPT
-    // the composer's own input listener updates Send, the height and the meter
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.focus()
-  }
-  a.addEventListener('click', (ev) => { ev.preventDefault(); fill() })
-  a.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fill() } })
-  p.appendChild(a)
-  text.appendChild(p)
-  wrap.appendChild(text)
-  return wrap
-}
+// row 87 item 3: the 'Try an example prompt' link of a fresh profile's empty
+// chat is gone (owner decision 2026-12-17): the empty chat shows nothing but
+// the engine's own card / offline notice.
 
 // the shown session changes: the slash menu never follows it (row 45 part 9)
 on('session:leaving', () => { closeSlashMenu() })
@@ -216,13 +187,15 @@ export function renderMessages(): void {
     const offCard = engineOffCard()
     if (offCard) box.appendChild(offCard)
     else if (!engine.online) box.appendChild(offlineEmptyState())
-    // row 57 part 2: a fresh profile (its one session, still empty) offers
-    // the optional example link; it fills the composer, never sends
-    if (state.sessions.length === 1) box.appendChild(tryExampleLink())
+    // row 87 item 3: the 'Try an example prompt' link is removed; an empty
+    // chat shows only the engine's card or the offline notice above
   }
   const summary = activeSummary(s)
   s.messages.forEach((m, i) => {
-    box.appendChild(renderMessage(m))
+    const el = renderMessage(m)
+    // owner 2026-12-17: the streamed message is re-rendered alone (below)
+    el.dataset.msgIndex = String(i)
+    box.appendChild(el)
     // row 29 (plan 2.6 item 8): the marker sits after message coveredCount - 1
     if (summary && i === summary.coveredCount - 1) box.appendChild(summaryMarkerEl(summary, s))
   })
@@ -232,6 +205,29 @@ export function renderMessages(): void {
     if (offCard) box.appendChild(offCard)
   }
   box.scrollTop = box.scrollHeight
+  // owner 2026-12-17: the Trajectory tab follows the chat
+  renderTrajectory()
+}
+
+/** Owner 2026-12-17: a preview above flickered while a new answer streamed -
+    every token re-rendered the whole chat, so every html artifact iframe was
+    created (and loaded) again. A streamed run re-renders only its own
+    message, in place; false when that is not possible (the caller then
+    re-renders everything). */
+export function rerenderOneMessage(m: Msg): boolean {
+  const s = cur()
+  const i = s.messages.indexOf(m)
+  if (i < 0) return false
+  const box = $('#messages')
+  const old = box.querySelector<HTMLElement>(`:scope > [data-msg-index="${i}"]`)
+  if (!old) return false
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60
+  const el = renderMessage(m)
+  el.dataset.msgIndex = String(i)
+  old.replaceWith(el)
+  if (atBottom) box.scrollTop = box.scrollHeight
+  renderTrajectory()
+  return true
 }
 
 /** row 23 (§2.1): the per-answer .mono stats line under an agent text

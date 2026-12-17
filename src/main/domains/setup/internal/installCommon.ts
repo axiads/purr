@@ -162,6 +162,26 @@ export async function downloadAsset(
   return dest
 }
 
+/**
+ * Merges an add-on archive over an install, the way the docs' `tar x` into
+ * the same directory does (docs.ollama.com/linux: 'also download and
+ * extract the additional ROCm package' into /usr; docs.ollama.com/windows:
+ * 'extract additional packages into the same directory'): folders that
+ * exist on both sides are merged, a file in both is replaced by the add-on's.
+ */
+export function mergeTreeOver(src: string, dest: string): void {
+  for (const e of readdirSync(src, { withFileTypes: true })) {
+    const from = join(src, e.name)
+    const to = join(dest, e.name)
+    if (e.isDirectory() && existsSync(to) && statSync(to).isDirectory()) {
+      mergeTreeOver(from, to)
+      continue
+    }
+    if (existsSync(to)) rmSync(to, { recursive: true, force: true })
+    renameSync(from, to)
+  }
+}
+
 /** Muta recursiv tot ce e in src in dest (fused); o coliziune de fisiere e eroare. */
 export function moveTreeContents(src: string, dest: string): void {
   for (const e of readdirSync(src, { withFileTypes: true })) {

@@ -11,10 +11,91 @@
 // `strata launch --stop` prints one line and exits 0.
 // Nothing real is installed or downloaded; never run against a real port.
 import { createServer } from 'node:http';
+import { appendFileSync, readFileSync, writeSync } from 'node:fs';
 
 const args = process.argv.slice(2);
+
+// Row 86: `strata models list --installed --output json` - the on-disk
+// inventory fake for purr's unit tests (docs/TERMINAL.md: read-only, no
+// engine launch; this fake launches nothing and touches no network).
+// The mode comes from FAKE_STRATA_MODELS_MODE:
+//   file (default): the JSON at FAKE_STRATA_MODELS_FILE (the tests write
+//     their own fixture with neutral paths under a temp HOME)
+//   not-ok: {"schema_version": 1, "ok": false, ...} with exit 0
+//   bad-json: output that is not JSON, with exit 0
+//   sleep: waits 30 s (the test injects a short timeout) and prints nothing
+//   missing: a built-in fixture whose model's component_status is 'missing'
+//   exit1: prints an error and exits 1 (a non-zero exit)
+//   huge: valid JSON far past a small maxBuffer cap (the cap test)
+// With FAKE_STRATA_CALL_LOG set, every invocation appends one JSON line
+// {args: [...]} there, so a test can prove the command ran - or never ran.
+if (args[0] === 'models') {
+  if (args[1] !== 'list') {
+    console.log('fake strata: only `models list` is implemented');
+    process.exit(2);
+  }
+  const callLog = process.env.FAKE_STRATA_CALL_LOG;
+  if (callLog) appendFileSync(callLog, `${JSON.stringify({ args: args.slice(1) })}\n`);
+  const mode = process.env.FAKE_STRATA_MODELS_MODE || 'file';
+  // a synchronous write to fd 1: console.log to a pipe is asynchronous and
+  // process.exit() right after it would truncate the answer (the real CLI
+  // flushes before it leaves)
+  const print = (text) => { writeSync(1, `${text}\n`); process.exit(0); };
+  if (mode === 'file') {
+    const file = process.env.FAKE_STRATA_MODELS_FILE;
+    if (!file) {
+      console.log('fake strata: FAKE_STRATA_MODELS_FILE is not set');
+      process.exit(2);
+    }
+    print(readFileSync(file, 'utf8'));
+  }
+  if (mode === 'not-ok') {
+    print(JSON.stringify({ schema_version: 1, ok: false, scope: 'local_run_configs', models: [], model_count: 0 }));
+  }
+  if (mode === 'bad-json') {
+    print('{not json, truncated');
+  }
+  if (mode === 'exit1') {
+    console.error('fake strata: something went wrong');
+    process.exit(1);
+  }
+  if (mode === 'huge') {
+    // valid JSON, deliberately far past a small maxBuffer cap: the test
+    // proves the cap refuses it instead of buffering the whole answer
+    print(JSON.stringify({ schema_version: 1, ok: true, models: [], install_dirs: [], pad: 'x'.repeat(200 * 1024) }));
+  }
+  if (mode === 'missing') {
+    print(JSON.stringify({
+      schema_version: 1,
+      ok: true,
+      scope: 'local_run_configs',
+      install_dir: '/strata-fake/install/terminal',
+      install_dirs: ['/strata-fake/install/terminal'],
+      models: [{
+        id: 'fake-missing-pack',
+        name: 'Fake Missing Pack',
+        source_config: '/strata-fake/install/terminal/strata-fake-missing-pack.json',
+        component_status: 'missing',
+        issue_codes: ['missing-file'],
+        missing: ['tokenizer.json', 'engine-pack.bin'],
+        install_dir: '/strata-fake/install/terminal',
+      }],
+      model_count: 1,
+      discovery_limit: 128,
+    }));
+  }
+  if (mode === 'sleep') {
+    // the test injects a short timeout and expects no inventory; the child
+    // is killed by execFile before this finishes
+    await new Promise((resolve) => { setTimeout(resolve, 30_000); });
+    process.exit(0);
+  }
+  console.log(`fake strata: unknown FAKE_STRATA_MODELS_MODE '${mode}'`);
+  process.exit(2);
+}
+
 if (args[0] !== 'launch') {
-  console.log('fake strata: only `launch` is implemented');
+  console.log('fake strata: only `launch` and `models list` are implemented');
   process.exit(2);
 }
 if (args.includes('--stop')) {

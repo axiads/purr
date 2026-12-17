@@ -16,7 +16,12 @@ import { shouldShowGeneratedNotice } from '../../shared/generatedFile'
 import { joinWorkRel } from '../../shared/attachPaths'
 import { detectLineEnding, toLf, withLineEnding, type LineEnding } from '../../shared/lineEndings'
 import { treeStatusGlyph, treeStatusSeverity } from '../../shared/scm'
-import { afterRunTarget, parseProjectViewSessionId, type FolderAction, type FolderMenuItem } from '../../shared/layoutUx'
+import { afterRunTarget, htmlPreviewServeId, isHtmlPreviewTab, parseProjectViewSessionId, relsAtOrUnder, tabWheelScrollLeft, type FolderAction, type FolderMenuItem } from '../../shared/layoutUx'
+// row 87 item 6: the html preview reuses the canvas's serving path (the
+// same purr-artifact: protocol, CSP and guards as the chat's html previews);
+// the domain exposes it through its public index.ts (the boundary rule)
+import { serveArtifacts, servedInline } from './domains/canvas/index'
+import { newArtifactId } from '../../shared/artifacts'
 
 const api = window.purr
 
@@ -101,6 +106,9 @@ interface Tab {
       hidden Alt+Z toggle; undefined = automatic (wrap on, off for a
       minified file). Never persisted: tabs come back clean (row 43). */
   wrapExplicit?: boolean
+  /** row 87 item 6: the Preview toggle of an html tab is on (Code is the
+      default view). In memory only, like pdfText. */
+  htmlPreview?: boolean
 }
 
 let hooks: ExplorerEditorHooks | null = null
@@ -135,6 +143,19 @@ let treeNeedsFolder = false
 let highlightTimer: number | null = null
 let pendingCloseRel: string | null = null
 let ctxRel: string | null = null
+/** row 87 item 7: the item the tree's Delete confirm is asking about, and
+    the click point the confirm box sits at (where the menu was). */
+let ctxDeleteRel: string | null = null
+let ctxMenuX = 0
+let ctxMenuY = 0
+/** row 87 item 8: the active tab the strip was last scrolled to, so the
+    scrollIntoView runs only when the active tab actually changes. */
+let lastTabScrollRel: string | null = null
+/** row 87 item 6: the transient artifact id of each html tab's preview and
+    the text it serves (review 87 F3: new text gets a new id, so the frame
+    URL changes with the text and a cached page never shows; the old entry
+    is dropped, never stacked). */
+const htmlPreviewIds = new Map<string, { id: string; content: string }>()
 
 /** VS Code's default tab size; the row says "Tab inserts spaces"
     without fixing a count (recorded in the run's QUESTIONS.md). */
@@ -315,6 +336,16 @@ function wireEditorSection(): void {
     ev.preventDefault()
     requestCloseTab(rel)
   })
+  // row 87 item 8: the tab bar scrolls horizontally and hides its scrollbar,
+  // so a vertical wheel over it has no visible effect; the wheel scrolls the
+  // bar sideways instead (tabWheelScrollLeft normalises the DOM's delta modes)
+  const tabList = $('#editorTabList')
+  tabList?.addEventListener('wheel', (ev) => {
+    if (ev.deltaX !== 0 || ev.deltaY === 0) return
+    if (tabList.scrollWidth <= tabList.clientWidth) return
+    ev.preventDefault()
+    tabList.scrollLeft += tabWheelScrollLeft(ev.deltaY, ev.deltaMode)
+  }, { passive: false })
   $('#btnEditorAttach')?.addEventListener('click', () => {
     const tab = activeTab()
     if (tab) attachRelToContext(tab.rel)
@@ -348,16 +379,31 @@ function wireContextMenu(): void {
     hideContextMenu()
     if (rel) attachRelToContext(rel)
   })
+  // row 87 item 7: 'Delete' (files AND folders) asks inline, naming the item
+  $('#btnCtxDelete')?.addEventListener('click', () => {
+    const rel = ctxRel
+    hideContextMenu()
+    if (rel) showDeleteConfirm(rel)
+  })
+  $('#btnCtxDeleteCancel')?.addEventListener('click', () => { hideDeleteConfirm() })
+  $('#btnCtxDeleteConfirm')?.addEventListener('click', () => {
+    const rel = ctxDeleteRel
+    hideDeleteConfirm()
+    if (rel) void trashCtxItem(rel)
+  })
   // the menu closes on the next click elsewhere, scroll or Escape
   document.addEventListener('click', (ev) => {
     const folderMenu = $('#explorerFolderMenu')
     if (!folderMenu?.contains(ev.target as HTMLElement)) hideFolderMenu()
     if (menu?.contains(ev.target as HTMLElement)) return
+    const confirmBox = $('#explorerDeleteConfirm')
+    if (confirmBox?.contains(ev.target as HTMLElement)) return
     hideContextMenu()
+    hideDeleteConfirm()
   })
-  window.addEventListener('scroll', () => { hideContextMenu(); hideFolderMenu() }, true)
+  window.addEventListener('scroll', () => { hideContextMenu(); hideFolderMenu(); hideDeleteConfirm() }, true)
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') { hideContextMenu(); hideFolderMenu() }
+    if (ev.key === 'Escape') { hideContextMenu(); hideFolderMenu(); hideDeleteConfirm() }
   })
 }
 
@@ -799,11 +845,18 @@ function treeRow(
 /* ---------------- the context menu (part 4) ---------------- */
 
 function onTreeContextMenu(ev: MouseEvent, row: HTMLElement): void {
-  if (row.dataset.kind === 'dir') return // the item attaches a file
+  // row 87 item 7: folders get the menu too (Delete); 'Add to context' stays
+  // file-only below. 'deleted' rows are already gone from disk: no menu.
+  const kind = row.dataset.kind
+  if (kind !== 'file' && kind !== 'dir' && kind !== 'symlink') return
   ev.preventDefault()
   ctxRel = row.dataset.rel ?? null
   const menu = $('#explorerCtxMenu')
   if (!menu || !ctxRel) return
+  ctxMenuX = ev.clientX
+  ctxMenuY = ev.clientY
+  const add = $('#btnCtxAddToContext')
+  if (add) add.style.display = kind === 'dir' ? 'none' : ''
   menu.style.left = `${Math.max(4, Math.min(ev.clientX, window.innerWidth - 200))}px`
   menu.style.top = `${Math.max(4, Math.min(ev.clientY, window.innerHeight - 60))}px`
   menu.classList.add('open')
@@ -812,6 +865,50 @@ function onTreeContextMenu(ev: MouseEvent, row: HTMLElement): void {
 function hideContextMenu(): void {
   $('#explorerCtxMenu')?.classList.remove('open')
   ctxRel = null
+}
+
+/** Row 87 item 7: the inline confirm of the tree's Delete - it names the
+    item ('Move <name> to the Trash?') and sits where the menu was. */
+function showDeleteConfirm(rel: string): void {
+  const box = $('#explorerDeleteConfirm')
+  const text = $('#explorerDeleteText')
+  if (!box || !text) return
+  ctxDeleteRel = rel
+  text.textContent = `Move ${basename(rel)} to the Trash?`
+  box.style.left = `${Math.max(4, Math.min(ctxMenuX, window.innerWidth - 260))}px`
+  box.style.top = `${Math.max(4, Math.min(ctxMenuY, window.innerHeight - 80))}px`
+  box.classList.add('open')
+}
+
+function hideDeleteConfirm(): void {
+  $('#explorerDeleteConfirm')?.classList.remove('open')
+  ctxDeleteRel = null
+}
+
+/** Row 87 item 7: the confirmed Delete - main moves the item to the Trash
+    (the work folder comes from the persisted session, never a renderer
+    path); the tree refreshes and every open tab at or under the deleted
+    path closes (relsAtOrUnder, the pure helper in shared/layoutUx.ts). */
+async function trashCtxItem(rel: string): Promise<void> {
+  const h = hooks
+  if (!h) return
+  // row 47 part 1: deleting from the project view selects a real session
+  // first (the rule attachRelToContext follows)
+  if (isProjectView(h.getSession())) h.ensureSession()
+  const s = h.getSession()
+  if (!s?.workFolder) return
+  const closeRels = relsAtOrUnder(tabs.map((t) => t.rel), rel)
+  try {
+    const res = await api.explorer.trash({ sessionId: s.id, rel })
+    if (!res.ok) {
+      h.toast(res.error ?? 'The item could not be moved to the Trash.', '!')
+      return
+    }
+    for (const trel of closeRels) closeTab(trel)
+    await refreshExplorer()
+  } catch {
+    h.toast('The item could not be moved to the Trash.', '!')
+  }
 }
 
 /** Part 4: attach the file to the composer's session exactly as
@@ -1092,6 +1189,10 @@ function closeTab(rel: string): void {
   const idx = tabs.findIndex((t) => t.rel === rel)
   if (idx < 0) return
   tabs.splice(idx, 1)
+  // row 87 item 6: the html tab's transient preview id goes with the tab
+  const shownPreview = htmlPreviewIds.get(rel)
+  if (shownPreview) servedInline.delete(`${shownPreview.id}/1`)
+  htmlPreviewIds.delete(rel)
   if (activeRel === rel) {
     activeRel = tabs.length ? tabs[Math.min(idx, tabs.length - 1)].rel : null
   }
@@ -1142,6 +1243,12 @@ function renderTabs(): void {
     x.title = 'Close'
     btn.append(ico, nameEl, dot, x)
     list.appendChild(btn)
+  }
+  // row 87 item 8: when the active tab changes, bring it into view (the
+  // nearest-edge rule never scrolls the page itself)
+  if (activeRel !== lastTabScrollRel) {
+    lastTabScrollRel = activeRel
+    list.querySelector('.etab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }
   renderBreadcrumb()
 }
@@ -1228,6 +1335,17 @@ function renderEditorBody(): void {
     return
   }
   if (tab.kind === 'text') {
+    // row 87 item 6: an html tab gets the Preview / Code switch (Code is
+    // the default view); the preview renders the tab's current text,
+    // unsaved edits included
+    if (isHtmlPreviewTab(tab.rel)) {
+      const showPreview = tab.htmlPreview === true
+      body.appendChild(htmlModeBar(tab, showPreview))
+      if (showPreview) {
+        body.appendChild(htmlPreviewBody(tab))
+        return
+      }
+    }
     buildTextEditor(body, tab)
     return
   }
@@ -1350,7 +1468,92 @@ function pdfFrame(tab: Tab): HTMLIFrameElement {
   return frame
 }
 
-/** Row 77 part 3: a DOCX/XLSX in the system's default app. */
+/** Row 87 item 6: the Preview / Code switch above an html tab, built like
+    the PDF's (pdfModeBar): the same .act buttons, the same frozen classes.
+    Code is the default view; the switch is in memory only (tab.htmlPreview). */
+function htmlModeBar(tab: Tab, showPreview: boolean): HTMLElement {
+  const bar = document.createElement('div')
+  bar.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 12px;flex:none;'
+  const mk = (label: string, preview: boolean): HTMLButtonElement => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = showPreview === preview ? 'act primary' : 'act'
+    b.id = preview ? 'btnHtmlPreview' : 'btnHtmlCode'
+    b.style.cssText = 'padding:3px 9px;font-size:10.5px;'
+    b.textContent = label
+    b.setAttribute('aria-pressed', String(showPreview === preview))
+    b.addEventListener('click', () => {
+      if (tab.htmlPreview === preview) return
+      tab.htmlPreview = preview
+      renderEditorBody()
+    })
+    return b
+  }
+  bar.append(mk('Code', false), mk('Preview', true))
+  return bar
+}
+
+/** Row 87 item 6: the html preview body - the tab's current text (unsaved
+    edits included) in a sandboxed iframe (sandbox allow-scripts), served
+    through the canvas's serving path (servedInline + serveArtifacts -> the
+    purr-artifact: protocol, so the same CSP, network and navigation guards
+    apply as the chat's html previews, row 24/42). Under the frame: the
+    linked-files note and 'Open in browser' (explorer:open-default; main
+    checks the extension and the containment). */
+function htmlPreviewBody(tab: Tab): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.style.cssText = 'padding:0 12px 12px;overflow:auto;flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;'
+  const frame = document.createElement('iframe')
+  frame.id = 'editorHtmlFrame'
+  frame.setAttribute('sandbox', 'allow-scripts')
+  frame.title = `Preview of ${tab.name}`
+  frame.style.cssText = 'flex:1;min-height:0;width:100%;border:1px solid var(--border-2);border-radius:8px;background:var(--surface);'
+  frame.dataset.artifactFrame = '1'
+  wrap.appendChild(frame)
+  const bar = document.createElement('div')
+  bar.style.cssText = 'display:flex;align-items:center;gap:8px;flex:none;'
+  const hint = document.createElement('div')
+  hint.className = 'empty-hint'
+  hint.style.cssText = 'flex:1;min-width:0;'
+  hint.textContent = 'Linked files (CSS, JS, images) do not load in this preview.'
+  const open = document.createElement('button')
+  open.type = 'button'
+  open.className = 'act'
+  open.id = 'btnEditorOpenBrowser'
+  open.style.cssText = 'padding:3px 9px;font-size:10.5px;flex:none;'
+  open.textContent = 'Open in browser'
+  open.addEventListener('click', () => void openTabInDefaultApp(tab))
+  bar.append(hint, open)
+  wrap.appendChild(bar)
+  const sessionId = hooks?.getSession()?.id ?? null
+  if (!sessionId) {
+    frame.remove()
+    wrap.appendChild(emptyHint('The preview needs the session.'))
+    return wrap
+  }
+  const content = tab.draft ?? tab.baseline
+  const next = htmlPreviewServeId(htmlPreviewIds.get(tab.rel), content, newArtifactId)
+  if (next.dropId !== null) servedInline.delete(`${next.dropId}/1`)
+  htmlPreviewIds.set(tab.rel, { id: next.id, content })
+  const id = next.id
+  const key = `${id}/1`
+  servedInline.delete(key)
+  servedInline.set(key, { id, n: 1, content })
+  void (async () => {
+    try {
+      await serveArtifacts(sessionId)
+    } catch (err) {
+      frame.remove()
+      wrap.appendChild(emptyHint(`Could not register the preview for serving: ${err instanceof Error ? err.message : String(err)}`))
+      return
+    }
+    if (!document.body.contains(frame)) return // the editor re-rendered meanwhile
+    frame.src = `purr-artifact://${id}/1`
+  })()
+  return wrap
+}
+
+/** Row 77 part 3: a DOCX/XLSX/HTML in the system's default app. */
 async function openTabInDefaultApp(tab: Tab): Promise<void> {
   const h = hooks
   const s = h?.getSession()

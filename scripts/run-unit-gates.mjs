@@ -10,10 +10,15 @@
 // below). The release workflow uses it: those gates are timing-sensitive on
 // shared CI runners and run locally, with the runtime suite, before every
 // export; the packaged app is still boot-tested in CI.
+// --jobs N (owner 2026-12-17: the gates took 5-8 minutes one by one): run N
+// gates at a time; the Electron UI gates at most --ui-jobs M at a time
+// (default 2) since they are timing-sensitive. A chained gate (a && b, e.g.
+// make-fixtures before the parsers) runs first, alone, since others read what
+// it writes. Without --jobs the run stays one gate after the other.
 // --retry-failed: a failed gate runs once more (the release workflow uses it:
 // the Electron-driven UI gates can miss a beat on slower CI runners); a gate
 // that fails twice still fails the run, and every retry is printed.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
@@ -59,6 +64,10 @@ export const UNIT_GATES = [
   'node scripts/test-optimize.mjs',
   // row 82: the engines manager shows what is really installed
   'node scripts/test-engines-truth.mjs',
+  // row 86 + owner 2026-12-17: Strata's inventory, start by run config, delete plan
+  'node scripts/test-strata-inventory.mjs',
+  // owner 2026-12-17: the Strata/Basalt offload Optimize
+  'node scripts/test-optimize-offload.mjs',
   'node scripts/test-setup-ui.mjs',
   'node scripts/test-setup-progress.mjs',
   'node scripts/test-dropdown.mjs',
@@ -73,6 +82,7 @@ export const UNIT_GATES = [
   'node scripts/test-audit-zone4.mjs',
   'node scripts/test-ux-batch4-a.mjs',
   'node scripts/test-owner-decisions.mjs',
+  'node scripts/test-owner-batch-2.mjs',
   'node scripts/test-ux-batch5-b.mjs',
   'node scripts/test-secrets-main-only.mjs',
   'node scripts/test-approvals.mjs',
@@ -121,17 +131,81 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   };
   const gates = process.argv.includes('--skip-ui') ? UNIT_GATES.filter((g) => !UI_GATES.includes(g)) : UNIT_GATES;
   if (gates.length !== UNIT_GATES.length) console.log(`skipping ${UNIT_GATES.length - gates.length} UI gates (--skip-ui)`);
-  for (const gate of gates) {
-    let started = Date.now();
-    let ok = runGate(gate);
-    if (!ok && retryFailed) {
-      console.log(`RETRY ${gate} (failed once, running it again)`);
-      started = Date.now();
-      ok = runGate(gate);
+  const argAfter = (flag) => {
+    const i = process.argv.indexOf(flag);
+    const n = i >= 0 ? Number(process.argv[i + 1]) : NaN;
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+  const jobs = argAfter('--jobs') ?? 1;
+  const uiJobs = argAfter('--ui-jobs') ?? 2;
+  const runStart = Date.now();
+  if (jobs <= 1) {
+    for (const gate of gates) {
+      let started = Date.now();
+      let ok = runGate(gate);
+      if (!ok && retryFailed) {
+        console.log(`RETRY ${gate} (failed once, running it again)`);
+        started = Date.now();
+        ok = runGate(gate);
+      }
+      console.log(`${ok ? 'PASS' : 'FAIL'} ${gate} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      if (!ok) failed.push(gate);
     }
-    console.log(`${ok ? 'PASS' : 'FAIL'} ${gate} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
-    if (!ok) failed.push(gate);
+  } else {
+    // one gate as a child process; its output is held and printed whole when
+    // it ends, so parallel gates never interleave their lines
+    const runGateAsync = (gate) => new Promise((resolve) => {
+      const steps = gate.split('&&').map((x) => x.trim());
+      let out = '';
+      const next = (i) => {
+        if (i >= steps.length) return resolve({ ok: true, out });
+        const [cmd, ...args] = steps[i].split(/\s+/);
+        const child = spawn(cmd === 'node' ? process.execPath : cmd, args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { out += d; });
+        child.on('close', (code) => (code === 0 ? next(i + 1) : resolve({ ok: false, out })));
+        child.on('error', (e) => resolve({ ok: false, out: `${out}${e.message}\n` }));
+      };
+      next(0);
+    });
+    const finish = async (gate) => {
+      let started = Date.now();
+      let r = await runGateAsync(gate);
+      if (!r.ok && retryFailed) {
+        console.log(`RETRY ${gate} (failed once, running it again)`);
+        started = Date.now();
+        r = await runGateAsync(gate);
+      }
+      if (!r.ok) process.stdout.write(r.out);
+      console.log(`${r.ok ? 'PASS' : 'FAIL'} ${gate} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      if (!r.ok) failed.push(gate);
+    };
+    // chained gates first, alone (make-fixtures writes what others read)
+    for (const gate of gates.filter((g) => g.includes('&&'))) await finish(gate);
+    const queue = gates.filter((g) => !g.includes('&&'));
+    let running = 0;
+    let runningUi = 0;
+    await new Promise((resolveAll) => {
+      const pump = () => {
+        if (queue.length === 0 && running === 0) return resolveAll();
+        while (running < jobs && queue.length > 0) {
+          const i = queue.findIndex((g) => !UI_GATES.includes(g) || runningUi < uiJobs);
+          if (i < 0) break;
+          const gate = queue.splice(i, 1)[0];
+          const ui = UI_GATES.includes(gate);
+          running++;
+          if (ui) runningUi++;
+          void finish(gate).then(() => {
+            running--;
+            if (ui) runningUi--;
+            pump();
+          });
+        }
+      };
+      pump();
+    });
   }
+  console.log(`(${gates.length} gates in ${((Date.now() - runStart) / 1000).toFixed(0)} s, ${jobs > 1 ? `${jobs} at a time, UI ${uiJobs}` : 'one at a time'})`);
   console.log(failed.length === 0 ? `ALL_UNIT_GATES_PASSED (${gates.length})` : `${failed.length} UNIT GATE(S) FAILED: ${failed.join(', ')}`);
   process.exit(failed.length === 0 ? 0 : 1);
 }

@@ -1,0 +1,43 @@
+{
+    "schema_version": 1,
+    "ok": true,
+    "scope": "local_run_configs",
+    "install_dir": "/opt/strata-fake/strata-0.2.30/terminal",
+    "install_dir_source": "here",
+    "install_dirs": [
+        "/opt/strata-fake/strata-0.2.30/terminal",
+        "/opt/strata-fake/strata-0.2.29/terminal"
+    ],
+    "models": [
+        {
+            "id": "qwen4-35b-a3b-gsq-rco-iq3_s",
+            "name": "qwen4-35b-a3b-gsq-rco-iq3_s",
+            "source_config": "/opt/strata-fake/strata-0.2.30/terminal/strata-qwen4-35b-a3b-gsq-rco-iq3_s.json",
+            "source_sha256": "299ebbdf3fad9129b35ed2370b7f98f43e75ce820a23a9b012c2288cb31f4a4e",
+            "backend": null,
+            "context_tokens": null,
+            "component_status": "present",
+            "issue_codes": [],
+            "missing": [],
+            "execution_compatibility": "unverified",
+            "install_dir": "/opt/strata-fake/strata-0.2.30/terminal",
+            "install_dir_source": "here"
+        },
+        {
+            "id": "qwen4-pi-gsq-iq3_s",
+            "name": "qwen4-35b-a3b-gsq-rco-iq3_s",
+            "source_config": "/opt/strata-fake/strata-0.2.30/terminal/strata-qwen4-pi-gsq-iq3_s.json",
+            "source_sha256": "794dee01b6845d0a90793b6018de84aba69f39db6ad09681a6a978b882c3bdd7",
+            "backend": null,
+            "context_tokens": null,
+            "component_status": "present",
+            "issue_codes": [],
+            "missing": [],
+            "execution_compatibility": "unverified",
+            "install_dir": "/opt/strata-fake/strata-0.2.30/terminal",
+            "install_dir_source": "here"
+        }
+    ],
+    "model_count": 2,
+    "discovery_limit": 128
+}

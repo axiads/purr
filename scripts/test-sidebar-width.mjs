@@ -194,9 +194,13 @@ check('sidebar: renderer boots with the purr API', await waitBooted());
 const cssRes = await evalJs(`(() => {
   const rootVars = getComputedStyle(document.documentElement).getPropertyValue('--w-left').trim();
   const aside = document.querySelector('#leftPanel').getBoundingClientRect().width;
-  const setRow = document.querySelector('#settingsPop .set-row');
-  const wrap = setRow ? getComputedStyle(setRow).flexWrap : 'missing';
-  const epName = document.querySelector('#settingsPop .ep-row .ep-name');
+  // owner 2026-12-17: the Advanced connections list is gone, so no .set-row
+  // is rendered until a model editor opens; a probe row reads the same rule
+  const setRow = document.createElement('div');
+  setRow.className = 'set-row';
+  document.querySelector('#settingsPop .set-modal-main').appendChild(setRow);
+  const wrap = getComputedStyle(setRow).flexWrap;
+  setRow.remove();
   return { rootVars, aside: Math.round(aside), wrap, innerWidth: window.innerWidth };
 })()`).catch((e) => ({ evalError: String(e) }));
 check('sidebar: --w-left is 288px and the sidebar measures 288px at the default width',
@@ -223,21 +227,21 @@ const seeded = await evalJs(`(async () => {
 })()`).catch((e) => ({ evalError: String(e) }));
 check('sidebar: the long endpoint seeds and the popover renders it', seeded.open === true && seeded.seeded === true, JSON.stringify(seeded).slice(0, 160));
 
-/* ---- 3. the titles on the connection card (row 49 part 5: the card is dot +
-   name, the label in the title; the URL no longer sits on the card - row 49
-   part 3 keeps it selectable in the Edit wizard's address field) ---- */
+/* ---- 3. the connection card (owner 2026-12-17: the Settings > AI card of
+   the connection, no longer the Advanced list): the full label in its name,
+   no URL row (the line names host:port only); row 49 part 3 keeps the full
+   URL selectable in the Edit page's address field ---- */
 
+const CARD_Q = '#settingsPop [data-conn-card="manual:row31-verify"]';
 const titles = await evalJs(`(() => {
-  const card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.getAttribute('data-conn-id') === 'manual:row31-verify' && c.querySelector('[data-role="conn-head"]'));
-  const labelSpan = card?.querySelector('.ep-row .ep-name');
-  return { labelTitle: labelSpan?.getAttribute('title') ?? null, urlRowGone: !card?.querySelector('[data-role="conn-url"]') };
+  const card = document.querySelector('${CARD_Q}');
+  return { name: card?.querySelector('.st-name')?.textContent.trim() ?? null, urlRowGone: !!card && !card.querySelector('[data-role="conn-url"]') && !card.textContent.includes(${JSON.stringify(LONG_URL)}) };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('sidebar: the card name carries the full label in its title and the URL row is gone',
-  titles.labelTitle === LONG_LABEL && titles.urlRowGone === true, JSON.stringify(titles).slice(0, 200));
+check('sidebar: the card name carries the full label and the URL row is gone',
+  titles.name === LONG_LABEL && titles.urlRowGone === true, JSON.stringify(titles).slice(0, 200));
 
 const editWizard = await evalJs(`(async () => {
-  const card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.getAttribute('data-conn-id') === 'manual:row31-verify' && c.querySelector('[data-role="conn-head"]'));
-  card?.querySelector('[data-role="conn-edit"]')?.click();
+  document.querySelector('${CARD_Q} [data-act="edit-conn"]')?.click();
   const modal = document.querySelector('#connWizardModal');
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
@@ -253,23 +257,26 @@ check('sidebar: the Edit wizard opens with the full URL in its address field (se
   editWizard.open === true && editWizard.title === `Edit ${LONG_LABEL}` && editWizard.value === LONG_URL,
   JSON.stringify(editWizard).slice(0, 240));
 
-/* ---- 4. the .ep-name ellipsis is kept ---- */
+/* ---- 4. the long name stays inside its card (owner 2026-12-17: the card
+   name wraps; the .ep-row ellipsis belongs to the model rows) ---- */
 
 const ellipsis = await evalJs(`(() => {
-  const el = [...document.querySelectorAll('#settingsEndpoints .ep-row .ep-name')].find((e) => e.textContent === ${JSON.stringify(LONG_LABEL)});
+  const card = document.querySelector('${CARD_Q}');
+  const el = card?.querySelector('.st-name');
   if (!el) return { missing: true };
-  const cs = getComputedStyle(el);
-  return { textOverflow: cs.textOverflow, overflow: cs.overflow, whiteSpace: cs.whiteSpace };
+  const r = el.getBoundingClientRect(), c = card.getBoundingClientRect();
+  return { inside: r.left >= c.left - 1 && r.right <= c.right + 1, nameRight: Math.round(r.right), cardRight: Math.round(c.right) };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('sidebar: .ep-row .ep-name keeps the ellipsis (nowrap + hidden + ellipsis)',
-  ellipsis.textOverflow === 'ellipsis' && ellipsis.overflow === 'hidden' && ellipsis.whiteSpace === 'nowrap',
-  JSON.stringify(ellipsis).slice(0, 160));
+check('sidebar: the long connection name stays inside its card',
+  ellipsis.inside === true, JSON.stringify(ellipsis).slice(0, 160));
 
 /* ---- 5. the add-connection wizard (row 49 part 5): '+ Add connection'
    opens the modal; step 1 shows the choice tiles; the 'Other' tile opens
    step 2 with the address filling its own full-width line ---- */
 
-await evalJs(`document.querySelector('#btnAddConnection').click()`);
+// owner 2026-12-17: Advanced has no '+ Add connection'; the AI page's
+// '+ Add a cloud provider or another server' opens the same page
+await evalJs(`document.querySelector('#aiAddProvider').click()`);
 const wizardLayout = await evalJs(`(() => {
   const modal = document.querySelector('#connWizardModal');
   // row 83: the Add a provider page - five tiles; Other server opens the
@@ -286,7 +293,9 @@ const wizardLayout = await evalJs(`(() => {
   // box (clientWidth minus padding), as in the row 46 pin
   const cs = getComputedStyle(urlRow);
   const contentWidth = urlRow.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-  const urlWidth = url.getBoundingClientRect().width;
+  // owner 2026-12-17: Settings content is zoomed (.88), so the rect is the
+  // scaled box while clientWidth is in layout pixels: compare layout pixels
+  const urlWidth = url.offsetWidth;
   return {
     modalOpen: modal?.classList.contains('open') === true,
     tileCount,
@@ -377,12 +386,13 @@ check('sidebar: the center column is at least 640px at 1280x800 with the right p
 
 /* ---- 8. the add flow still works (row 49 parts 2/4/5): invalid address
    refused with the toast, valid address persisted via 'Save anyway' and
-   rendered as a card, removed through the confirmation modal ---- */
+   rendered as a card (owner 2026-12-17: its Settings > AI card), removed
+   through Remove connection on its Edit page with the inline confirm ---- */
 
 const invalidAdd = await evalJs(`(async () => {
   const api = window.purr;
   const before = (await api.settings.get()).endpoints.length;
-  document.querySelector('#btnAddConnection').click();
+  document.querySelector('#aiAddProvider').click();
   document.querySelector('[data-tile="server"]')?.click();
   document.querySelector('[data-tile="ollama"]')?.click();
   document.querySelector('#cwAddress').value = ${JSON.stringify(BAD_URL)};
@@ -406,7 +416,7 @@ check('sidebar: an invalid address is refused with the toast and nothing is adde
 
 const validAdd = await evalJs(`(async () => {
   const api = window.purr;
-  document.querySelector('#btnAddConnection').click();
+  document.querySelector('#aiAddProvider').click();
   document.querySelector('[data-tile="server"]')?.click();
   document.querySelector('[data-tile="ollama"]')?.click();
   document.querySelector('#cwAddress').value = ${JSON.stringify(UI_URL)};
@@ -426,7 +436,8 @@ const validAdd = await evalJs(`(async () => {
   }
   const st = await api.settings.get();
   const ep = st.endpoints.find((e) => e.label === ${JSON.stringify(UI_LABEL)});
-  const cardNames = [...document.querySelectorAll('#settingsEndpoints .ep-row .ep-name')].map((r) => r.textContent);
+  await new Promise((r) => setTimeout(r, 300));
+  const cardNames = [...document.querySelectorAll('#settingsPop [data-conn-card] .st-name')].map((r) => r.textContent.trim());
   return { ep: ep ? { kind: ep.kind, baseUrl: ep.baseUrl, label: ep.label } : null, cardNames };
 })()`).catch((e) => ({ evalError: String(e) }));
 check('sidebar: the wizard persists the new connection (Save anyway) and renders its card',
@@ -436,18 +447,22 @@ check('sidebar: the wizard persists the new connection (Save anyway) and renders
 
 const removed = await evalJs(`(async () => {
   const api = window.purr;
-  const name = [...document.querySelectorAll('#settingsEndpoints .ep-row .ep-name')].find((r) => r.textContent === ${JSON.stringify(UI_LABEL)});
-  const card = name?.closest('[data-conn-id]');
+  const name = [...document.querySelectorAll('#settingsPop [data-conn-card] .st-name')].find((r) => r.textContent.trim() === ${JSON.stringify(UI_LABEL)});
+  const card = name?.closest('[data-conn-card]');
   if (!card) return { missing: true };
-  card.querySelector('[data-role="conn-remove"]').click();
-  const modal = document.querySelector('#confirmModal');
+  card.querySelector('[data-act="edit-conn"]').click();
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (modal?.classList.contains('open')) break;
+    if (document.querySelector('#connWizardModal [data-role="cw-remove"]')) break;
   }
-  const confirmText = document.querySelector('#confirmText')?.textContent ?? '';
+  document.querySelector('#connWizardModal [data-role="cw-remove"]')?.click();
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (document.querySelector('#connWizardModal [data-role="cw-remove-yes"]')) break;
+  }
+  const confirmText = document.querySelector('#connWizardModal .st-confirm-text')?.textContent ?? '';
   const stillBeforeOk = (await api.settings.get()).endpoints.some((e) => e.label === ${JSON.stringify(UI_LABEL)});
-  document.querySelector('#confirmOk').click();
+  document.querySelector('#connWizardModal [data-role="cw-remove-yes"]')?.click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
     const st = await api.settings.get();
@@ -461,7 +476,7 @@ const removed = await evalJs(`(async () => {
     toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '),
   };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('sidebar: the trash opens the confirmation modal, Delete removes the connection and toasts',
+check('sidebar: Remove connection on the Edit page asks inline, Delete removes the connection and toasts',
   removed.stillBeforeOk === true && /Delete connection/.test(removed.confirmText ?? '')
     && removed.still === false && /Connection deleted/.test(removed.toast ?? ''),
   JSON.stringify(removed).slice(0, 260));

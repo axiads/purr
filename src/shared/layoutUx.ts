@@ -183,3 +183,48 @@ export function afterRunTarget(
   if (parseProjectViewSessionId(shown.id) !== null && run.workFolder !== null && shown.workFolder === run.workFolder) return 'tree'
   return 'none'
 }
+
+/* ---------------- row 87 (owner-batch-2): the editor's own UX rules ---------------- */
+
+/** Row 87 item 6: the editor tabs that get the Preview / Code switch - the
+    html pages (.html / .htm, any case). Code stays the default view. */
+export function isHtmlPreviewTab(rel: string): boolean {
+  return typeof rel === 'string' && /\.(html|htm)$/i.test(rel)
+}
+
+/** Row 87 item 7: after a Delete, every open tab at the deleted path or
+    below it closes (a file inside a trashed folder is gone too); a tab
+    elsewhere stays. Pure: the rel lists compare as '/'-separated paths. */
+export function relsAtOrUnder(rels: readonly string[], deletedRel: string): string[] {
+  const base = deletedRel.replace(/^\/+|\/+$/g, '')
+  if (base === '') return []
+  const out: string[] = []
+  for (const rel of rels) {
+    const r = rel.replace(/^\/+/, '')
+    if (r === base || r.startsWith(`${base}/`)) out.push(rel)
+  }
+  return out
+}
+
+/** Row 87 item 8: the editor's tab bar scrolls horizontally and hides its
+    scrollbar, so a vertical wheel over it has no visible effect; the wheel
+    then scrolls the bar by the same amount. The delta mode (0 = pixels,
+    1 = lines, 2 = pages, the DOM spec's) is normalised to pixels. */
+export function tabWheelScrollLeft(deltaY: number, deltaMode?: number): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 0
+  const px = deltaMode === 1 ? deltaY * 40 : deltaMode === 2 ? deltaY * 320 : deltaY
+  return px
+}
+
+/** Review 87 F3: the served id of an html tab's preview. The frame URL is
+    purr-artifact://<id>/1, so the same id for new text could show a cached
+    page: a text the tab has not served yet gets a new id (and the caller
+    drops the old entry), the same text keeps its id. Pure. */
+export function htmlPreviewServeId(
+  prev: { id: string; content: string } | undefined,
+  content: string,
+  mint: () => string,
+): { id: string; content: string; dropId: string | null } {
+  if (prev && prev.content === content) return { id: prev.id, content, dropId: null }
+  return { id: mint(), content, dropId: prev ? prev.id : null }
+}

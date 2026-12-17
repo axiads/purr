@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Row 83: screenshots of every Settings section and of the chat states of
 // the redesign, in the hidden test mode, plus the interaction checks of the
-// new flows (Now using states, engine off, Use loading, Change model and its
-// search, Add a provider, Optimize, engine Settings text validation, the
-// Memory / Skills inline confirms, the Close button).
+// new flows (owner 2026-12-17: the engine card's state badge and Start /
+// Stop, engine off, Use loading, Models for <engine> and its search, Add a
+// provider, Optimize, the engine Settings page and a model's own launch
+// settings under Edit, the Memory / Skills inline confirms, the Close button).
 //
 // Usage (Linux, from the repository root):
 //   npm run build
@@ -221,10 +222,12 @@ const FAKE = `(() => {
     install: async (req) => { W.calls.push(['install', req]); const taskId = 'inst-' + (++seq); window.__fakeTask = taskId; return { taskId }; },
     engineLog: async () => ['strata launch --model inkling-2-mini-sq10', 'loading weights 11.1 GB', 'server ready on 127.0.0.1:${strata.port}'],
     pickEngineBinary: async () => ({ picked: false, ok: false, message: '' }),
+    // owner 2026-12-17: the models page is per engine (Models for Strata), so
+    // the search rows are Strata's
     search: async ({ query }) => ({ rows: /coder/i.test(query) ? [
-      { id: 'hf:unsloth/Qwen3-Coder-30B-A3B-GGUF/Qwen3-Coder-30B-A3B-Q4_K_M.gguf', name: 'Qwen3-Coder-30B-A3B', engine: 'llamacpp', source: { kind: 'hf', repo: 'unsloth/Qwen3-Coder-30B-A3B-GGUF', file: 'Qwen3-Coder-30B-A3B-Q4_K_M.gguf', sha256: 'x' }, sizeBytes: 18.6 * GB, fits: 'fits', needsMiB: 20000, reason: 'fits', downloadable: true },
-      { id: 'hf:bartowski/Qwen2.5-Coder-14B-Instruct-GGUF/Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf', name: 'Qwen2.5-Coder-14B-Instruct', engine: 'llamacpp', source: { kind: 'hf', repo: 'bartowski/Qwen2.5-Coder-14B-Instruct-GGUF', file: 'q.gguf', sha256: 'x' }, sizeBytes: 9.0 * GB, fits: 'fits', needsMiB: 10500, reason: 'fits', downloadable: true },
-      { id: 'hf:unsloth/Qwen3-Coder-480B-A35B-GGUF/Q2_K.gguf', name: 'Qwen3-Coder-480B-A35B', engine: 'llamacpp', source: { kind: 'hf', repo: 'unsloth/Qwen3-Coder-480B-A35B-GGUF', file: 'Q2_K.gguf', sha256: 'x' }, sizeBytes: 182 * GB, fits: 'too-large', needsMiB: 194560, reason: 'needs about 190 GB', downloadable: true },
+      { id: 'hf:unsloth/Qwen3-Coder-30B-A3B-GGUF/Qwen3-Coder-30B-A3B-Q4_K_M.gguf', name: 'Qwen3-Coder-30B-A3B', engine: 'strata', source: { kind: 'hf', repo: 'unsloth/Qwen3-Coder-30B-A3B-GGUF', file: 'Qwen3-Coder-30B-A3B-Q4_K_M.gguf', sha256: 'x' }, sizeBytes: 18.6 * GB, fits: 'fits', needsMiB: 20000, reason: 'fits', downloadable: true },
+      { id: 'hf:bartowski/Qwen2.5-Coder-14B-Instruct-GGUF/Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf', name: 'Qwen2.5-Coder-14B-Instruct', engine: 'strata', source: { kind: 'hf', repo: 'bartowski/Qwen2.5-Coder-14B-Instruct-GGUF', file: 'q.gguf', sha256: 'x' }, sizeBytes: 9.0 * GB, fits: 'fits', needsMiB: 10500, reason: 'fits', downloadable: true },
+      { id: 'hf:unsloth/Qwen3-Coder-480B-A35B-GGUF/Q2_K.gguf', name: 'Qwen3-Coder-480B-A35B', engine: 'strata', source: { kind: 'hf', repo: 'unsloth/Qwen3-Coder-480B-A35B-GGUF', file: 'Q2_K.gguf', sha256: 'x' }, sizeBytes: 182 * GB, fits: 'too-large', needsMiB: 194560, reason: 'needs about 190 GB', downloadable: true },
     ] : [] }),
     onProgress: (cb) => { listeners.push(cb); return () => {}; },
   };
@@ -258,15 +261,17 @@ const click = (sel) => evalJs(`(() => { const el = document.querySelector(${JSON
 const text = (sel) => evalJs(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\s+/g, ' ').trim() ?? ''`);
 
 try {
-  /* ---- AI: Now using (Ready) ---- */
+  /* ---- AI: main page (owner 2026-12-17: no Now using card) ---- */
   await evalJs(`(() => { const sel = 'Inkling-2-Mini'; return true; })()`);
   await openSettings('ai');
-  const ready = await waitFor(`document.querySelector('#aiNowUsing')?.getAttribute('data-state') === 'ready' && document.querySelector('[data-engine-card="strata"]')`, 20000);
-  check('AI: Now using shows Ready for the Strata model', !!ready, await text('#aiNowUsing'));
-  check('AI: the Now using line names where it runs', /On this computer · Strata · 131k context/.test(await text('#aiNowWhere')), await text('#aiNowWhere'));
+  const ready = await waitFor(`document.querySelector('[data-engine-card="strata"] [data-role="model-in-use"]')`, 20000);
+  check('AI: no Now using card, no Change model; the engine card offers Get more models for Strata', !!ready && !(await evalJs(`!!document.querySelector('#aiNowUsing') || !!document.querySelector('#aiChangeModel')`)) && (await text('[data-engine-card="strata"] [data-act="open-models"][data-engine="strata"]')) === 'Get more models for Strata');
+  check('AI: the Strata card says Running in its state badge, with Stop and Restart (no switch)', (await text('[data-engine-card="strata"] [data-role="engine-state-badge"]')) === 'Running' && await evalJs(`(() => { const c = document.querySelector('[data-engine-card="strata"]'); return !!c.querySelector('[data-act="engine-stop"]') && !!c.querySelector('[data-act="engine-restart"]') && !c.querySelector('input[data-act="engine-switch"]'); })()`));
+  check('AI: the model row order is Use, Edit, Delete', (await evalJs(`[...document.querySelectorAll('[data-model-id="qwen36-35b-a3b"] [data-act]')].map((b) => b.dataset.act).join(',')`)) === 'use-model,model-settings,delete-model', await evalJs(`[...document.querySelectorAll('[data-model-id="qwen36-35b-a3b"] [data-act]')].map((b) => b.dataset.act).join(',')`));
   check('AI: the engine card lists only its installed models', (await evalJs(`[...document.querySelectorAll('[data-engine-card="strata"] [data-role="model-row"]')].map((r) => r.dataset.modelId).join(',')`)) === 'inkling-2-mini-sq10,qwen36-35b-a3b');
+  check('AI: Optimize keeps its accent while the engine runs', await evalJs(`!!document.querySelector('[data-engine-card="strata"] [data-act="open-optimize"].soft')`));
   check('AI: the model in use says In use (never Running)', (await text('[data-model-id="inkling-2-mini-sq10"] [data-role="model-in-use"]')) === 'In use');
-  check('AI: the tip offers the Optimize finding with Apply', /Tip: Context could be larger/.test(await text('#aiTip')));
+  check('AI: the tip sits on the Strata card with Apply', /Tip: Context could be larger/.test(await text('[data-engine-card="strata"] #aiTip')));
   check('AI: the cloud section shows Basalt and DeepSeek with Edit, no Use', await evalJs(`(() => { const c = [...document.querySelectorAll('#aiMain [data-conn-card]')]; return c.length === 2 && c.every((x) => x.querySelector('[data-act="edit-conn"]') && !x.querySelector('[data-act="use-model"]')); })()`));
   check('AI: the Close button is visible in the top-right corner', await evalJs(`(() => { const b = document.querySelector('#btnSettingsPopClose').getBoundingClientRect(); const m = document.querySelector('#settingsPop .modal').getBoundingClientRect(); return b.width > 20 && Math.abs(b.right - m.right) < 40 && Math.abs(b.top - m.top) < 40; })()`));
   await capture('01-ai-now-using.png');
@@ -277,13 +282,12 @@ try {
   check('AI: delete a model asks inline (Delete / Keep)', /Delete Qwen3.6-35B-A3B \(22\.9 GB\) from disk\?/.test(await text('[data-role="model-delete-confirm"]')));
   await click('[data-act="delete-model-no"]');
 
-  /* ---- Use: loading on the row and the top card ---- */
+  /* ---- Use: loading on the model row ---- */
   await click('[data-act="use-model"][data-model="qwen36-35b-a3b"]');
   await waitFor(`window.__fakeTask`, 5000);
   await evalJs(`(() => { const id = window.__fakeTask; window.__fake.emit({ taskId: id, kind: 'start-engine', phase: 'start', stage: 'Loading the model into memory', percent: 40 }); return true; })()`);
   await sleep(600);
   check('Use: the model row shows the loading bar with percent and seconds', /Loading into memory · 40% · \d+ s/.test(await text('[data-model-id="qwen36-35b-a3b"] [data-role="model-loading"]')), await text('[data-model-id="qwen36-35b-a3b"]'));
-  check('Use: the Now using card says Switching to ... and Loading 40%', /Switching to Qwen3\.6-35B-A3B/.test(await text('#aiNowName')) && (await text('#aiNowBadge')) === 'Loading 40%', `${await text('#aiNowName')} / ${await text('#aiNowBadge')}`);
   await capture('02-ai-use-loading.png');
   await evalJs(`(() => { window.__fake.emit({ taskId: window.__fakeTask, kind: 'start-engine', phase: 'done', message: 'Strata ready; warm-up 18 tok/s' }); return true; })()`);
   await sleep(1200);
@@ -291,11 +295,11 @@ try {
   /* ---- engine off ---- */
   strata.state.up = false;
   for (const s of strata.state.sockets) s.destroy();
-  await evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="strata"]'); sw.checked = false; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
-  const off = await waitFor(`document.querySelector('#aiNowUsing')?.getAttribute('data-state') === 'off'`, 15000);
-  check('Engine off: Now using becomes "Selected model (not running)" with Off', !!off && (await text('#aiNowHeading')) === 'Selected model (not running)' && (await text('#aiNowBadge')) === 'Off');
-  check('Engine off: Turn on Strata is the primary action, Change model secondary', (await text('#aiTurnOn')) === 'Turn on Strata' && await evalJs(`!document.querySelector('#aiChangeModel').classList.contains('primary')`));
-  check('Engine off: the switch says Off', (await evalJs(`document.querySelector('[data-engine-card="strata"] .st-switch-word')?.textContent`)) === 'Off');
+  await click('[data-engine-card="strata"] [data-act="engine-stop"]');
+  const off = await waitFor(`/^Off/.test(document.querySelector('[data-engine-card="strata"] [data-role="engine-line"]')?.textContent ?? '')`, 15000);
+  check('Engine off: the Strata card says Off and its model Selected', !!off && (await text('[data-model-id="inkling-2-mini-sq10"] [data-role="model-in-use"]')) === 'Selected');
+  check('Engine off: the state badge says Stopped and Start is offered', (await text('[data-engine-card="strata"] [data-role="engine-state-badge"]')) === 'Stopped' && await evalJs(`!!document.querySelector('[data-engine-card="strata"] [data-act="engine-start"]')`));
+  check('Engine off: Optimize is a plain button (no accent) while the engine is off', await evalJs(`(() => { const b = document.querySelector('[data-engine-card="strata"] [data-act="open-optimize"]'); return !!b && !b.classList.contains('soft'); })()`));
   await capture('03-ai-engine-off.png');
 
   /* ---- chat: engine off card ---- */
@@ -314,11 +318,12 @@ try {
   await sleep(300);
   await capture('11-chat-engine-off-starting.png');
   check('Chat: Start shows its progress inside the card', /Starting the server|Loading/.test(await text('[data-role="engine-off-progress"]')));
-  // the boot banner: a start that did not come from the card (Turn on)
+  // the boot banner: a start that did not come from the chat card (the engine card's Start)
   await evalJs(`(() => { window.__fake.emit({ taskId: window.__fakeTask, kind: 'start-engine', phase: 'error', reason: 'x' }); return true; })()`);
   await sleep(500);
   await openSettings('ai');
-  await click('#aiTurnOn');
+  await waitFor(`document.querySelector('[data-engine-card="strata"] [data-act="engine-start"]')`, 8000);
+  await click('[data-engine-card="strata"] [data-act="engine-start"]');
   await waitFor(`window.__fakeTask`, 5000);
   await click('#btnSettingsPopClose');
   await sleep(400);
@@ -337,15 +342,17 @@ try {
   check('Chat: the composer model pill says ready', /· ready$/.test(await text('#composerModel')), await text('#composerModel'));
   await capture('14-chat-ready.png');
 
-  /* ---- Change model + search ---- */
+  /* ---- Models for Strata + search (owner 2026-12-17: engine-specific) ---- */
   await openSettings('ai');
-  await click('#aiChangeModel');
+  await waitFor(`document.querySelector('[data-engine-card="strata"] [data-act="open-models"]')`, 8000);
+  await click('[data-engine-card="strata"] [data-act="open-models"]');
   await waitFor(`document.querySelector('#aiStoreList')`, 5000);
-  check('Change model: local installed first, then downloads, then servers and cloud', await evalJs(`(() => { const k = [...document.querySelectorAll('[data-store-row]')].map((r) => r.dataset.storeRow.split(':')[0]); const first = (p) => k.indexOf(p); return k.length > 3 && first('local') === 0 && first('dl') > first('local') && first('remote') > first('dl'); })()`));
+  check('Models for Strata: the title names the engine and a Back button leads back', (await text('#aiPage .st-page-title')) === 'Models for Strata' && await evalJs(`!!document.querySelector('#aiPage .st-back[data-act="back"]')`));
+  check('Models for Strata: local installed first, then downloads; no servers or cloud', await evalJs(`(() => { const k = [...document.querySelectorAll('[data-store-row]')].map((r) => r.dataset.storeRow.split(':')[0]); const first = (p) => k.indexOf(p); return k.length >= 2 && first('local') === 0 && first('dl') > first('local') && first('remote') === -1; })()`), await evalJs(`[...document.querySelectorAll('[data-store-row]')].map((r) => r.dataset.storeRow).join(',')`));
   await capture('04-ai-change-model.png');
   await evalJs(`(() => { const i = document.querySelector('#aiModelSearch'); i.value = 'qwen coder'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   const rows = await waitFor(`document.querySelectorAll('[data-search-row]').length >= 3`, 8000);
-  check('Change model: the search shows fit (Fits your Mac / Too large for 24 GB) and Download', !!rows && /Fits your Mac/.test(await text('#aiStoreList')) && /Too large for 24 GB/.test(await text('#aiStoreList')));
+  check('Models for Strata: the search shows fit (Fits your Mac / Too large for 24 GB) and Download', !!rows && /Fits your Mac/.test(await text('#aiStoreList')) && /Too large for 24 GB/.test(await text('#aiStoreList')));
   await capture('05-ai-change-model-search.png');
 
   /* ---- Add an engine ---- */
@@ -381,25 +388,29 @@ try {
   await click('[data-act="back"]');
   await sleep(300);
 
-  /* ---- engine Settings: Simple + Edit as text ---- */
+  /* ---- engine Settings (owner 2026-12-17: only the engine's own settings) ---- */
   await click('[data-act="open-config"][data-engine="strata"]');
-  await waitFor(`document.querySelector('[data-cfg-row="context"]')`, 8000);
-  check('Settings: Simple shows context, MTP, port and the two switches', !!(await evalJs(`document.querySelector('[data-cfg-row="spec"]') && document.querySelector('[data-cfg-row="port"]') && document.querySelector('#aiCfgAutostart') && document.querySelector('#setupKeepRunning')`)));
+  await waitFor(`document.querySelector('[data-cfg-row="port"]')`, 8000);
+  check('Settings: the engine page has Model to start, Server address and the two switches, no launch settings',
+    !!(await evalJs(`document.querySelector('#aiDefaultModel') && document.querySelector('[data-cfg-row="port"]') && document.querySelector('#aiCfgAutostart') && document.querySelector('#setupKeepRunning') && document.querySelector('#aiCfgAdvanced')`))
+      && !(await evalJs(`!!document.querySelector('#aiPage [data-cfg-row="context"], #aiPage [data-cfg-row="spec"], #aiCfgText')`)));
   await capture('09-ai-engine-settings.png');
-  await click('#aiCfgText');
-  await sleep(300);
-  check('Edit as text: the command validates (Looks valid)', (await evalJs(`document.querySelector('#aiCfgCheck')?.dataset.ok`)) === '1', await text('#aiCfgCheck'));
-  await capture('09b-ai-engine-settings-text.png');
-  await evalJs(`(() => { const t = document.querySelector('#aiCfgTextArea'); t.value = t.value + ' \\\\\\n  --turbo 9'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  check('Edit as text: an unknown option is refused before saving', (await evalJs(`document.querySelector('#aiCfgCheck')?.dataset.ok`)) === '0' && /Unknown option --turbo/.test(await text('#aiCfgCheck')));
-  await click('#aiCfgSave');
-  await sleep(300);
-  check('Edit as text: Save refuses the invalid text (nothing saved)', !(await evalJs(`window.__fake.W.calls.some((c) => c[0] === 'tuningSet')`)));
-  await evalJs(`(() => { const t = document.querySelector('#aiCfgTextArea'); t.value = t.value.replace(/ \\\\\\n  --turbo 9$/, '').replace('--context 32k', '--context 64k'); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await click('#aiCfgSave');
-  await sleep(500);
-  check('Edit as text: a valid edit saves the override', await evalJs(`window.__fake.W.calls.some((c) => c[0] === 'tuningSet' && c[1].overrides && c[1].overrides.context === '64k')`));
   await click('[data-act="back"]');
+  await sleep(300);
+
+  /* ---- a model's own launch settings, inline under Edit on its row ---- */
+  await click('[data-model-id="inkling-2-mini-sq10"] [data-act="model-settings"]');
+  const runRow = await waitFor(`document.querySelector('[data-run-for="inkling-2-mini-sq10"] [data-cfg-row="context"]')`, 8000);
+  check('Model settings: Edit opens the launch settings (context, MTP, KV) and the model settings under the row',
+    !!runRow && await evalJs(`!!document.querySelector('[data-run-for="inkling-2-mini-sq10"] [data-cfg-row="spec"]') && !!document.querySelector('[data-run-for="inkling-2-mini-sq10"] [data-cfg-row="kv"]') && !!document.querySelector('[data-role="engine-model-editor"] [data-role="model-editor"]')`)
+      && (await evalJs(`document.querySelector('[data-model-id="inkling-2-mini-sq10"] [data-act="model-settings"]')?.getAttribute('aria-expanded')`)) === 'true',
+    await text('[data-model-id="inkling-2-mini-sq10"] + .st-model-editor [data-role="model-run"]'));
+  await capture('09b-ai-model-settings.png');
+  await evalJs(`(() => { const i = document.querySelector('[data-run-for="inkling-2-mini-sq10"] [data-cfg-key="context"]'); i.value = '64k'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await click('[data-act="cfg-save"][data-model="inkling-2-mini-sq10"]');
+  await sleep(500);
+  check('Model settings: Save saves the model\'s override', await evalJs(`window.__fake.W.calls.some((c) => c[0] === 'tuningSet' && c[1].modelId === 'inkling-2-mini-sq10' && c[1].overrides && c[1].overrides.context === '64k')`));
+  await click('[data-model-id="inkling-2-mini-sq10"] [data-act="model-settings"]');
   await sleep(300);
 
   /* ---- AI > Advanced: a download by name ---- */

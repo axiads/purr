@@ -6,7 +6,8 @@ import { renderEngine, engineTick } from './footer'
 import { setModelPop } from './popovers'
 import { refreshEngineStatus } from './engine'
 import { connectActionsRow } from './connectActions'
-import { buildAllModelsHead, buildModelSearch, buildPickCards, refocusModelSearch } from '../../../modelPickCards'
+import { buildModelSearch, refocusModelSearch } from '../../../modelPickCards'
+import { isLoopbackBaseUrl } from '../../../../../shared/runWait'
 import { searchModels } from '../../../../../shared/providerPresets'
 import type { ModelMeta } from '../../../../../shared/contracts/providers'
 
@@ -37,52 +38,53 @@ export function renderModelList(): void {
     renderModelListEmpty(box)
     return
   }
-  const kindOf = (pid: string) => engine.providers.find((p) => p.id === pid)?.kind
-  const groups = [...new Set(engine.models.map((m) => m.providerId))]
-  const multi = groups.length > 1
-  for (const pid of groups) {
-    if (multi) {
-      const head = document.createElement('div')
-      head.className = 'empty-hint'
-      head.style.padding = '8px 9px 2px'
-      head.textContent = engine.providers.find((p) => p.id === pid)?.label ?? pid
-      box.appendChild(head)
-    }
-    const own = engine.models.filter((x) => x.providerId === pid)
-    // row 75: a cloud connection shows its recommended picks first as cards
-    // (only those its key's live list carries), then 'All models'
-    const preset = engine.providers.find((p) => p.id === pid)?.preset
-    const cards = buildPickCards({
-      preset,
-      models: own,
-      selected: pid === engine.selectedProvider ? engine.selected : null,
-      onPick: (name) => selectFromPicker({ name, providerId: pid }),
-    })
-    for (const c of cards) box.appendChild(c)
-    if (cards.length > 0) box.appendChild(buildAllModelsHead())
-    const query = pickerQueries.get(pid) ?? ''
-    const search = buildModelSearch({
-      count: own.length,
-      value: query,
-      scope: pid,
-      onInput: (v) => {
-        pickerQueries.set(pid, v)
-        renderModelList()
-        refocusModelSearch($('#modelList'), pid)
-      },
-    })
-    if (search) box.appendChild(search)
-    const shown: ModelMeta[] = search ? searchModels(own, query) : own
-    for (const m of shown) {
-      const b = document.createElement('button')
-      b.className = 'm-item' + (m.providerId === engine.selectedProvider && m.name === engine.selected ? ' active' : '')
-      const vramGb = (m.loadedVramBytes || m.sizeBytes) / (1024 * 1024 * 1024)
-      b.innerHTML = `
-        <span class="m-top"><span class="m-name">${esc(m.name)}</span>
-          <span class="m-check">${CHECK_SVG}</span></span>
-        <span class="m-meta"><span class="m-badge">${esc(m.quantization || m.family || 'gguf')}</span>${kindOf(pid) === 'openai' ? '<span class="m-badge">OpenAI</span>' : ''}<span class="m-vram">${vramGb.toFixed(1)} GB${m.parameterSize ? ' · ' + esc(m.parameterSize) : ''}${m.contextLength ? ' · ctx ' + m.contextLength : ''}</span></span>`
-      b.addEventListener('click', () => selectFromPicker(m))
-      box.appendChild(b)
+  // owner 2026-12-17: the picker is only a model list, in two groups -
+  // Local (this computer) and Cloud (cloud and other computers) - each model
+  // with the connection it runs on; no server controls, no badges, no cards
+  const provOf = (pid: string) => engine.providers.find((p) => p.id === pid)
+  const isLocal = (pid: string) => {
+    const p = provOf(pid)
+    return !!p && !p.preset && isLoopbackBaseUrl(p.baseUrl)
+  }
+  const pids = [...new Set(engine.models.map((m) => m.providerId))]
+  for (const [title, ids] of [['Local', pids.filter(isLocal)], ['Cloud', pids.filter((x) => !isLocal(x))]] as const) {
+    if (ids.length === 0) continue
+    const head = document.createElement('div')
+    head.className = 'pop-lab'
+    head.setAttribute('data-role', 'picker-group')
+    // owner 2026-12-17: an icon before each group's name - a computer for
+    // Local, a cloud for Cloud
+    const icon = title === 'Local'
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5H7Z"/></svg>'
+    head.innerHTML = `<span class="picker-group-name">${icon}${esc(title)}</span>`
+    box.appendChild(head)
+    for (const pid of ids) {
+      const own = engine.models.filter((x) => x.providerId === pid)
+      const where = provOf(pid)?.label ?? pid
+      // a long cloud list (OpenRouter) keeps its search box
+      const query = pickerQueries.get(pid) ?? ''
+      const search = buildModelSearch({
+        count: own.length,
+        value: query,
+        scope: pid,
+        onInput: (v) => {
+          pickerQueries.set(pid, v)
+          renderModelList()
+          refocusModelSearch($('#modelList'), pid)
+        },
+      })
+      if (search) box.appendChild(search)
+      const shown: ModelMeta[] = search ? searchModels(own, query) : own
+      for (const m of shown) {
+        const b = document.createElement('button')
+        b.className = 'm-item' + (m.providerId === engine.selectedProvider && m.name === engine.selected ? ' active' : '')
+        b.setAttribute('data-role', 'picker-model')
+        b.innerHTML = `<span class="m-top"><span class="m-name">${esc(m.displayName ?? m.name)}</span><span class="m-where">${esc(where)}</span><span class="m-check">${CHECK_SVG}</span></span>`
+        b.title = `${m.name} on ${where}`
+        b.addEventListener('click', () => selectFromPicker(m))
+        box.appendChild(b)
+      }
     }
   }
   refocusModelSearch(box, focusScope)

@@ -76,6 +76,18 @@ export function statusWords(s: EngineCtlStatus): string {
   }
 }
 
+/**
+ * Whether a local engine's state (Starting, Failed, Stopped...) speaks for
+ * the chat: only when the selected connection is that engine's own purr
+ * connection, or nothing is selected yet. A failed Strata start must not
+ * cover the pill of another connection the user then picked (owner,
+ * 2026-12-17: 'Strata · Failed' on the selector while chatting with Qwen 4
+ * on another server). The chat banner and the footer pill share this rule.
+ */
+export function engineStateApplies(selectedProvider: string | null | undefined, engine: EngineId): boolean {
+  return selectedProvider === null || selectedProvider === undefined || selectedProvider === `purr:${engine}`
+}
+
 /** A start task's stage (setup:progress `stage`) -> the state it means. */
 export function statusFromStage(stage: string | undefined, current: EngineCtlStatus): EngineCtlStatus {
   if (!stage) return current

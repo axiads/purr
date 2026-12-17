@@ -522,7 +522,8 @@ if (!wsUrl) {
 }
 
 // 7. row 83 (replaces row 42 parts 14 + 16): ONE visible Close button (X)
-// in the top-right corner of the larger modal; every switch row keeps the
+// in the top-right corner of the larger modal (owner 2026-12-17: a smaller
+// 28px Close, so the size floor is 24px); every switch row keeps the
 // switch on the title's line (the text wraps beside it)
 const headUi = await evalJs(`(async () => {
   const pop = document.querySelector('#settingsPop');
@@ -543,7 +544,7 @@ const headUi = await evalJs(`(async () => {
   }
   document.querySelector('#btnSettingsPopClose').click();
   await new Promise((r) => setTimeout(r, 200));
-  return { closes: pop.querySelectorAll('button[aria-label="Close settings"]').length, topRight: Math.abs(close.right - modal.right) < 40 && Math.abs(close.top - modal.top) < 40 && close.width >= 30, closed: !pop.classList.contains('open'), wide: modal.width >= 1000, rows };
+  return { closes: pop.querySelectorAll('button[aria-label="Close settings"]').length, topRight: Math.abs(close.right - modal.right) < 40 && Math.abs(close.top - modal.top) < 40 && close.width >= 24, closed: !pop.classList.contains('open'), wide: modal.width >= 1000, rows };
 })()`).catch((e) => ({ evalError: String(e) }));
 check('row 83: ONE Close button (X) in the top-right corner closes the larger modal',
   headUi.closes === 1 && headUi.topRight === true && headUi.closed === true && headUi.wide === true,

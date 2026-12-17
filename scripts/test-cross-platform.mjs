@@ -505,7 +505,9 @@ await check('S21 (O1): engines end with their whole tree on Windows (taskkill /t
   assert.deepEqual(calls, ['kill:SIGTERM'])
   // every kill of the engine runner goes through it (row 70 merged on main)
   const runner = readSrc('src/main/domains/setup/internal/runner.ts')
-  assert.ok(!/\.kill\(/.test(runner.replace(/endChildTree\(/g, '')), 'runner.ts still calls child.kill() directly')
+  // owner 2026-12-17: the one allowed direct kill is the POSIX group kill
+  // of a detached engine (process.kill(-child.pid, ...))
+  assert.ok(!/\.kill\(/.test(runner.replace(/endChildTree\(|process\.kill\(-child\.pid/g, '')), 'runner.ts still calls child.kill() directly')
   assert.ok((runner.match(/endChildTree\(/g) ?? []).length >= 7)
 })
 

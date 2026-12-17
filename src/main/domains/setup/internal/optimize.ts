@@ -32,6 +32,7 @@ import { estimateSpeed } from './speedEstimate'
 import { tuningPreviewFor } from './tuning'
 import { formatSpeed } from '../../../../shared/speedText'
 import { catalogIdForServed } from './installed'
+import { offloadEngineFindings, offloadSummary, readBasaltOffload, readStrataOffload, type OffloadSnapshot, type OffloadTuneTarget } from './offload'
 
 /** Row 76: 'purr's agent needs at least 16k' context (the row's example
  *  finding); the constant the small-context finding compares against. */
@@ -309,9 +310,34 @@ export interface OptimizeReportInput {
   /** row 82: what purr knows of the engines it manages - the catalog id of
    *  the model each serves, the drafting state of its own launch, the
    *  Basalt config it wrote */
-  managedInfo?: Partial<Record<EngineId, { catalogId?: string | null; draftingOff?: boolean; basaltConfigPath?: string }>>
+  managedInfo?: Partial<Record<EngineId, {
+    catalogId?: string | null
+    draftingOff?: boolean
+    basaltConfigPath?: string
+    /** the launch settings saved now for catalogId (setup:tuning:set), so an
+     *  offload finding's Apply saves them plus its change */
+    overrides?: Record<string, string>
+  }>>
   /** row 82: catalog ids already on disk (the offer then says Use) */
   installedIds?: string[]
+  /** the API key of purr's own connection to a server (settings endpoints),
+   *  sent on the Strata / Basalt metrics reads; undefined: none */
+  apiKeyFor?: (baseUrl: string) => string | undefined
+}
+
+/** The offload part of a Strata / Basalt entry: the summary line, the
+ *  findings, the note when nothing could be read. target: the model purr
+ *  launches there (its Apply saves the launch settings), else null. */
+function applyOffload(entry: OptimizeEngineEntry, snap: OffloadSnapshot | null | undefined, target: OffloadTuneTarget | null): void {
+  if (snap === undefined) return
+  if (snap === null) {
+    if (!entry.note) entry.note = `${entry.label} did not answer its metrics endpoints`
+    return
+  }
+  const line = offloadSummary(snap)
+  if (line) entry.offloadSummary = line
+  entry.findings.push(...offloadEngineFindings(snap, target))
+  if (snap.note && !entry.note) entry.note = snap.note
 }
 
 const ENGINE_LABELS: Record<string, string> = {
@@ -393,7 +419,15 @@ export async function buildOptimizeReport(input: OptimizeReportInput): Promise<O
   const installedIds = new Set(input.installedIds ?? [])
   // the snapshots first: the loaded models decide the suggestion (row 82)
   const snapshots = new Map<string, EngineSettingsSnapshot | 'failed'>()
+  const offloads = new Map<string, OffloadSnapshot | null>()
   const loadedIds = new Set<string>()
+  // Strata / Basalt offload reads (read-only GETs), side by side
+  await Promise.all(engines.map(async (e) => {
+    if (!e.running || !e.baseUrl || (e.id !== 'strata' && e.id !== 'basalt')) return
+    const key = input.apiKeyFor?.(e.baseUrl)
+    const read = e.id === 'strata' ? readStrataOffload : readBasaltOffload
+    offloads.set(e.id, await read(e.baseUrl, key).catch(() => null))
+  }))
   for (const e of engines) {
     const known = info[e.id]?.catalogId
     if (known && e.running) loadedIds.add(known)
@@ -443,6 +477,11 @@ export async function buildOptimizeReport(input: OptimizeReportInput): Promise<O
       }
       const big = tooLargeFinding(servedModel(mi?.catalogId), hardware)
       if (big) entry.findings.push(big)
+      // the model purr launches on its own Basalt: Apply saves its settings
+      const target: OffloadTuneTarget | null = managed && mi?.catalogId
+        ? { engine: 'basalt', modelId: mi.catalogId, overrides: mi.overrides ?? {} }
+        : null
+      applyOffload(entry, offloads.get('basalt'), target)
       const fe = fasterEngineFinding(e.id, hardware, recs)
       if (fe) entry.findings.push(fe)
       if (mi?.catalogId) {
@@ -461,6 +500,12 @@ export async function buildOptimizeReport(input: OptimizeReportInput): Promise<O
         if (e.id === 'strata') {
           const d = draftingOffFinding('strata', managed && mi?.draftingOff === true && (!mi.catalogId || !servedId || mi.catalogId === servedId))
           if (d) entry.findings.push(d)
+          // the model purr launched is the one Strata serves (a `strata:<id>`
+          // model has no catalog id to compare; the same rule as above)
+          const target: OffloadTuneTarget | null = managed && mi?.catalogId && (!servedId || mi.catalogId === servedId)
+            ? { engine: 'strata', modelId: mi.catalogId, overrides: mi.overrides ?? {} }
+            : null
+          applyOffload(entry, offloads.get('strata'), target)
         }
         if (e.id === 'strata' || e.id === 'llamacpp') {
           const big = tooLargeFinding(servedModel(servedId ?? mi?.catalogId), hardware)

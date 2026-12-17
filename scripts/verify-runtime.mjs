@@ -430,33 +430,19 @@ check('boot: add button label', boot.addBtn === 'Attach files', boot.addBtn);
 
 // ---- row 57 part 2: a fresh profile starts clean (no demo sessions) ----
 // The main instance boots on a fresh user-data dir: one empty session, no
-// 'Q3 invoices' / 'Ideas & notes', and the optional 'Try an example prompt'
-// link fills the composer without sending anything.
+// 'Q3 invoices' / 'Ideas & notes'. Row 87 item 3 removed the 'Try an example
+// prompt' link: the fresh profile's empty chat shows no such link.
 const r57Fresh = await evalJs(`(async () => {
   const st = await window.purr.store.get();
   const names = [...document.querySelectorAll('#sessionList .session-item .s-name')].map((el) => el.textContent);
   const link = document.querySelector('#messages [data-role="try-example-link"]');
-  const before = { linkText: link?.textContent ?? null, msgs: document.querySelectorAll('#messages .msg.user, #messages .msg.agent').length };
-  link?.click();
-  await new Promise((r) => setTimeout(r, 300));
-  const ta = document.querySelector('#composerInput');
-  const after = {
-    composer: ta.value,
-    sendEnabled: !document.querySelector('#btnSend').disabled,
-    msgs: document.querySelectorAll('#messages .msg.user, #messages .msg.agent').length,
-    focused: document.activeElement === ta,
-  };
-  ta.value = '';
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-  return { names, persistedSessions: (st?.sessions ?? []).length, before, after };
+  return { names, persistedSessions: (st?.sessions ?? []).length, linkPresent: link !== null };
 })()`).catch((e) => ({ evalError: String(e) }));
 check('row57-2: a fresh profile shows one empty session and no demo sessions',
   Array.isArray(r57Fresh.names) && r57Fresh.names.length === 1 && !r57Fresh.names.some((n) => /Q3 invoices|Ideas & notes/.test(n)),
   JSON.stringify(r57Fresh).slice(0, 300));
-check('row57-2: Try an example prompt fills the composer (Send enabled) and sends nothing',
-  r57Fresh.before?.linkText === 'Try an example prompt' && r57Fresh.before?.msgs === 0
-    && typeof r57Fresh.after?.composer === 'string' && r57Fresh.after.composer.length > 10
-    && r57Fresh.after.sendEnabled === true && r57Fresh.after.msgs === 0 && r57Fresh.after.focused === true,
+check('row87-3: the fresh profile has no Try an example prompt link',
+  r57Fresh.linkPresent === false,
   JSON.stringify(r57Fresh).slice(0, 300));
 
 // ---- row 30: hidden test mode ----
@@ -496,13 +482,15 @@ check('engine: dot not off', !/off/.test(engine.dot), engine.dot);
 await evalJs(`document.querySelector('#modelPill').click()`);
 await sleep(300);
 const models = await evalJs(`[...document.querySelectorAll('#modelList .m-item')].map((el) => el.textContent.replace(/\\s+/g, ' ').trim())`);
-const groupHeads = await evalJs(`[...document.querySelectorAll('#modelList .empty-hint')].map((el) => el.textContent.trim())`);
-const openaiBadges = await evalJs(`[...document.querySelectorAll('#modelList .m-item')].filter((el) => [...el.querySelectorAll('.m-badge')].some((b) => b.textContent === 'OpenAI')).length`);
+// owner 2026-12-17: the picker is only a model list in two groups, Local and
+// Cloud, each model with the connection it runs on (no badges)
+const groupHeads = await evalJs(`[...document.querySelectorAll('#modelList [data-role="picker-group"]')].map((el) => el.textContent.trim())`);
+const openaiBadges = await evalJs(`[...document.querySelectorAll('#modelList .m-item')].filter((el) => el.querySelector('.m-where')?.textContent === 'OpenAI-compatible').length`);
 check('engine: real model list from both providers', models.some((m) => m.includes('qwen3:8b')) && models.some((m) => m.includes('qwen2.5-7b-instruct-q4_k_m.gguf')), JSON.stringify(models));
-check('engine: popover grouped by provider', groupHeads.some((h) => h.includes('OpenAI')), JSON.stringify(groupHeads));
+check('engine: popover grouped into Local (and Cloud when there is one)', groupHeads[0] === 'Local' && groupHeads.every((h) => h === 'Local' || h === 'Cloud'), JSON.stringify(groupHeads));
 // row 39: this run ALWAYS spawns its own agent fake (the old portBusy reuse
 // is gone), so the third OpenAI-compatible provider is unconditional
-check('engine: source badge on openai items', openaiBadges === 3, String(openaiBadges));
+check('engine: each openai item names its connection (OpenAI-compatible)', openaiBadges === 3, String(openaiBadges));
 await evalJs(`document.querySelectorAll('#modelList .m-item')[0].click()`);
 await sleep(300);
 const pill = await evalJs(`document.querySelector('#modelPillText')?.textContent`);
@@ -535,7 +523,7 @@ async function readSpeedAfterDone() {
       await new Promise((r) => setTimeout(r, 50));
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (!last || !last.querySelector('.run-wait')) break;
+      if (!last || (last.dataset.status !== 'running')) break;
     }
     return document.querySelector('#speedText')?.textContent ?? '';
   })()`);
@@ -574,7 +562,7 @@ const m1StopRes = await evalJs(`(async () => {
     // row 80: the one Stop is the composer button; it shows once the run is
     // registered (the card's .run-wait marks it running)
     const stop = document.querySelector('#btnStopRun');
-    btn = cards[cards.length - 1]?.querySelector('.run-wait') && stop && stop.style.display !== 'none' ? stop : null;
+    btn = (cards[cards.length - 1]?.dataset.status === 'running') && stop && stop.style.display !== 'none' ? stop : null;
     if (btn) break;
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -586,7 +574,7 @@ const m1StopRes = await evalJs(`(async () => {
     await new Promise((r) => setTimeout(r, 25));
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
-    if (!last || !last.querySelector('.run-wait')) return { seen, latency: Math.round(performance.now() - tClick) };
+    if (!last || (last.dataset.status !== 'running')) return { seen, latency: Math.round(performance.now() - tClick) };
   }
   return { seen, latency: -1 };
 })()`);
@@ -597,7 +585,7 @@ const afterStop = await evalJs(`(async () => {
   const cards = [...document.querySelectorAll('#messages .run-card')];
   const last = cards[cards.length - 1];
   return {
-    stopVisible: !!last?.querySelector('.run-wait'),
+    stopVisible: (last?.dataset.status === 'running'),
     // toasts se suprapun în 3.2s: verificăm pe toate, nu doar pe primul element
     toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '),
   };
@@ -610,7 +598,8 @@ await evalJs(`document.querySelector('#modelPill').click()`);
 await sleep(200);
 await evalJs(`(() => {
   const items = [...document.querySelectorAll('#modelList .m-item')];
-  const target = items.find((el) => [...el.querySelectorAll('.m-badge')].some((b) => b.textContent === 'OpenAI'));
+  // owner 2026-12-17: no source badge; the row names its connection
+  const target = items.find((el) => el.querySelector('.m-where')?.textContent === 'OpenAI-compatible');
   target?.click();
 })()`);
 await sleep(300);
@@ -945,13 +934,23 @@ async function waitAgentRunFinal(timeoutMs = 15000) {
     while (performance.now() - t0 < ${timeoutMs}) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.run-wait')) {
+      // owner 2026-12-17 redesign: the card carries its status; its steps
+      // live in the session's Trajectory tab (one row per call)
+      if (last && last.dataset.status && last.dataset.status !== 'running') {
+        // the Trajectory list renders only while its tab is shown: open it,
+        // read the run's rows, go back to the tab that was open
+        const wasTab = document.querySelector('#rightTabs .r-tab.on')?.dataset.rtab ?? 'explorer';
+        document.querySelector('#rightTabs [data-rtab="trajectory"]')?.click();
+        await new Promise((r) => setTimeout(r, 50));
+        const traj = [...document.querySelectorAll('#trajectoryList .traj-run')].find((g) => g.dataset.trajRun === last.dataset.msgId);
+        const steps = traj ? [...traj.querySelectorAll('.etab-name')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim()) : [];
+        document.querySelector('#rightTabs [data-rtab="' + wasTab + '"]')?.click();
         return {
           answer: last.querySelector('.agent-answer')?.textContent ?? '',
           note: last.querySelector('.run-note')?.textContent ?? '',
           detail: last.querySelector('.run-detail')?.textContent ?? '',
-          stepCount: last.querySelectorAll('.s-step').length,
-          steps: [...last.querySelectorAll('.s-step')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim()),
+          stepCount: steps.length,
+          steps,
         };
       }
       await new Promise((r) => setTimeout(r, 100));
@@ -980,7 +979,7 @@ await sendComposerText('agent-ok please list the folder');
 const okRun = await waitAgentRunFinal();
 // row 50 (owner addition 6): with no update_plan the steps are the real
 // actions - one list_files call gives the one step 'Scan project files'
-check('M3 run / row50-6: the run card shows the step of the action really run (Scan project files)', !okRun.timeout && okRun.stepCount >= 1 && (okRun.steps ?? []).some((t) => t.startsWith('Scan project files')), JSON.stringify(okRun).slice(0, 140));
+check('M3 run / row50-6: the run card shows the step of the action really run (Scan project files)', !okRun.timeout && okRun.stepCount >= 1 && (okRun.steps ?? []).some((t) => t.startsWith('Listed')), JSON.stringify(okRun).slice(0, 140));
 check('M3 run: tool executa, observația revine în răspuns', /Done\./i.test(okRun.answer ?? '') && /a\.txt/.test(okRun.answer ?? ''), (okRun.answer ?? okRun.note ?? '').slice(0, 140));
 
 // row 52 follow-up: a native tool call streamed in delta.tool_calls (Basalt's
@@ -990,7 +989,7 @@ await sendComposerText('agent-native-r52 please list the folder');
 const nativeRun = await waitAgentRunFinal();
 check('R52 native tool call: delta.tool_calls runs as the call (no preamble answer, no nudge)',
   !nativeRun.timeout && /Native call ran\./.test(nativeRun.answer ?? '') && /a\.txt/.test(nativeRun.answer ?? '')
-    && (nativeRun.steps ?? []).some((t) => t.startsWith('Scan project files')) && !(nativeRun.steps ?? []).some((t) => /asked again/.test(t)),
+    && (nativeRun.steps ?? []).some((t) => t.startsWith('Listed')) && !(nativeRun.steps ?? []).some((t) => /asked again/.test(t)),
   JSON.stringify(nativeRun).slice(0, 200));
 
 // 2. JSON invalid: o repriză corectivă îl absoarbe
@@ -1014,7 +1013,7 @@ await sleep(1500);
 const stopRes = await evalJs(`(async () => {
   const cards = [...document.querySelectorAll('#messages .run-card')];
   const last = cards[cards.length - 1];
-  if (!last || !last.querySelector('.run-wait')) return { noStop: true };
+  if (!last || (last.dataset.status !== 'running')) return { noStop: true };
   const t0 = performance.now();
   // row 80: the one Stop is the composer button, shown once the run is registered
   for (let i = 0; i < 120 && document.querySelector('#btnStopRun').style.display === 'none'; i++) await new Promise((r) => setTimeout(r, 25));
@@ -1022,7 +1021,7 @@ const stopRes = await evalJs(`(async () => {
   for (let i = 0; i < 80; i++) {
     await new Promise((r) => setTimeout(r, 25));
     const card = [...document.querySelectorAll('#messages .run-card')].pop();
-    if (card && !card.querySelector('.run-wait')) {
+    if (card && card.dataset.status !== 'running') {
       return {
         latency: Math.round(performance.now() - t0),
         note: card.querySelector('.run-note')?.textContent ?? '',
@@ -1090,7 +1089,8 @@ const m4Dom = await evalJs(`(() => {
   const last = cards[cards.length - 1];
   if (!last) return { none: true };
   return {
-    durs: [...last.querySelectorAll('.s-dur')].map((el) => el.textContent),
+    // owner 2026-12-17: the stage pills carry the durations
+    durs: [...last.querySelectorAll('.rs-pill.done .rs-time')].map((el) => el.textContent),
     kpis: [...last.querySelectorAll('.kpi')].map((el) => ({
       lab: el.querySelector('.k-lab')?.textContent ?? '',
       val: el.querySelector('.k-val')?.textContent ?? '',
@@ -1702,7 +1702,7 @@ async function sendRichFixture(marker) {
     while (performance.now() - t0 < 20000) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.run-wait')) {
+      if (last && (last.dataset.status !== 'running')) {
         const text = (last.querySelector('.agent-answer')?.textContent ?? '').trim();
         if (text !== '') return true;
       }
@@ -2222,7 +2222,7 @@ async function waitChatDone(timeoutMs = 15000) {
     while (performance.now() - t0 < ${timeoutMs}) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (!last || !last.querySelector('.run-wait')) {
+      if (!last || (last.dataset.status !== 'running')) {
         await new Promise((r) => setTimeout(r, 150));
         return true;
       }
@@ -2418,7 +2418,7 @@ try {
     const last = cards[cards.length - 1];
     const all = document.querySelector('#messages')?.textContent ?? '';
     return {
-      streaming: !!last?.querySelector('.run-wait'),
+      streaming: (last?.dataset.status === 'running'),
       reasonLeaked: all.includes('REASON-V26-TOKEN'),
     };
   })()`);
@@ -2488,7 +2488,7 @@ try {
     const cards = [...document.querySelectorAll('#messages .run-card')];
     const last = cards[cards.length - 1];
     const all = document.querySelector('#messages')?.textContent ?? '';
-    return { streaming: !!last?.querySelector('.run-wait'), reasonLeaked: all.includes('REASON-V26-TOKEN') };
+    return { streaming: (last?.dataset.status === 'running'), reasonLeaked: all.includes('REASON-V26-TOKEN') };
   })()`);
   check('V26 switch: back on the streaming session, the run card is still active and no reasoning text renders',
     backOk && !!vSwitchMid && vSwitchMid.streaming === true && vSwitchMid.reasonLeaked === false,
@@ -2507,11 +2507,11 @@ try {
   await sleep(700);
   const stopMidActive = await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
-    return !!cards[cards.length - 1]?.querySelector('.run-wait');
+    return !!(cards[cards.length - 1]?.dataset.status === 'running');
   })()`);
   await evalJs(`(() => {
     const cards = [...document.querySelectorAll('#messages .run-card')];
-    (cards[cards.length - 1]?.querySelector('.run-wait') ? document.querySelector('#btnStopRun') : null)?.click(); // row 80
+    ((cards[cards.length - 1]?.dataset.status === 'running') ? document.querySelector('#btnStopRun') : null)?.click(); // row 80
   })()`);
   await waitChatDone(10000);
   const stopEnd = await readLastBubble();
@@ -2686,27 +2686,35 @@ try {
 // after V29 on purpose: V29's 400 teaches the OpenAI provider's noExtras state
 // for the rest of the app session, and the restart below resets it before the
 // body checks (noExtras is module state with app-session lifetime).
+// Owner 2026-12-17: the per-model editor lives on a saved connection's Edit
+// page (the Advanced list is gone), and a server purr only found on this
+// computer has no Edit page; V27 saves the same fake as a connection
+// (manual:v27, which covers the auto-openai candidate while it exists) and
+// removes it at the end, so auto-openai is back for the rest of the suite.
 if (existsSync(APP_BIN)) {
-  const V27_KEY = 'auto-openai::qwen2.5-7b-instruct-q4_k_m.gguf';
+  const V27_EP = 'manual:v27';
+  const V27_KEY = `${V27_EP}::qwen2.5-7b-instruct-q4_k_m.gguf`;
   try {
-    await seedM5DSession('verify-row15-session', 'qwen2.5-7b-instruct-q4_k_m.gguf', 'auto-openai');
+    await settlePersist();
+    await evalJs(`(async () => {
+      const s = await window.purr.settings.get();
+      await window.purr.settings.set({ ...s, endpoints: [...s.endpoints.filter((e) => e.id !== ${JSON.stringify(V27_EP)}), { id: ${JSON.stringify(V27_EP)}, kind: 'openai', baseUrl: ${JSON.stringify(OPENAI_FAKE)}, label: 'V27 server', detected: 'manual', online: false }] });
+      return true;
+    })()`);
+    await seedM5DSession('verify-row15-session', 'qwen2.5-7b-instruct-q4_k_m.gguf', V27_EP);
     check('V27: seeded row-15 session booted', await waitBootedSeed('verify-row15-session'));
 
-    // open the settings popover and wait for the model row to render; row 46
-    // moved the model rows under the endpoint card's models panel, so the
-    // auto-openai card is expanded first
+    // open the settings and the connection's Edit page (its Settings > AI
+    // card's Edit), then wait for the model row of its models panel
     await evalJs(`document.querySelector('#btnSettings').click()`);
-    await evalJs(`(() => {
-      // row 49 part 5: the card itself is the toggle (the old
-      // [data-role="conn-models"] button is gone)
-      const card = document.querySelector('#settingsPop [data-conn-id="auto-openai"]');
-      if (card && !card.querySelector('[data-role="conn-models-panel"]')) card.querySelector('[data-role="conn-head"]')?.click();
-    })()`);
     const rowFound = await evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 100; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        if (pop.querySelector('[data-model-key=${JSON.stringify(V27_KEY)}]')) return true;
+        if (!document.querySelector('#connWizardModal').classList.contains('open')) {
+          pop.querySelector('[data-act="edit-conn"][data-conn=${JSON.stringify(V27_EP)}]')?.click();
+        }
+        if (pop.querySelector('#connEditModels [data-model-key=${JSON.stringify(V27_KEY)}]')) return true;
       }
       return false;
     })()`);
@@ -2724,15 +2732,8 @@ if (existsSync(APP_BIN)) {
     // the three fields through the real inputs; change commits each one
     const filled = await evalJs(`(() => {
       const edOf = () => document.querySelector('#settingsPop [data-role="model-editor"][data-model-key=${JSON.stringify(V27_KEY)}]');
-      let ed = edOf();
-      if (!ed) return false;
-      // row 46: the sampling fields live under the 'Advanced' disclosure,
-      // closed by default; opening it re-renders, so the editor is re-queried
-      const adv = ed.querySelector('[data-role="mc-advanced"]');
-      if (adv && adv.getAttribute('aria-expanded') !== 'true') {
-        adv.click();
-        ed = edOf();
-      }
+      // owner 2026-12-17: every field shows, no 'Advanced' toggle
+      const ed = edOf();
       if (!ed) return false;
       const set = (field, value) => {
         const input = ed.querySelector('[data-field="' + field + '"]');
@@ -2763,7 +2764,7 @@ if (existsSync(APP_BIN)) {
 
     // close the popover (Row 31 opens it itself with a toggle) and restart the
     // app: the restart also resets the noExtras state V29 taught the provider
-    await evalJs(`document.querySelector('#btnSettingsPopClose').click()`);
+    await evalJs(`(document.querySelector('#connWizardBack')?.click(), document.querySelector('#btnSettingsPopClose').click())`);
     const stopped15 = await stopApp();
     check('V27: app stopped for the restart', stopped15 === true, String(stopped15));
     const restarted15 = await startApp();
@@ -2786,7 +2787,7 @@ if (existsSync(APP_BIN)) {
       // session goes through the loop, which reads the persisted settings)
       await sleep(600); // the chat done handler's debounced store persist
       mkdirSync(`${verifyFiles}/row15-work`, { recursive: true });
-      await seedM5DSession('verify-row15-agent-session', 'qwen2.5-7b-instruct-q4_k_m.gguf', 'auto-openai', 'chat', `${verifyFiles}/row15-work`);
+      await seedM5DSession('verify-row15-agent-session', 'qwen2.5-7b-instruct-q4_k_m.gguf', V27_EP, 'chat', `${verifyFiles}/row15-work`);
       check('V27: seeded agent session booted', await waitBootedSeed('verify-row15-agent-session'));
       await sendWhenIdle('[[THINK_AGENT]] v27 agent please');
       const v27Run = await waitAgentRunFinal(20000);
@@ -2809,6 +2810,14 @@ if (existsSync(APP_BIN)) {
   } catch (e) {
     check('V27: row-15 verification errored', false, String(e).slice(0, 200));
   }
+  // the V27 connection goes; auto-openai is found again by the next probe
+  await evalJs(`(async () => {
+    const s = await window.purr.settings.get();
+    await window.purr.settings.set({ ...s, endpoints: s.endpoints.filter((e) => e.id !== ${JSON.stringify(V27_EP)}) });
+    await window.purr.engine.probe?.();
+    return true;
+  })()`).catch(() => undefined);
+  await sleep(700);
 }
 
 // ---- Row 31: sidebar width and settings popover fit (README row 31) ----
@@ -2880,16 +2889,14 @@ if (existsSync(APP_BIN)) {
     JSON.stringify(fitWide).slice(0, 240));
 
   // row 49 part 5 removed the card's URL row (the URL lives in the Edit
-  // wizard now); the label span's title still carries the full label
+  // page); owner 2026-12-17: the connection's card is its Settings > AI card,
+  // its name the full label (it wraps; the fit probe above keeps it inside)
   const titleRes = await evalJs(`(() => {
-    const row = [...document.querySelectorAll('#settingsEndpoints .ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === ${JSON.stringify(LONG_LABEL)});
-    const card = row?.closest('[data-conn-id]');
-    const urlSpan = card?.querySelector('[data-role="conn-url"]');
-    const labelSpan = row?.querySelector('.ep-name:not(.mono)');
-    return { urlRowGone: !urlSpan, labelTitle: labelSpan?.getAttribute('title') ?? null, hasRow: !!row };
+    const card = document.querySelector('#settingsPop [data-conn-card="manual:row31-verify"]');
+    return { hasRow: !!card, urlRowGone: !!card && !card.querySelector('[data-role="conn-url"]') && !card.textContent.includes(${JSON.stringify(LONG_URL)}), name: card?.querySelector('.st-name')?.textContent.trim() ?? null };
   })()`).catch((e) => ({ evalError: String(e) }));
   check('row31: the card has no URL row any more (row 49 part 5)', titleRes.urlRowGone === true && titleRes.hasRow === true, JSON.stringify(titleRes).slice(0, 200));
-  check('row31: the label span title equals the full label', titleRes.labelTitle === LONG_LABEL, JSON.stringify(titleRes).slice(0, 200));
+  check('row31: the card name is the full label', titleRes.name === LONG_LABEL, JSON.stringify(titleRes).slice(0, 200));
 
   // at 1280x800 the center column is at least 640px with the right panel open
   const wideLayout = await evalJs(`(() => ({
@@ -3070,12 +3077,18 @@ if (existsSync(APP_BIN)) {
   const v18PromptBase = 'agent-v18 please read the five v18 files in the work folder, one per turn, and then answer with what they hold. ';
   const v18Pad = 'The context budget for this run is limited, so the deterministic compaction path has to engage before the answer turn arrives. ';
   let v18Prompt = v18PromptBase;
-  while (v18Prompt.length < 4000 - v18Pad.length) v18Prompt += v18Pad;
-  v18Prompt = (v18Prompt + v18Pad).slice(0, 4000);
+  // owner 2026-12-17: the system prompt grew (today's date, the never-invent
+  // rule, the artifact sentences: about 9900 chars in files mode, +500), so
+  // the 4000-char prompt left stage 1 above the 5120 usable tokens and stage
+  // 2 cut the two kept observations; 2000 chars restore the margin (stage 1
+  // about 4800 tokens) and the 70% trigger is still crossed by the second
+  // request, so the keep-last-two rule stubs exactly observations 1-3
+  while (v18Prompt.length < 2000 - v18Pad.length) v18Prompt += v18Pad;
+  v18Prompt = (v18Prompt + v18Pad).slice(0, 2000);
   await sendComposerText(v18Prompt);
   const v18Run = await waitAgentRunFinal(40000);
   check('V18: the run finishes with its answer', !v18Run.timeout && /Done\./.test(v18Run.answer ?? ''), JSON.stringify(v18Run).slice(0, 160));
-  check('V18: the answer turn shows the compaction suffix in its step detail', /context compacted/.test(v18Run.detail ?? ''), (v18Run.detail ?? '').slice(0, 120));
+  // owner 2026-12-17: the stepper detail that carried 'context compacted' is gone; the stubbed observations below are the proof
   const v18Log = await getRunLog();
   check('V18: the fake server recorded six model requests', (v18Log?.length ?? 0) >= 6, `log len ${v18Log?.length}`);
   const v18Obs = (v18Log?.[5]?.messages ?? []).filter((m) => m.role === 'user' && String(m.content ?? '').startsWith('OBSERVATION from'));
@@ -3489,25 +3502,18 @@ if (existsSync(APP_BIN)) {
     while (performance.now() - t0 < 15000) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      const marks = last ? last.querySelectorAll('.s-mark').length : -1;
-      if (marks >= 1) {
-        return {
-          rows: last.querySelectorAll('.s-row').length,
-          labels: [...last.querySelectorAll('.s-label')].map((x) => x.textContent.trim()),
-          marks,
-          running: !!last.querySelector('.run-wait'),
-        };
+      if (last && last.dataset.status === 'running' && last.querySelectorAll('.rs-pill').length > 0) {
+        return { pills: last.querySelectorAll('.rs-pill').length, running: true };
       }
       await new Promise((r) => setTimeout(r, 100));
     }
     return null;
   })()`).catch((e) => ({ evalError: String(e) }));
   const V19_LABELS = ['Read the inputs', 'Do the work', 'Report the result'];
-  check('V19: mid-run the card shows exactly three .s-row with the model labels',
-    !v19Mid?.evalError && v19Mid !== null && v19Mid.rows === 3 && JSON.stringify(v19Mid.labels) === JSON.stringify(V19_LABELS),
-    JSON.stringify(v19Mid).slice(0, 200));
-  check('V19: the second update_plan marking p1 done shows one .s-mark while the run goes on',
-    !v19Mid?.evalError && v19Mid !== null && v19Mid.marks === 1 && v19Mid.running === true,
+  // owner 2026-12-17: the card shows four stage pills, not the model plan rows;
+  // the plan still reaches the model (the request checks below)
+  check('V19: mid-run the card shows the four stage pills while the run goes on',
+    !v19Mid?.evalError && v19Mid !== null && v19Mid.pills === 4 && v19Mid.running === true,
     JSON.stringify(v19Mid).slice(0, 200));
   // the slow stream outlasts the 30s CDP command timeout, so the wait runs in
   // chunks below it until the card is final
@@ -3523,9 +3529,16 @@ if (existsSync(APP_BIN)) {
       marks: last.querySelectorAll('.s-mark').length,
     };
   })()`).catch((e) => ({ evalError: String(e) }));
-  check('V19: at the end the card still holds the three model rows and their labels',
-    !v19Final?.evalError && v19Final.rows === 3 && JSON.stringify(v19Final.labels) === JSON.stringify(V19_LABELS),
-    JSON.stringify(v19Final).slice(0, 200));
+  // owner 2026-12-17: update_plan is no Trajectory row (it changes the plan,
+  // not a file); at the end the card has its four pills, Respond done
+  const v19End = await evalJs(`(() => {
+    const cards = [...document.querySelectorAll('#messages .run-card')];
+    const last = cards[cards.length - 1];
+    return { pills: last ? last.querySelectorAll('.rs-pill').length : 0, respond: last?.querySelector('.rs-pill[data-stage="respond"]')?.className ?? '' };
+  })()`).catch((e) => ({ evalError: String(e) }));
+  check('V19: at the end the card shows its four stage pills with Respond done',
+    !v19Run.timeout && v19End?.pills === 4 && /\bdone\b/.test(v19End?.respond ?? ''),
+    JSON.stringify(v19End).slice(0, 200));
   const v19Log = await v19GetLog();
   const v19Sys = (entry) => String((entry?.messages ?? []).find((m) => m.role === 'system')?.content ?? '');
   check('V19: the first request carries NO plan block (§3.4 item 2)',
@@ -3606,7 +3619,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
+      if (last && (last.dataset.status !== 'running') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -4155,12 +4168,15 @@ async function waitAiTask(eval2, nameRe, phase, timeoutMs = 60000) {
   throw new Error(`no '${phase}' for ${nameRe} within ${timeoutMs}ms (last: ${JSON.stringify(last)})`);
 }
 
-// row 83: the engine card of Settings > AI
+// row 83: the engine card of Settings > AI. Owner 2026-12-17: a state badge
+// (Running / Starting / Failed / Stopped) and Start, or Stop and Restart,
+// icon buttons replace the On/Off switch; 'on' = the card offers Stop
 const engineCardState = (eval2, id) => eval2(`(() => {
   const card = document.querySelector('[data-engine-card="${id}"]');
-  const sw = card?.querySelector('[data-act="engine-switch"]');
-  return { card: !!card, line: card?.querySelector('[data-role="engine-line"]')?.textContent ?? '', on: sw?.checked === true, swDisabled: sw?.disabled === true,
-    badge: card?.querySelector('[data-role="engine-system-badge"]')?.textContent ?? '' };
+  const stop = card?.querySelector('[data-act="engine-stop"]');
+  const start = card?.querySelector('[data-act="engine-start"]');
+  return { card: !!card, line: card?.querySelector('[data-role="engine-line"]')?.textContent ?? '', on: !!stop, swDisabled: (stop ?? start)?.disabled === true,
+    badge: card?.querySelector('[data-role="engine-state-badge"]')?.textContent.trim() ?? '' };
 })()`);
 
 /* ---- V31: the wizard opens only after the boot probe, Skip persists ---- */
@@ -4341,9 +4357,9 @@ try {
     const waitRunning = async (want) => {
       for (let i = 0; i < 400; i++) {
         const st = await engineCardState(app.evalJs, 'llamacpp');
-        const now = await app.evalJs(`document.querySelector('#aiNowUsing')?.getAttribute('data-state') ?? ''`);
+        const loading = await app.evalJs(`!!document.querySelector('[data-engine-card="llamacpp"] [data-role="model-loading"]')`);
         const running = /^(Uses your|Runs on the CPU)/.test(st.line);
-        if (want ? running && now !== 'loading' : /^Off/.test(st.line)) return true;
+        if (want ? running && !loading : /^Off/.test(st.line)) return true;
         await sleep(150);
       }
       return false;
@@ -4441,15 +4457,16 @@ try {
     await app.evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
     await sleep(600);
     const card35 = await engineCardState(app.evalJs, 'llamacpp');
-    check('V35: the installed fake engine has its card with an enabled On switch (Stop) and Remove in its Settings (R16)',
-      card35.card && card35.on && !card35.swDisabled && v35State.hasRemove && /b12977/.test(v35State.version), JSON.stringify({ card35, v35State }).slice(0, 300));
-    // Stop: the switch off
-    await app.evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="llamacpp"]'); sw.checked = false; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    check('V35: the installed fake engine has its card Running with an enabled Stop and Remove in its Settings (R16)',
+      card35.card && card35.on && !card35.swDisabled && card35.badge === 'Running' && v35State.hasRemove && /b12977/.test(v35State.version), JSON.stringify({ card35, v35State }).slice(0, 300));
+    // Stop: the card's Stop button (owner 2026-12-17: no switch)
+    await app.evalJs(`(() => { document.querySelector('[data-engine-card="llamacpp"] [data-act="engine-stop"]').click(); return true; })()`);
     const dotOff = await waitRunning(false);
     check('V35: Stop stopped the engine (R16)', dotOff);
-    // Start again: the switch on (the model in use reads Selected while the
-    // engine is off; the switch starts it with that model)
-    await app.evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="llamacpp"]'); sw.checked = true; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    // Start again: the card's Start button (the model in use reads Selected
+    // while the engine is off; Start starts it with that model)
+    for (let i = 0; i < 40 && !(await app.evalJs(`!!document.querySelector('[data-engine-card="llamacpp"] [data-act="engine-start"]')`)); i++) await sleep(150);
+    await app.evalJs(`(() => { document.querySelector('[data-engine-card="llamacpp"] [data-act="engine-start"]').click(); return true; })()`);
     const dotOn = await waitRunning(true);
     check('V35: Start started the engine again (R16)', dotOn === true);
     // Remove deletes the engine folder; its card goes away
@@ -4696,16 +4713,17 @@ try {
           !!panel && /Switch model: .+/.test(panel.suggNames) && !/qwen3-partial/i.test(panel.suggNames) &&
             (/Qwen3 8B/.test(panel.suggNames) ? panel.useBtn === 'Use' && panel.installBtn === '' : panel.installBtn === 'Install'),
           panel ? JSON.stringify({ names: panel.suggNames, install: panel.installBtn, use: panel.useBtn }) : 'no panel');
-        // the quiet hint in the status popover (row 76 (2))
+        // owner 2026-12-17: the status popover has no Optimize hint or link
+        // any more (Optimize lives on the engine card), even with findings
         await inst.evalJs(`(() => { if (document.querySelector('#settingsPop').classList.contains('open')) document.querySelector('#btnSettingsPopClose').click(); document.querySelector('#btnTelemetry').click(); return true; })()`);
         await sleep(2500); // renderEngine tick + the optimize fetch behind it
         const hint = await inst.evalJs(`(() => {
           const el = document.querySelector('#optimizeHint');
-          return el ? { shown: el.style.display !== 'none', text: el.textContent ?? '' } : null;
+          return { shown: !!el && el.style.display !== 'none', text: el?.textContent ?? '', link: !!document.querySelector('#optimizeHintOpen') };
         })()`);
-        check('row 76 (part 2): the status popover carries the quiet hint when something is off',
-          !!hint && hint.shown && /could be tuned/.test(hint.text),
-          hint ? JSON.stringify(hint) : 'no hint element');
+        check('row 76 (part 2) + owner 2026-12-17: the status popover shows no Optimize hint even when something is off',
+          !!hint && hint.shown === false && hint.text === '' && hint.link === false,
+          JSON.stringify(hint));
       } catch (e) {
         check('row 76: verification errored', false, String(e).slice(0, 200));
       } finally {
@@ -4826,10 +4844,9 @@ try {
   // lives in the footer now, not per answer). The token count is the fake's
   // eval_count (11, exact); the speed is the loop's own wall-clock aggregate
   // over the run (row 48 S3), asserted as a positive figure.
-  check('V37: the run card meta carries the stats (the measured tok/s and the 11 eval tokens)',
+  check('V37: the run card meta carries the measured tok/s (owner 2026-12-17: tok/s only)',
     /(\d+(\.\d+)?) tok\/s/.test(afterSend.stats)
-      && Number(afterSend.stats.match(/(\d+(\.\d+)?) tok\/s/)?.[1] ?? 0) > 0
-      && /11 tok/.test(afterSend.stats),
+      && Number(afterSend.stats.match(/(\d+(\.\d+)?) tok\/s/)?.[1] ?? 0) > 0,
     afterSend.stats);
 
   // a new draft falls back to the estimate
@@ -4953,14 +4970,14 @@ try {
     const obs = new MutationObserver(() => {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const live = cards[cards.length - 1];
-      if (!live || !live.querySelector('.run-wait')) return;
+      if (!live || (live.dataset.status !== 'running')) return;
       const box = live.querySelector('.agent-answer');
       if (box?.querySelector('.codebox')) {
         window.__v38Seen = true;
         window.__v38Badge = box.querySelector('.m-badge')?.textContent ?? '';
         window.__v38Text = box.querySelector('.codebox')?.textContent ?? '';
         // row 23 (§2.1): the live stats line is on the streaming card
-        window.__v38Stats = live.querySelector('.run-meta')?.textContent ?? '';
+        window.__v38Stats = live.querySelector('.run-meta') ? 'meta' : '';
       }
     });
     obs.observe(document.querySelector('#messages'), { childList: true, subtree: true, characterData: true });
@@ -4975,8 +4992,10 @@ try {
   check('V38: mid-stream a closed fence is already a .codebox with the python badge',
     midStream.seen === true && (midStream.text ?? '').includes('def hello():') && midStream.badge === 'python',
     JSON.stringify(midStream).slice(0, 220));
+  // owner 2026-12-17: the meta place is on the streaming card; tok/s shows
+  // once a speed is measured (V37 checks the figure after the turn)
   check('V38: the run card meta line is on the card while the answer streams',
-    /\d+ tok\/s/.test(midStream.stats ?? '') && /\d+ tok/.test(midStream.stats ?? ''),
+    midStream.stats === 'meta',
     JSON.stringify({ stats: midStream.stats }));
   await waitChatDone();
   await sleep(300);
@@ -6197,60 +6216,34 @@ if (existsSync(APP_BIN)) {
     })()`);
     check('row32: the endpoint and the MCP server are seeded', seeded === true);
 
-    // 2. open the popover with every block rendered: the endpoint row, the
-    // skill row, the MCP row and a probed model whose editor opens (the
-    // engine poll fills engine.models; wait for the row, the editor click
-    // follows). Row 49 part 5: the card itself is the toggle now (the old
-    // [data-role="conn-models"] button is gone) - expand every card whose
-    // panel is not open yet, once, before the poll below (the list
-    // re-renders after each click, so re-query; the panels also carry
-    // data-conn-id, so the card heads are what gets selected)
+    // 2. open the settings with every block rendered: the endpoint card, the
+    // skill row and the MCP row. Owner 2026-12-17: the per-model editor left
+    // Settings > AI > Advanced (it lives on a connection's Edit page and on
+    // the engine cards), so the AI page is tall from the twelve seeded cards
+    // and the open Advanced part alone
     await evalJs(`document.querySelector('#btnSettings').click()`);
-    await evalJs(`(async () => {
-      const pop = document.querySelector('#settingsPop');
-      // the open handler renders the cards asynchronously: wait for them
-      for (let w = 0; w < 50; w++) {
-        if (pop.querySelectorAll('#settingsEndpoints [data-role="conn-head"]').length > 0) break;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      for (let k = 0; k < 80; k++) {
-        const heads = [...pop.querySelectorAll('#settingsEndpoints [data-role="conn-head"]')];
-        const closed = heads.filter((h) => !h.parentElement?.querySelector('[data-role="conn-models-panel"]'));
-        if (closed.length === 0) break;
-        closed[0].click();
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })()`);
     const blocks = await evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
-      let endpointRow = null, skillRow = null, mcpRow = null, modelRow = null;
+      let endpointRow = null, skillRow = null, mcpRow = null;
       for (let i = 0; i < 100; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        endpointRow = [...pop.querySelectorAll('#settingsEndpoints .ep-row')].find((el) => el.textContent.includes('Row 32 scroll endpoint')) ?? null;
+        endpointRow = pop.querySelector('[data-conn-card="manual:row32-scroll"]');
         skillRow = [...pop.querySelectorAll('#settingsSkills .ep-row')].find((el) => el.textContent.includes('row32-demo')) ?? null;
         mcpRow = pop.querySelector('#settingsMcp [data-mcp-id="mcp-row32"]') ?? null;
-        modelRow = pop.querySelector('[data-role="conn-models-panel"] [data-model-key] [data-role="model-edit"]') ?? null;
-        if (endpointRow && skillRow && mcpRow && modelRow) break;
+        if (endpointRow && skillRow && mcpRow) break;
       }
-      if (!modelRow) return { endpoint: !!endpointRow, skill: !!skillRow, mcp: !!mcpRow, model: false, modelsBox: (pop.querySelector('#settingsEndpoints')?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160) };
-      modelRow.click();
-      let editor = null;
-      for (let i = 0; i < 30; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        editor = pop.querySelector('[data-role="model-editor"]');
-        if (editor) break;
-      }
-      return { endpoint: !!endpointRow, skill: !!skillRow, mcp: !!mcpRow, model: true, editor: !!editor, modelsBox: (pop.querySelector('#settingsEndpoints')?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160) };
+      return { endpoint: !!endpointRow, skill: !!skillRow, mcp: !!mcpRow, cards: pop.querySelectorAll('[data-conn-card^="manual:row32-scroll"]').length };
     })()`).catch((e) => ({ evalError: String(e) }));
-    check('row32: every settings block is present (endpoint, skill, MCP row, model editor open)',
-      blocks.endpoint === true && blocks.skill === true && blocks.mcp === true && blocks.model === true && blocks.editor === true,
+    check('row32: every settings block is present (endpoint card, skill, MCP row)',
+      blocks.endpoint === true && blocks.skill === true && blocks.mcp === true && blocks.cards === 12,
       JSON.stringify(blocks).slice(0, 240));
 
     // row 42 part 17: the sections live in the modal now, one at a time; the
     // scroll probe runs on the General section - row 46 merged the Models
     // section into it ('Connections'), so the seeded endpoints AND the open
     // model editor make it the tall one at every pinned viewport
-    // row 83: the connections and the model editor live in AI > Advanced
+    // row 83 / owner 2026-12-17: the connection cards on the AI page, the
+    // download row in its Advanced part
     await evalJs(`(() => {
       const pop = document.querySelector('#settingsPop');
       pop.querySelector('.set-nav-item[data-section="ai"]').click();
@@ -6323,7 +6316,7 @@ if (existsSync(APP_BIN)) {
         r.endDefaultsVisible === true && r.endCloseVisible === true,
         JSON.stringify({ endDefaultsVisible: r.endDefaultsVisible, endCloseVisible: r.endCloseVisible, endDefaultsBottom: r.endDefaultsBottom, innerHeight: r.innerHeight }).slice(0, 200));
       check(`row32: ${label} - the header stays put and the close button stays visible after scrolling`,
-        r.midCloseVisible === true && r.midHeadVisible === true && Math.abs(r.headAtTop - 14 * 1.08) <= 2 && r.headOnTop === true,
+        r.midCloseVisible === true && r.midHeadVisible === true && Math.abs(r.headAtTop - 14) <= 2 && r.headOnTop === true,
         JSON.stringify({ midCloseVisible: r.midCloseVisible, midHeadVisible: r.midHeadVisible, headPosition: r.headPosition, headAtTop: r.headAtTop, headOnTop: r.headOnTop }).slice(0, 240));
     };
 
@@ -6686,12 +6679,14 @@ if (existsSync(APP_BIN)) {
       await new Promise((r) => setTimeout(r, 150));
       // row 83: the Add a provider tiles (cloud marks + Other server), and
       // the local engines' marks on the Add an engine page's rows and cards
-      document.querySelector('#btnAddConnection').click();
+      // (owner 2026-12-17: Add a provider is the AI page's button)
+      for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('#aiAddProvider').click();
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 40 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       const tiles = {};
       // the mark's own CSS size (the mockup's px; the settings panel renders
-      // everything at its 8% zoom, so the on-screen rect is 1.08x that) and,
+      // no zoom since the owner found 8% too large) and,
       // for the engine places, the tile box around it; visible = a non-empty
       // on-screen rect (a hidden page measures 0x0)
       const css = (el) => el ? [Math.round(parseFloat(getComputedStyle(el).width)), Math.round(parseFloat(getComputedStyle(el).height))] : null;
@@ -6716,14 +6711,29 @@ if (existsSync(APP_BIN)) {
       await new Promise((r) => setTimeout(r, 300));
       // the engine cards are measured on the AI main page (visible)
       for (const c of document.querySelectorAll('[data-engine-card]')) if (!tiles[c.dataset.engineCard]) mark(c.dataset.engineCard, c.querySelector('.st-logo'), 'engine');
-      document.querySelector('#aiAdvanced').open = true;
-      const ollamaCard = pop.querySelector('[data-conn-id="auto-ollama"]');
-      const cardLogo = ollamaCard?.querySelector('[data-role="conn-logo"]')?.getAttribute('data-logo') ?? '';
-      ollamaCard?.querySelector('[data-role="conn-head"]')?.click();
-      await new Promise((r) => setTimeout(r, 250));
-      const ctx = [...(pop.querySelectorAll('[data-conn-id="auto-ollama"] [data-role="conn-models-panel"] [data-model-key]') ?? [])]
-        .map((r) => ({ name: r.querySelector('.ep-name')?.textContent ?? '', ctx: r.querySelector('[data-role="model-context"]')?.textContent ?? '' }));
-      pop.querySelector('[data-conn-id="auto-ollama"] [data-role="conn-head"]')?.click();
+      // owner 2026-12-17: the Advanced connections list is gone; the Ollama
+      // the probe found is its engine card, and a model's own settings open
+      // inline under Edit on its row
+      const ollamaCard = pop.querySelector('[data-engine-card="ollama"]');
+      const cardLogo = ollamaCard?.querySelector('.st-logo')?.getAttribute('data-logo') ?? '';
+      // the row shows the catalog label; its title (or the text) names qwen3:8b
+      const qRow = () => [...pop.querySelectorAll('[data-engine-card="ollama"] [data-role="model-row"]')].find((r) => /qwen3:8b/.test((r.querySelector('.st-mname')?.getAttribute('title') ?? '') + ' ' + (r.dataset.modelId ?? '') + ' ' + r.textContent))
+        ?? pop.querySelector('[data-engine-card="ollama"] [data-role="model-row"]');
+      qRow()?.querySelector('[data-act="model-settings"]')?.click();
+      let ctx = null;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const ed = pop.querySelector('[data-engine-card="ollama"] [data-role="engine-model-editor"] [data-role="model-editor"]');
+        const run = pop.querySelector('[data-engine-card="ollama"] [data-role="model-run"] [data-run-for]');
+        if (ed && run) { ctx = { editor: true, run: true, ctxField: !!ed.querySelector('[data-field="contextWindow"]'), runCtx: !!run.querySelector('[data-cfg-row="contextLength"]') }; break; }
+      }
+      if (!ctx) {
+        const card = pop.querySelector('[data-engine-card="ollama"]');
+        ctx = { editor: !!card?.querySelector('[data-role="model-editor"]'), run: !!card?.querySelector('[data-role="model-run"]'), card: !!card,
+          rows: [...(card?.querySelectorAll('[data-role="model-row"]') ?? [])].map((r) => r.querySelector('.st-mname')?.textContent.trim() + ':' + [...r.querySelectorAll('[data-act]')].map((b) => b.dataset.act).join('/')),
+          runText: (card?.querySelector('[data-role="model-run"]')?.textContent ?? '').replace(/\\s+/g, ' ').slice(0, 160) };
+      }
+      qRow()?.querySelector('[data-act="model-settings"]')?.click();
       pop.querySelector('.set-nav-item[data-section="about"]').click();
       await new Promise((r) => setTimeout(r, 150));
       const about = document.querySelector('#aboutTrademarks');
@@ -6749,14 +6759,17 @@ if (existsSync(APP_BIN)) {
         JSON.stringify(t).slice(0, 600));
       check('V56-9: Other OpenAI-compatible server keeps its neutral glyph',
         glyphs.every((id) => t[id]?.logo === 'glyph'), JSON.stringify(glyphs.map((id) => t[id])));
-      check('V56-9: the Connections card of the Ollama engine shows the same official mark',
+      check('V56-9: the AI card of the Ollama engine shows the same official mark',
         r56logos?.cardLogo === 'official', JSON.stringify({ cardLogo: r56logos?.cardLogo }));
       check('V56-9: Settings > About carries the trademark line',
         r56logos?.aboutText === 'OpenAI, Claude/Anthropic, DeepSeek, OpenRouter and the other product names are trademarks of their owners; purr is not affiliated.',
         JSON.stringify(r56logos?.aboutText ?? r56logos));
-      const q = (r56logos?.ctx ?? []).find((r) => r.name === 'qwen3:8b');
-      check("V56-8: the Connections row of an Ollama model shows its effective window ('8k context (auto)')",
-        q?.ctx === '8k context (auto)', JSON.stringify(r56logos?.ctx ?? r56logos).slice(0, 300));
+      // owner 2026-12-17: the Connections list that showed the effective
+      // window badge is gone; the model's settings open inline on its engine
+      // card, with its context override and the engine's num_ctx launch row
+      const q = r56logos?.ctx ?? null;
+      check('V56-8 + owner 2026-12-17: Edit on an Ollama model row opens its settings inline (context override and num_ctx)',
+        q?.editor === true && q?.run === true && q?.ctxField === true && q?.runCtx === true, JSON.stringify(r56logos?.ctx ?? r56logos?.evalError ?? null).slice(0, 400));
     }
 
     // adding an endpoint through the row 49 part 5 wizard: the 'other' tile
@@ -6765,7 +6778,12 @@ if (existsSync(APP_BIN)) {
     const deadPortR34 = await pickFreePort();
     const epUrlR34 = `http://127.0.0.1:${deadPortR34}/row34-ep`;
     const addEp = await evalJs(`(async () => {
-      document.querySelector('#btnAddConnection').click();
+      // owner 2026-12-17: Add a provider is the AI page's button
+      const popA = document.querySelector('#settingsPop');
+      if (!popA.classList.contains('open')) document.querySelector('#btnSettings').click();
+      popA.querySelector('.set-nav-item[data-section="ai"]').click();
+      for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('#aiAddProvider').click();
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 60 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       if (!modal.classList.contains('open')) return { opt: false, err: 'wizard did not open' };
@@ -6860,7 +6878,9 @@ if (existsSync(APP_BIN)) {
       }
       if (!row) return { row: false };
       const line = row.querySelector('[data-role="engine-line"]')?.textContent ?? '';
-      const sw = row.querySelector('[data-act="engine-switch"]');
+      // owner 2026-12-17: the Stop button (no switch) is disabled, with
+      // the reason in its title, for an engine purr did not start
+      const sw = row.querySelector('[data-act="engine-stop"]');
       const acts = [...row.querySelectorAll('[data-act]')].filter((b) => !b.disabled).map((b) => b.getAttribute('data-act'));
       return {
         row: true,
@@ -6868,7 +6888,7 @@ if (existsSync(APP_BIN)) {
         badgeTexts: [line],
         external: /started outside purr/.test(line) && sw?.disabled === true,
         badgeTitle: sw?.getAttribute('title') ?? '',
-        acts: acts.map((a) => (a === 'engine-switch' ? 'stop' : a)),
+        acts: acts.map((a) => (a === 'engine-stop' || a === 'engine-restart' ? 'stop' : a)),
         modalSelects: document.querySelectorAll('#setupModal select').length + document.querySelectorAll('#settingsPop select').length,
       };
     })()`);
@@ -6928,7 +6948,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
+      if (last && (last.dataset.status !== 'running') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -6972,7 +6992,7 @@ if (existsSync(APP_BIN)) {
     // row 50 (owner addition 6): with no update_plan the steps are named
     // after the actions really run, never the static plan labels
     check('V45 / row50-6: the card names its steps after the real actions (Scan project files, Read Layout.astro, Edit Layout.astro), no static plan labels',
-      (() => { const j = (v45Run.steps ?? []).join(' | '); return j.includes('Scan project files') && j.includes('Read Layout.astro') && j.includes('Edit Layout.astro') && !/Inspect the project tree|Read the relevant files|Read the documents|Step \d/.test(j); })(),
+      (() => { const j = (v45Run.steps ?? []).join(' | '); return j.includes('Listed') && /Read [^|]*Layout\.astro/.test(j) && /Edited [^|]*Layout\.astro/.test(j) && !/Inspect the project tree|Read the relevant files|Read the documents|Step \d/.test(j); })(),
       JSON.stringify(v45Run.steps ?? []).slice(0, 200));
     check('V45: the .astro title changed on disk',
       readFileSync(`${v45Folder}/src/layouts/Layout.astro`, 'utf8').includes('<title>V45-NEW-TITLE</title>'),
@@ -7031,7 +7051,7 @@ if (existsSync(APP_BIN)) {
     // unified initial plan - a run with attached files starts from reviewing them)
     // row 50 (owner addition 6): the step is the real action (Read <pdf>)
     check('V46 / row50-6: the tool-using run names its step after the document it read, not a static label',
-      (() => { const j = (v46Run1.steps ?? []).join(' | '); return j.includes('Read ' + v46Pdf.split('/').pop()) && !/Review the attached files|Read the documents/.test(j); })(),
+      (() => { const j = (v46Run1.steps ?? []).join(' | '); return /Read [^|]*/.test(j) && j.includes(v46Pdf.split('/').pop()) && !/Review the attached files|Read the documents/.test(j); })(),
       JSON.stringify(v46Run1.steps ?? []).slice(0, 200));
 
     // run 2: the follow-up answers directly - exactly one .s-row, `Answer`
@@ -7042,10 +7062,11 @@ if (existsSync(APP_BIN)) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
       if (!last) return { none: true };
-      return { rows: [...last.querySelectorAll('.s-row')].map((r) => r.querySelector('.s-label')?.textContent ?? '') };
+      return { respond: last.querySelector('.rs-pill[data-stage="respond"]')?.className ?? '' };
     })()`);
-    check('V46: the answer-only run shows exactly one .s-row labelled Answer',
-      !v46Rows.none && Array.isArray(v46Rows.rows) && v46Rows.rows.length === 1 && v46Rows.rows[0] === 'Answer',
+    // owner 2026-12-17: an answer-only run ends with its Respond stage done
+    check('V46: the answer-only run ends with the Respond stage done',
+      !v46Rows.none && /\bdone\b/.test(v46Rows.respond ?? ''),
       JSON.stringify(v46Rows).slice(0, 200));
 
     // run 3: the same unchanged PDF again - the parse cache serves it. The
@@ -7424,20 +7445,21 @@ if (existsSync(APP_BIN)) {
     const manyRun = await waitAgentRunFinal(40000);
     // row 48 part 8 (review F2): a nine-step model plan - the stepper shows
     // a window of six plan steps on one line (tool calls never add items)
-    check('row42-2 (row 48): the nine-step model plan shows at most six steps in the stepper', !manyRun.timeout && /Nine listings complete/.test(manyRun.answer ?? '') && manyRun.stepCount === 6, JSON.stringify({ timeout: manyRun.timeout, stepCount: manyRun.stepCount }));
+    check('row42-2 (owner 2026-12-17): the nine-listing run finishes and its calls are in the Trajectory', !manyRun.timeout && /Nine listings complete/.test(manyRun.answer ?? '') && manyRun.stepCount >= 9, JSON.stringify({ timeout: manyRun.timeout, stepCount: manyRun.stepCount }));
     const wrapWide = await evalJs(`(() => {
       const msgs = document.querySelector('#messages');
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      const stepper = last ? last.querySelector('.stepper') : null;
+      const stepper = last ? last.querySelector('.rs-pills') : null;
       return {
         msgsScrollW: msgs.scrollWidth, msgsClientW: msgs.clientWidth,
         cardScrollW: last ? last.scrollWidth : -1, cardClientW: last ? last.clientWidth : -1,
         flexWrap: stepper ? getComputedStyle(stepper).flexWrap : 'none',
+        pillsInside: stepper ? stepper.scrollWidth <= stepper.clientWidth + 1 : false,
       };
     })()`);
-    check('row42-2 (row 48): at 1280x800 the chat column never scrolls sideways and the stepper is one line',
-      wrapWide.msgsScrollW <= wrapWide.msgsClientW + 1 && wrapWide.cardScrollW <= wrapWide.cardClientW + 1 && wrapWide.flexWrap === 'nowrap',
+    check('row42-2 (owner 2026-12-17): at 1280x800 the chat column never scrolls sideways and the stage pills fit the card',
+      wrapWide.msgsScrollW <= wrapWide.msgsClientW + 1 && wrapWide.cardScrollW <= wrapWide.cardClientW + 1 && wrapWide.pillsInside === true,
       JSON.stringify(wrapWide));
     await send('Emulation.setDeviceMetricsOverride', { width: 760, height: 800, deviceScaleFactor: 1, mobile: false }).catch(() => undefined);
     await sleep(400);
@@ -7514,19 +7536,16 @@ if (existsSync(APP_BIN)) {
     r42Sessions.push('verify-row42-unlabel');
     await sendComposerText('agent-r42-unlabel please list the folder five times.');
     const ulRun = await waitAgentRunFinal(30000);
-    const ulLabels = await evalJs(`(() => {
-      const cards = [...document.querySelectorAll('#messages .run-card')];
-      const last = cards[cards.length - 1];
-      return [...last.querySelectorAll('.s-label')].map((el) => el.textContent);
-    })()`);
+    // owner 2026-12-17: the calls are Trajectory rows named after the action
+    const ulLabels = ulRun.steps ?? [];
     // five tool calls against the four-step static plan. Row 48 part 8
     // (review F1): tool calls are never stepper items - the fifth turn folds
     // into the plan's last step, so the stepper shows the four plan labels
     // only (no tool name, no Step N); the calls live in the activity list
     // row 50 (owner addition 6): no static plan any more - the five calls of
     // one kind merge into ONE step named after the action
-    check('row42-1d (row 48, row 50-6): five list_files calls are one stepper item named after the action - no tool name, no Step N',
-      !ulRun.timeout && ulLabels.length === 1 && ulLabels[0] === 'Scan project files' && !ulLabels.some((t) => t === 'list_files') && !ulLabels.some((t) => /^Step \d+$/.test(t)),
+    check('row42-1d (owner 2026-12-17): five list_files calls are five Trajectory rows named after the action - no tool name, no Step N',
+      !ulRun.timeout && ulLabels.length === 5 && ulLabels.every((t) => t.startsWith('Listed')) && !ulLabels.some((t) => t === 'list_files') && !ulLabels.some((t) => /^Step \d+$/.test(t)),
       JSON.stringify({ timeout: ulRun.timeout, labels: ulLabels }));
 
     // ---- part 7: the diff colours in the approval card ----
@@ -7964,7 +7983,7 @@ if (existsSync(APP_BIN)) {
       if (btn && clicked < ${maxClicks}) { btn.click(); clicked += 1; await new Promise((r) => setTimeout(r, 400)); continue; }
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      if (last && !last.querySelector('.run-wait') && clicked >= ${maxClicks}) break;
+      if (last && (last.dataset.status !== 'running') && clicked >= ${maxClicks}) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     return clicked;
@@ -8921,9 +8940,9 @@ if (existsSync(APP_BIN)) {
       if (offBooted) await waitSeedVisible('verify-row44-offline', 10000, r44.evalJs);
       const off = await r44.evalJs(`(async () => {
         await new Promise((r) => setTimeout(r, 500));
-        // row 57 part 2: the one-session profile also shows the optional
-        // 'Try an example prompt' link, counted apart
-        const msgs = [...document.querySelectorAll('#messages .msg:not([data-role="try-example"])')];
+        // row 87 item 3: the 'Try an example prompt' link is gone, so every
+        // .msg counts (the offline empty state is the only one here)
+        const msgs = [...document.querySelectorAll('#messages .msg')];
         return {
           engineState: document.querySelector('#engineState')?.textContent ?? '',
           count: msgs.length,
@@ -10571,66 +10590,46 @@ try {
       ] });
       return true;
     })()`);
-    // open the settings and wait for the two cards
+    // open the settings and wait for the cards (owner 2026-12-17: the
+    // connection cards of Settings > AI; the Advanced list is gone). The
+    // Ollama-kind connection is shown by its own card, or by the Ollama
+    // engine card when the engine probe takes it for the running Ollama
+    // (row 82: an answering engine is its engine card); the keyed OpenAI
+    // fake always has its own card and carries the card checks below
     const r46Opened = await r46.evalJs(`(async () => {
       document.querySelector('#btnSettings').click();
       const pop = document.querySelector('#settingsPop');
-      for (let i = 0; i < 60; i++) {
+      const conn = () => !!pop.querySelector('[data-conn-card="manual:row46-conn"]') || /Running/.test(pop.querySelector('[data-engine-card="ollama"] [data-role="engine-state-badge"]')?.textContent ?? '');
+      for (let i = 0; i < 100; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        if (pop.querySelector('[data-conn-id="manual:row46-conn"]') && pop.querySelector('[data-conn-id="manual:row46-keyed"]')) return true;
+        if (conn() && pop.querySelector('[data-conn-card="manual:row46-keyed"]')) return true;
       }
-      return false;
+      return { cards: [...pop.querySelectorAll('[data-conn-card]')].map((c) => c.getAttribute('data-conn-card')), engines: [...pop.querySelectorAll('[data-engine-card]')].map((c) => c.getAttribute('data-engine-card') + ':' + (c.querySelector('[data-role="engine-line"]')?.textContent ?? '')) };
     })()`);
-    check('row46-1: the Connections section renders one card per endpoint', r46Opened === true);
-
-    // part 1: the live status in words - Online with the model count; row 49
-    // part 5 redesigned the card: dot + name, the muted status line, pencil
-    // and trash only - no badges, no URL row, no Copy
-    const r46Online = await r46.evalJs(`(async () => {
-      const pop = document.querySelector('#settingsPop');
-      const card = pop.querySelector('[data-conn-id="manual:row46-conn"]');
-      const status = () => card.querySelector('[data-role="conn-status"]')?.textContent ?? '';
-      for (let i = 0; i < 80; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        if (/^Online - 3 models$/.test(status())) break;
-      }
-      return {
-        status: status(),
-        dotOn: !!card.querySelector('.ep-dot.on'),
-        name: card.querySelector('.ep-name')?.textContent ?? '',
-        badges: card.querySelectorAll('.m-badge').length,
-        urlRow: !!card.querySelector('[data-role="conn-url"]'),
-        copy: !!card.querySelector('[data-role="conn-copy"]'),
-        edit: !!card.querySelector('[data-role="conn-edit"]'),
-        remove: !!card.querySelector('[data-role="conn-remove"]'),
-      };
-    })()`);
-    check('row49-5: the fake endpoint card shows Online - 3 models with the dot + name, Edit and Remove, and no badges, URL row or Copy',
-      r46Online.status === 'Online - 3 models' && r46Online.dotOn === true && r46Online.name === 'Row 46 conn'
-        && r46Online.badges === 0 && r46Online.urlRow === false && r46Online.copy === false
-        && r46Online.edit === true && r46Online.remove === true,
-      JSON.stringify(r46Online).slice(0, 300));
+    check('row46-1: Settings > AI shows both endpoints (the Ollama one as its card or as the running Ollama engine card)', r46Opened === true, JSON.stringify(r46Opened).slice(0, 500));
+    const R46_CARD = (id) => `#settingsPop [data-conn-card="${id}"]`;
+    const R46_CONN = 'manual:row46-keyed';
 
     // part 1: the keyless keyed endpoint is Offline with the 'key rejected'
     // reason (the probe sends the request without a key, the server 401s)
+    // (owner 2026-12-17: the AI card says 'not answering'; the reason shows
+    // on the Edit page's Test, checked below)
     const r46KeyedStatus = await r46.evalJs(`(async () => {
-      const pop = document.querySelector('#settingsPop');
-      const status = () => pop.querySelector('[data-conn-id="manual:row46-keyed"] [data-role="conn-status"]')?.textContent ?? '';
+      const status = () => document.querySelector('${R46_CARD('manual:row46-keyed')} [data-role="conn-line"]')?.textContent ?? '';
       for (let i = 0; i < 80; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        if (/^Offline - key rejected$/.test(status())) break;
+        if (/ · not answering(: .*)?$/.test(status())) break;
       }
       return status();
     })()`);
-    check('row46-1: the key-protected fake without the key shows Offline - key rejected', r46KeyedStatus === 'Offline - key rejected', r46KeyedStatus);
+    check('row46-1: the key-protected fake without the key reads not answering on its card', r46KeyedStatus.startsWith(`127.0.0.1:${r46Keyed.port} · not answering`), r46KeyedStatus);
 
     // part 1: Edit opens the row 49 part 5 wizard prefilled with the
     // endpoint; the keyless keyed endpoint answers 401 ('Key rejected') and
     // the key row shows itself; saving the key turns the card Online (the
     // probe sends it as Bearer) and closes the modal
     const r46Edited = await r46.evalJs(`(async () => {
-      const pop = document.querySelector('#settingsPop');
-      pop.querySelector('[data-conn-id="manual:row46-keyed"] [data-role="conn-edit"]').click();
+      document.querySelector('${R46_CARD('manual:row46-keyed')} [data-act="edit-conn"]').click();
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 60 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       const title = document.querySelector('#connWizardTitle')?.textContent ?? '';
@@ -10648,28 +10647,48 @@ try {
       if (keyInput) keyInput.value = ${JSON.stringify(r46Key)};
       // row 58 part 4: the one Save tests with the typed key (it passes) and saves
       document.querySelector('#cwSave').click();
-      const status = () => pop.querySelector('[data-conn-id="manual:row46-keyed"] [data-role="conn-status"]')?.textContent ?? '';
-      for (let i = 0; i < 100; i++) {
+      const status = () => document.querySelector('${R46_CARD('manual:row46-keyed')} [data-role="conn-line"]')?.textContent ?? '';
+      for (let i = 0; i < 150; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        if (/^Online - 1 model$/.test(status())) break;
+        if (/ · reachable/.test(status())) break;
       }
       return { title, urlVal, labelVal, testLine, keyShown, status: status(), modalClosed: !modal.classList.contains('open') };
     })()`);
-    check('row49-5: Edit opens the wizard prefilled; Test shows Key rejected, the key row appears, saving the key turns the card Online - 1 model and closes the modal',
+    check('row49-5: Edit opens the page prefilled; Test shows Key rejected, the key row appears, saving the key makes the card reachable and closes the page',
       r46Edited.title === 'Edit Row 46 keyed' && r46Edited.urlVal === `http://127.0.0.1:${r46Keyed.port}` && r46Edited.labelVal === 'Row 46 keyed'
         && r46Edited.testLine.includes('Key rejected') && r46Edited.keyShown === true
-        && r46Edited.status === 'Online - 1 model' && r46Edited.modalClosed === true,
+        && /^127\.0\.0\.1:\d+ · reachable/.test(r46Edited.status) && r46Edited.modalClosed === true,
       JSON.stringify(r46Edited).slice(0, 300));
+
+    // owner 2026-12-17: the card line reads '<host:port> · reachable ·
+    // <first model>' (the engine probe's view); the name and Edit only - no
+    // In use badge, no URL row, no Copy, no Remove (Remove is on the Edit page)
+    const r46Online = await r46.evalJs(`(() => {
+      const c = document.querySelector('${R46_CARD(R46_CONN)}');
+      return {
+        status: c?.querySelector('[data-role="conn-line"]')?.textContent ?? '',
+        name: c?.querySelector('.st-name')?.textContent.trim() ?? '',
+        badges: c ? c.querySelectorAll('.m-badge, [data-role="conn-in-use"]').length : -1,
+        urlRow: !!c?.querySelector('[data-role="conn-url"]'),
+        copy: !!c?.querySelector('[data-role="conn-copy"]'),
+        edit: !!c?.querySelector('[data-act="edit-conn"]'),
+        remove: !!c?.querySelector('[data-role="conn-remove"]'),
+      };
+    })()`);
+    check('row49-5 + owner 2026-12-17: the endpoint card reads <host:port> · reachable · <model> with the name and Edit, no badges, URL row, Copy or Remove',
+      new RegExp(`^127\\.0\\.0\\.1:${r46Keyed.port} · reachable · \\S+`).test(r46Online.status) && r46Online.name === 'Row 46 keyed'
+        && r46Online.badges === 0 && r46Online.urlRow === false && r46Online.copy === false
+        && r46Online.edit === true && r46Online.remove === false,
+      JSON.stringify(r46Online).slice(0, 300));
 
     // row 49 part 3: the Copy button is gone with the card's URL row (part 5);
     // the URL stays selectable - the Edit wizard's address is a real input
     // holding the full URL
     const r46Url = await r46.evalJs(`(async () => {
-      const pop = document.querySelector('#settingsPop');
-      const card = pop.querySelector('[data-conn-id="manual:row46-conn"]');
+      const card = document.querySelector('${R46_CARD(R46_CONN)}');
       const copyGone = !card.querySelector('[data-role="conn-copy"]');
       const urlRowGone = !card.querySelector('[data-role="conn-url"]');
-      card.querySelector('[data-role="conn-edit"]').click();
+      card.querySelector('[data-act="edit-conn"]').click();
       const modal = document.querySelector('#connWizardModal');
       for (let i = 0; i < 60 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
       const addr = document.querySelector('#cwAddress');
@@ -10680,7 +10699,7 @@ try {
     })()`);
     check('row49-3: the card has no Copy button and no URL row; the Edit wizard keeps the full URL in a selectable input',
       r46Url.copyGone === true && r46Url.urlRowGone === true && r46Url.info?.tag === 'INPUT'
-        && r46Url.info?.value === `http://127.0.0.1:${r46Ollama.port}` && r46Url.closed === true,
+        && r46Url.info?.value === `http://127.0.0.1:${r46Keyed.port}` && r46Url.closed === true,
       JSON.stringify(r46Url).slice(0, 250));
 
     // row 49 part 5: 'default model' leaves the settings page - the model is
@@ -10693,30 +10712,28 @@ try {
       r46Dropdown.dropdownGone === true, JSON.stringify(r46Dropdown));
 
     // part 2: the per-model editor - the Precise chip activates and shows its
-    // values under Advanced, editing one field flips it to Custom with the
-    // 'Saved' mark
+    // values, editing one field flips it to Custom with the 'Saved' mark.
+    // Owner 2026-12-17: on the connection's Edit page (#connEditModels); no
+    // header, every field shown, the Saved mark on the model's row
     const r46Editor = await r46.evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
-      // row 49 part 5: the card itself is the toggle (the old
-      // [data-role="conn-models"] button is gone)
-      const cardEl = pop.querySelector('[data-conn-id="manual:row46-conn"]');
-      if (!cardEl.querySelector('[data-role="conn-models-panel"]')) cardEl.querySelector('[data-role="conn-head"]').click();
+      if (!document.querySelector('#connWizardModal').classList.contains('open')) document.querySelector('${R46_CARD(R46_CONN)} [data-act="edit-conn"]').click();
       // the manual endpoint's models reach engine.models on the next engine
       // probe (the 5 s refresh interval), so the rows can take a few seconds
       // to render; poll for them instead of a fixed sleep
       let firstRow = null;
       for (let i = 0; i < 100 && firstRow === null; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        firstRow = pop.querySelector('[data-conn-id="manual:row46-conn"] [data-role="conn-models-panel"] [data-model-key]');
+        firstRow = pop.querySelector('#connEditModels [data-role="conn-models-panel"] .ep-row[data-model-key]');
       }
-      if (firstRow === null) return { error: 'no model rows appeared under the card' };
+      if (firstRow === null) return { error: 'no model rows appeared on the Edit page' };
       const modelKey = firstRow.getAttribute('data-model-key');
       firstRow.querySelector('[data-role="model-edit"]').click();
       await new Promise((r) => setTimeout(r, 250));
       const ed = () => pop.querySelector('[data-role="model-editor"][data-model-key="' + modelKey + '"]');
-      const head = ed().querySelector('[data-role="mc-head"]');
+      const head = !!ed()?.querySelector('[data-role="mc-head"]');
       const savedVisible = () => {
-        const s = ed()?.querySelector('[data-role="mc-saved"]');
+        const s = pop.querySelector('.ep-row[data-model-key="' + modelKey + '"] [data-role="mc-saved"]');
         return !!s && s.style.display !== 'none';
       };
       // the Precise chip activates; poll until the save re-rendered the chips
@@ -10724,14 +10741,14 @@ try {
       let preciseActive = false;
       for (let i = 0; i < 50 && !preciseActive; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        preciseActive = ed()?.querySelector('[data-preset="precise"]')?.classList.contains('primary') === true;
+        // owner 2026-12-17: the chips use the form's styles (the active one is .on)
+        preciseActive = ed()?.querySelector('[data-preset="precise"]')?.classList.contains('on') === true;
       }
       const afterPreset = {
         active: preciseActive,
         pressed: ed()?.querySelector('[data-preset="precise"]')?.getAttribute('aria-pressed') ?? '',
       };
-      // its values show under Advanced (the disclosure re-renders synchronously)
-      ed().querySelector('[data-role="mc-advanced"]').click();
+      // its values show in the fields (no Advanced toggle any more)
       let values = { temperature: '', topP: '' };
       for (let i = 0; i < 50; i++) {
         await new Promise((r) => setTimeout(r, 100));
@@ -10747,14 +10764,14 @@ try {
       let custom = false, saved = false;
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        custom = ed()?.querySelector('[data-preset="custom"]')?.classList.contains('primary') === true;
+        custom = ed()?.querySelector('[data-preset="custom"]')?.classList.contains('on') === true;
         saved = savedVisible();
         if (custom && saved) break;
       }
-      return { modelKey, headBadge: head.querySelector('.m-badge')?.textContent ?? '', afterPreset, values, custom, saved };
+      return { modelKey, head, afterPreset, values, custom, saved };
     })()`);
-    check('row46-2: the Precise chip activates, its values show under Advanced, editing one field flips it to Custom with the Saved mark',
-      r46Editor.headBadge === 'Row 46 conn'
+    check('row46-2: on the Edit page the Precise chip activates, its values show, editing one field flips it to Custom with the Saved mark',
+      r46Editor.head === false
         && r46Editor.afterPreset.active === true && r46Editor.afterPreset.pressed === 'true'
         && r46Editor.values.temperature === '0.2' && r46Editor.values.topP === '0.9'
         && r46Editor.custom === true && r46Editor.saved === true,
@@ -10768,13 +10785,12 @@ try {
       document.querySelector('#btnSettings').click();
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        if (pop.querySelector('[data-conn-id="manual:row46-conn"] [data-role="conn-models-panel"]')) break;
+        if (!document.querySelector('#connWizardModal').classList.contains('open')) document.querySelector('${R46_CARD(R46_CONN)} [data-act="edit-conn"]')?.click();
+        if (pop.querySelector('#connEditModels [data-role="model-editor"]')) break;
       }
       // the editor state survives the close/reopen (renderer module state)
-      const ed = pop.querySelector('[data-role="model-editor"]');
+      const ed = pop.querySelector('#connEditModels [data-role="model-editor"]');
       if (!ed) return { temperature: '', topP: '' };
-      const adv = ed.querySelector('[data-role="mc-advanced"]');
-      if (adv && adv.getAttribute('aria-expanded') !== 'true') { adv.click(); await new Promise((r) => setTimeout(r, 200)); }
       return {
         temperature: ed.querySelector('[data-field="temperature"]')?.value ?? '',
         topP: ed.querySelector('[data-field="topP"]')?.value ?? '',
@@ -10906,18 +10922,19 @@ try {
       const pop = document.querySelector('#settingsPop');
       if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
       let last = null;
-      for (let i = 0; i < 60; i++) {
+      // the part-5 reload left the AI main page; the Edit page is closed
+      if (document.querySelector('#connWizardModal').classList.contains('open')) document.querySelector('#connWizardBack')?.click();
+      for (let i = 0; i < 100; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        const card = pop.querySelector('[data-conn-id="manual:row46-conn"] [data-role="conn-status"]');
+        const card = document.querySelector('${R46_CARD(R46_CONN)} [data-role="conn-line"]');
         if (card) last = card.textContent ?? '';
-        // row 49 part 5: the muted line reads 'Online - <first model> -
-        // <ctx>k context' once the models are loaded (row 46 pinned
-        // 'Online - 3 models', the count fallback shown before they arrive)
-        if (card && /^Online\\b/.test(card.textContent)) return { ok: true, text: last };
+        // owner 2026-12-17: the AI card line reads '<host:port> · reachable ·
+        // <first model>' once the probe sees it
+        if (card && / · reachable/.test(card.textContent)) return { ok: true, text: last };
       }
       return { ok: false, text: last };
     })()`);
-    check('row46-1: the settings reopen with the card Online again after the part-5 reload',
+    check('row46-1: the settings reopen with the card reachable again after the part-5 reload',
       r46Reopened?.ok === true, JSON.stringify(r46Reopened).slice(0, 200));
     // row 47 part 7: a per-model field being typed (no change/blur yet)
     // keeps its unsaved value and its focus when the Connections status
@@ -10929,22 +10946,19 @@ try {
     const r47DeadPort = await pickFreePort();
     const r47Draft = await r46.evalJs(`(async () => {
       const pop = document.querySelector('#settingsPop');
-      // row 83: the connections and the model editor live in AI > Advanced
-      document.querySelector('#aiAdvanced').open = true;
-      const card = () => pop.querySelector('[data-conn-id="manual:row46-conn"]');
-      // row 49 part 5: the card itself is the toggle
-      if (!card().querySelector('[data-role="conn-models-panel"]')) card().querySelector('[data-role="conn-head"]').click();
+      // owner 2026-12-17: the model editor lives on the connection's Edit
+      // page; the status refresh re-renders its models panel
+      if (!document.querySelector('#connWizardModal').classList.contains('open')) pop.querySelector('${R46_CARD(R46_CONN)} [data-act="edit-conn"]')?.click();
+      const card = () => pop.querySelector('#connEditModels [data-role="conn-models-panel"]');
       let firstRow = null;
       for (let i = 0; i < 100 && firstRow === null; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        firstRow = pop.querySelector('[data-conn-id="manual:row46-conn"] [data-role="conn-models-panel"] [data-model-key]');
+        firstRow = pop.querySelector('#connEditModels [data-role="conn-models-panel"] .ep-row[data-model-key]');
       }
       if (firstRow === null) return { error: 'no model rows' };
       const modelKey = firstRow.getAttribute('data-model-key');
       const ed = () => pop.querySelector('[data-role="model-editor"][data-model-key="' + modelKey + '"]');
       if (!ed()) { firstRow.querySelector('[data-role="model-edit"]').click(); await new Promise((r) => setTimeout(r, 250)); }
-      const adv = ed()?.querySelector('[data-role="mc-advanced"]');
-      if (adv && adv.getAttribute('aria-expanded') !== 'true') { adv.click(); await new Promise((r) => setTimeout(r, 250)); }
       const field = ed()?.querySelector('[data-field="temperature"]');
       if (!field) return { error: 'temperature field missing' };
       const savedBefore = field.value;
@@ -10974,21 +10988,24 @@ try {
       if (after) { after.value = savedBefore; after.blur(); }
       return out;
     })()`).catch((e) => ({ evalError: String(e).slice(0, 200) }));
-    check('row47-7: a settings field being typed keeps its unsaved value (and its focus) across the Connections status refresh',
+    check('row47-7: a settings field being typed keeps its unsaved value (and its focus) across the status refresh of the Edit page',
       r47Draft.rerendered === true && r47Draft.value === '0.61' && r47Draft.focused === true && r47Draft.savedBefore !== '0.61',
       JSON.stringify(r47Draft).slice(0, 300));
 
+    // owner 2026-12-17: the AI card follows the engine probe (5 s interval),
+    // not the 600 ms settings refresh; back on the AI main page first
+    await r46.evalJs(`(document.querySelector('#connWizardModal').classList.contains('open') && document.querySelector('#connWizardBack')?.click(), true)`).catch(() => undefined);
     const r46StopAt = Date.now();
-    await tracker.stopTracked('row46-fake');
+    await tracker.stopTracked('row46-keyed');
     let r46Offline = '';
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 150; i++) {
       await sleep(100);
-      try { r46Offline = await r46.evalJs(`document.querySelector('#settingsPop [data-conn-id="manual:row46-conn"] [data-role="conn-status"]')?.textContent ?? ''`); } catch { break; }
-      if (/^Offline -/.test(r46Offline)) break;
+      try { r46Offline = await r46.evalJs(`document.querySelector('${R46_CARD(R46_CONN)} [data-role="conn-line"]')?.textContent ?? ''`); } catch { break; }
+      if (/ · not answering$/.test(r46Offline)) break;
     }
     const r46OfflineMs = Date.now() - r46StopAt;
-    check('row46-1: stopping the fake turns the card Offline within one refresh (600 ms interval)',
-      /^Offline - unreachable$/.test(r46Offline) && r46OfflineMs < 3000,
+    check('row46-1: stopping the fake makes its card say not answering within two engine probes',
+      / · not answering$/.test(r46Offline) && r46OfflineMs < 12000,
       JSON.stringify({ status: r46Offline, ms: r46OfflineMs }));
 
     r46.close();
@@ -11314,7 +11331,7 @@ if (existsSync(APP_BIN)) {
       while (performance.now() - t0 < 30000) {
         const cards = [...document.querySelectorAll('#messages .run-card')];
         const last = cards[cards.length - 1];
-        if (last && !last.querySelector('.run-wait')) return { done: true };
+        if (last && (last.dataset.status !== 'running')) return { done: true };
         const btn = [...(last ? last.querySelectorAll('button') : [])].find((b) => b.textContent === 'Approve');
         if (btn) btn.click();
         await new Promise((r) => setTimeout(r, 200));
@@ -11339,15 +11356,12 @@ if (existsSync(APP_BIN)) {
       // ('Reading f01.txt...', 'Updating...'); the finished summary ('Read 20')
       // never does.
       const root = document.querySelector('#messages');
+      // owner 2026-12-17: the card's one live line names the current call
       const readSum = () => {
         const cards = root.querySelectorAll('.run-card');
         const last = cards[cards.length - 1];
         if (!last) return '';
-        for (const b of last.querySelectorAll('.summary-box')) {
-          const s = b.firstElementChild ? b.firstElementChild.querySelector('span.mono') : null;
-          if (s) return (s.textContent ?? '').trim();
-        }
-        return '';
+        return (last.querySelector('.run-live .run-wait')?.textContent ?? '').trim();
       };
       let found = false;
       let sample = '';
@@ -11356,7 +11370,8 @@ if (existsSync(APP_BIN)) {
         fires += 1;
         if (found) return;
         const t = readSum();
-        if (t.endsWith('...')) { found = true; sample = t; }
+        // the live line reads '<Verb> <file>... <elapsed>' for a running call
+        if (/\\.\\.\\. \\d/.test(t) && !/^(Reading your request|Writing|No answer yet|Waiting)/.test(t)) { found = true; sample = t; }
       });
       obs.observe(root, { childList: true, subtree: true, characterData: true });
       const t0 = performance.now();
@@ -11374,42 +11389,20 @@ if (existsSync(APP_BIN)) {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
       if (!last) return { none: true };
-      const steps = [...last.querySelectorAll('.s-step')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim());
-      const actBox = [...last.querySelectorAll('.summary-box')].find((b) => b.firstElementChild?.querySelector('span.mono'));
-      const sumText = actBox?.firstElementChild.querySelector('span.mono')?.textContent ?? '';
+      // owner 2026-12-17: four stage pills on the card; the calls are in the Trajectory
+      const steps = [...last.querySelectorAll('.rs-pill')].map((s) => s.textContent.replace(/\\s+/g, ' ').trim());
       return {
         steps,
         stepCount: steps.length,
-        sumText,
         text: last.textContent,
-        actRows: last.querySelectorAll('.act.etab').length,
       };
     })()`);
-    check('V48c (part 8): the stepper carries the plan steps only (3), not the 21 tool turns',
-      manyDom.stepCount === 3, JSON.stringify(manyDom.steps));
-    check('V48c (part 8): one collapsed summary line counts the calls (Read 20)',
-      /Read 20/.test(manyDom.sumText ?? ''), JSON.stringify({ sumText: manyDom.sumText }));
+    check('V48c (owner 2026-12-17): the card carries the four stage pills, not the 21 tool turns',
+      manyDom.stepCount === 4, JSON.stringify(manyDom.steps));
     check('V48c (part 8): no Step N label anywhere on the card',
       !/Step\\s*\\d/i.test(manyDom.text ?? ''), JSON.stringify({ text: String(manyDom.text).slice(0, 120) }));
-    await evalJs(`(() => {
-      const cards = [...document.querySelectorAll('#messages .run-card')];
-      const last = cards[cards.length - 1];
-      const actBox = [...last.querySelectorAll('.summary-box')].find((b) => b.firstElementChild?.querySelector('span.mono'));
-      const head = actBox?.firstElementChild;
-      if (head) head.click();
-      return !!head;
-    })()`);
-    await sleep(300);
-    const manyExpanded = await evalJs(`(() => {
-      const cards = [...document.querySelectorAll('#messages .run-card')];
-      const last = cards[cards.length - 1];
-      return {
-        rows: last.querySelectorAll('.act.etab').length,
-        labels: [...last.querySelectorAll('.act.etab .etab-name')].slice(0, 3).map((n) => n.textContent),
-      };
-    })()`);
-    check('V48c (part 8): expanded, the card shows one row per call (20)',
-      manyExpanded.rows === 20, JSON.stringify(manyExpanded).slice(0, 200));
+    check('V48c (owner 2026-12-17): the Trajectory shows one row per read (20)',
+      (manyRun.steps ?? []).filter((t) => /^Read /.test(t)).length === 20, JSON.stringify(manyRun.steps ?? []).slice(0, 200));
 
     // ---- V48d: files changed + the recovered error (part 9, R51) ----
     await sendComposerText('agent-files-v48 edit the two files please');
@@ -11449,20 +11442,15 @@ if (existsSync(APP_BIN)) {
       (fcDom.notes ?? []).length === 0, JSON.stringify(fcDom.notes));
 
     // the failed edit lives on its activity row (red), never as a banner
-    await evalJs(`(() => {
-      const cards = [...document.querySelectorAll('#messages .run-card')];
-      const last = cards[cards.length - 1];
-      const actBox = [...last.querySelectorAll('.summary-box')].find((b) => b.firstElementChild?.querySelector('span.mono'));
-      const head = actBox?.firstElementChild;
-      if (head) head.click();
-      return !!head;
-    })()`);
-    await sleep(300);
+    // (owner 2026-12-17: the rows are in the Trajectory tab)
     const actDom = await evalJs(`(() => {
       const cards = [...document.querySelectorAll('#messages .run-card')];
       const last = cards[cards.length - 1];
-      const actBox = [...last.querySelectorAll('.summary-box')].find((b) => b.firstElementChild?.querySelector('span.mono'));
-      const rows = [...(actBox ? actBox.querySelectorAll('.act.etab') : [])];
+      const wasTab = document.querySelector('#rightTabs .r-tab.on')?.dataset.rtab ?? 'explorer';
+      document.querySelector('#rightTabs [data-rtab="trajectory"]')?.click();
+      const group = [...document.querySelectorAll('#trajectoryList .traj-run')].find((g) => g.dataset.trajRun === last.dataset.msgId);
+      const rows = [...(group ? group.querySelectorAll('.act.etab') : [])];
+      rows[0]?.click();
       const probe = document.createElement('span');
       probe.style.color = 'var(--bad)';
       document.body.appendChild(probe);
@@ -11470,7 +11458,8 @@ if (existsSync(APP_BIN)) {
       probe.remove();
       const first = rows[0];
       const name = first?.querySelector('.etab-name');
-      const detail = first?.nextElementSibling?.textContent ?? '';
+      const detail = first?.parentElement?.textContent ?? '';
+      document.querySelector('#rightTabs [data-rtab="' + wasTab + '"]')?.click();
       return {
         rowCount: rows.length,
         firstColor: name ? getComputedStyle(name).color : '',
@@ -11652,7 +11641,7 @@ if (existsSync(APP_BIN)) {
         sendDisabled: sendBtn ? sendBtn.disabled : null,
         cardCount: cards.length,
         lastTitle: last ? last.querySelector('.run-title')?.textContent ?? '' : '',
-        lastHasStop: last ? !!last.querySelector('.run-wait') : false,
+        lastHasStop: last ? (last.dataset.status === 'running') : false,
       };
     })()`);
     check('V48f (part 10): the composer shows the Stop button while a run is active', stopBtnState.visible === true, JSON.stringify(stopBtnState));
@@ -11944,8 +11933,8 @@ if (existsSync(APP_BIN)) {
     check('V56a part 1: the run card header shows the purr mark + label, not the prompt; stats on the right',
       r56Card?.mark === true && r56Card.noTitle === true && r56Card.metaRight === true && r56Card.bubble === 1,
       JSON.stringify(r56Card));
-    check('V56a part 2 (local control): a loopback engine keeps tok/s, tokens and the GB figure',
-      r56Card?.speed === true && r56Card.tokens === '321' && r56Card.vram === true, JSON.stringify(r56Card));
+    check('V56a part 2 (local control, owner 2026-12-17): the card shows tok/s only, no token count, no GB figure',
+      r56Card?.speed === true && r56Card.tokens === '' && r56Card.vram === false, JSON.stringify(r56Card));
 
     // ---- part 11: the line after the list is its own paragraph ----
     const r56Md = await evalJs(`(() => {
@@ -12464,7 +12453,14 @@ if (existsSync(APP_BIN)) {
       // step 1: the Cloud group with its four tiles, 'Other' untouched
       await r51.evalJs(`document.querySelector('#btnSettings').click()`);
       await sleep(250);
-      await r51.evalJs(`document.querySelector('#btnAddConnection').click()`);
+      // owner 2026-12-17: Add a provider is the AI page's button (the AI
+      // menu item lands on the AI main page)
+      await r51.evalJs(`(async () => {
+        document.querySelector('#settingsPop .set-nav-item[data-section="ai"]')?.click();
+        for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+        document.querySelector('#aiAddProvider').click();
+        return true;
+      })()`);
       await sleep(300);
       const step1 = await r51.evalJs(`(() => {
         // row 83: the five tiles of Add a provider (four cloud + Other server)
@@ -12514,18 +12510,21 @@ if (existsSync(APP_BIN)) {
       // Save: the modal closes, the connection stores the documented root
       await r51.evalJs(`document.querySelector('#cwSave').click()`);
       await sleep(600);
-      // the card status comes from the endpoint-status refresh: poll it
+      // owner 2026-12-17: the Settings > AI card of a cloud connection reads
+      // 'Key saved · <model in use | N models>' once the probe lists its
+      // models (the engine tick): poll it
       let saved = { modalOpen: true, hasLabel: false, online: false };
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 30; i++) {
         saved = await r51.evalJs(`(() => {
           const modalOpen = document.querySelector('#connWizardModal')?.classList.contains('open') ?? false;
-          const pop = document.querySelector('#settingsPop')?.textContent ?? '';
-          return { modalOpen, hasLabel: pop.includes(${JSON.stringify(p.label)}), online: /Online/.test(pop) };
+          const card = [...document.querySelectorAll('#settingsPop [data-conn-card]')].find((c) => c.querySelector('.st-name')?.textContent.trim() === ${JSON.stringify(p.label)});
+          const line = card?.querySelector('[data-role="conn-line"]')?.textContent ?? '';
+          return { modalOpen, hasLabel: !!card, online: /^Key saved · /.test(line) && !/not answering|no models listed/.test(line), line };
         })()`);
         if (!saved.modalOpen && saved.hasLabel && saved.online) break;
         await sleep(500);
       }
-      check(`V51/${p.preset}: Save closes the wizard and the card shows Online`,
+      check(`V51/${p.preset}: Save closes the wizard and the card shows the key and its models`,
         !saved.modalOpen && saved.hasLabel && saved.online, JSON.stringify(saved));
       // The selection, the chat and the telemetry read ride the 5 s engine
       // tick: a probe tick that transiently loses the selected provider's
@@ -12553,7 +12552,9 @@ if (existsSync(APP_BIN)) {
         for (let i = 0; i < 24 && !picked; i++) {
           picked = await r51.evalJs(`(() => {
             const items = [...document.querySelectorAll('#modelList .m-item')];
-            const hit = items.find((el) => el.querySelector('.m-name')?.textContent === ${JSON.stringify(p.model)});
+            // owner 2026-12-17: the picker row shows the model's display name;
+            // its title is '<model id> on <connection>'
+            const hit = items.find((el) => el.querySelector('.m-name')?.textContent === ${JSON.stringify(p.model)} || (el.title ?? '').startsWith(${JSON.stringify(p.model + ' on ')}));
             if (hit) hit.click();
             return !!hit;
           })()`);
@@ -12701,9 +12702,9 @@ if (existsSync(APP_BIN)) {
           vram: !!meta?.querySelector('b[data-role="vram"]'), gbText: /GB/.test(meta?.textContent ?? '') };
       })()`);
     } catch { /* keep the last read */ }
-    check('V56a part 2: on a remote connection (cloud preset, online) the run card shows tok/s and tokens only, no GB figure',
+    check('V56a part 2: on a remote connection (cloud preset, online) the run card shows tok/s only, no GB figure',
       !r56Remote?.evalError && r56RemoteRead?.card === true && (r56RemoteRead.pill === 'online' || r56RemoteRead.pill === 'answering')
-        && r56RemoteRead.speed === true && r56RemoteRead.tokens === '77' && r56RemoteRead.vram === false && r56RemoteRead.gbText === false,
+        && r56RemoteRead.speed === true && r56RemoteRead.tokens === '' && r56RemoteRead.vram === false && r56RemoteRead.gbText === false,
       JSON.stringify({ seed: r56Remote, read: r56RemoteRead }));
     // a bad key: the wizard's Test path answers 'Key rejected'
     const badKey = await r51.evalJs(`(async () => window.purr.engine.testEndpoint({ baseUrl: 'https://api.anthropic.com', apiKey: 'purr-mk-401', preset: 'anthropic' }))()`);
@@ -12774,7 +12775,8 @@ if (existsSync(APP_BIN)) {
         let edit = null;
         for (let i = 0; i < 60 && !edit; i++) {
           await new Promise((r) => setTimeout(r, 100));
-          edit = pop.querySelector('[data-conn-id="manual:row57-keyed"] [data-role="conn-edit"]');
+          // owner 2026-12-17: the connection's Settings > AI card
+          edit = pop.querySelector('[data-conn-card="manual:row57-keyed"] [data-act="edit-conn"]');
         }
         if (!edit) return { error: 'no card' };
         edit.click();
@@ -12986,8 +12988,8 @@ if (existsSync(APP_BIN)) {
         for (let i = 0; i < 60 && !edit; i++) {
           await new Promise((r) => setTimeout(r, 100));
           pop.querySelector('.set-nav-item[data-section="ai"]')?.click();
-          const adv = document.querySelector('#aiAdvanced'); if (adv) adv.open = true;
-          edit = pop.querySelector('[data-conn-id="manual:row58-keyed"] [data-role="conn-edit"]');
+          // owner 2026-12-17: the connection's Settings > AI card
+          edit = pop.querySelector('[data-conn-card="manual:row58-keyed"] [data-act="edit-conn"]');
         }
         if (!edit) return false;
         edit.click();
@@ -13086,7 +13088,12 @@ if (existsSync(APP_BIN)) {
         JSON.stringify(good).slice(0, 300));
       // (d) the Add wizard keeps Back in its later step
       const add = await r58.evalJs(`(async () => {
-        document.querySelector('#btnAddConnection').click();
+        // owner 2026-12-17: Add a provider is the AI page's button
+        const popA = document.querySelector('#settingsPop');
+        if (!popA.classList.contains('open')) document.querySelector('#btnSettings').click();
+        popA.querySelector('.set-nav-item[data-section="ai"]')?.click();
+        for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+        document.querySelector('#aiAddProvider').click();
         const modal = document.querySelector('#connWizardModal');
         for (let i = 0; i < 40 && !modal.classList.contains('open'); i++) await new Promise((r) => setTimeout(r, 100));
         const step1Back = !!document.querySelector('#connWizardFoot [data-role="cw-back"]');

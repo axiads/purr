@@ -260,7 +260,7 @@ await check('58/2 source: Settings > Agent has the same three-way choice, no che
   const sv = src('src/renderer/src/settingsView.ts')
   assert.ok(/persist\(\{ \.\.\.settings, permMode: v \}/.test(sv))
   assert.ok(/on\('settings:changed'/.test(sv), 'the open settings do not follow the pill')
-  assert.ok(/permMode: 'auto-accept', maxStepsCode: 60/.test(sv))
+  assert.ok(/permMode: 'auto-accept', fetchUrls: true/.test(sv))
   // row 83: the segmented choice; Bypass on takes the .st-tab.on.warn style
   assert.ok(/btn\.classList\.toggle\('warn', on && bypass\)/.test(sv), 'Bypass is not in the warning colour in Settings')
   assert.ok(/\.st-tab\.on\.warn\{border-color:var\(--warn\);background:var\(--warn-soft\);color:var\(--warn\);\}/.test(html))

@@ -368,11 +368,15 @@ check('83: Add a provider shows OpenAI, Claude, DeepSeek, OpenRouter and Other s
   JSON.stringify(viaPicker.tiles) === JSON.stringify(['cloud-openai', 'cloud-anthropic', 'cloud-deepseek', 'cloud-openrouter', 'server'])
     && JSON.stringify(viaPicker.tileLabels) === JSON.stringify(['OpenAI', 'Claude', 'DeepSeek', 'OpenRouter', 'Other server']),
   JSON.stringify(viaPicker.tiles ?? viaPicker.evalError).slice(0, 200));
-check('49/5: the local tiles prefill the usual address and the first is auto-checked',
-  await evalJs(`(async () => {
+const localTiles = await evalJs(`(async () => {
     document.querySelector('#btnSettings').click();
     for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
-    document.querySelector('#btnAddConnection').click();
+    // owner 2026-12-17: '+ Add connection' left Advanced; the AI page's
+    // '+ Add a cloud provider or another server' opens the same page (the
+    // Add page step 1 has no Cancel, so the picker's visit may still be open)
+    if (document.querySelector('#connWizardModal')?.classList.contains('open')) document.querySelector('#connWizardBack')?.click();
+    for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('#aiAddProvider').click();
     for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
     document.querySelector('[data-tile="server"]').click();
     await new Promise((r) => setTimeout(r, 100));
@@ -386,8 +390,10 @@ check('49/5: the local tiles prefill the usual address and the first is auto-che
     document.querySelector('[data-role="cw-cancel"]')?.click();
     document.querySelector('#btnSettingsPopClose')?.click();
     return { firstActive, addr };
-  })()`).then((r) => r.firstActive === true && /^http:\/\/(localhost|127\.0\.0\.1):11434$/.test(r.addr))
-    .catch(() => false), '');
+  })()`).catch((e) => ({ evalError: String(e) }));
+check('49/5: the local tiles prefill the usual address and the first is auto-checked',
+  localTiles.firstActive === true && /^http:\/\/(localhost|127\.0\.0\.1):11434$/.test(localTiles.addr ?? ''),
+  JSON.stringify(localTiles).slice(0, 200));
 
 const viaSetup = await evalJs(`(async () => {
   document.querySelector('#modelPill').click();
@@ -490,7 +496,8 @@ check('49/14: the long-named project seeds', /ui-polish-a-very-long/.test(projAd
 const deadWizard = await evalJs(`(async () => {
   document.querySelector('#btnSettings').click();
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
-  document.querySelector('#btnAddConnection').click();
+  for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+  document.querySelector('#aiAddProvider').click();
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
   document.querySelector('[data-tile="server"]').click();
   document.querySelector('[data-tile="other"]').click();
@@ -548,24 +555,26 @@ const deadCard = await evalJs(`(async () => {
     await new Promise((r) => setTimeout(r, 100));
     if (document.querySelector('#settingsPop')?.classList.contains('open')) break;
   }
-  let card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('.ep-name')?.textContent === 'UI Dead');
+  // owner 2026-12-17: the Advanced connections list (Offline - <reason> +
+  // Retry) is gone; the connection's Settings > AI card says it is not
+  // answering (Retry stays in the model picker, checked above)
+  const find = () => [...document.querySelectorAll('#settingsPop [data-conn-card]')].find((c) => c.querySelector('.st-name')?.textContent.trim() === 'UI Dead');
+  let status = '';
   for (let i = 0; i < 40; i++) {
-    card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('.ep-name')?.textContent === 'UI Dead');
-    if (card?.querySelector('[data-role="conn-retry"]')) break;
+    status = find()?.querySelector('[data-role="conn-line"]')?.textContent ?? '';
+    if (/not answering/.test(status)) break;
     await new Promise((r) => setTimeout(r, 250));
   }
-  const status = card?.querySelector('[data-role="conn-status"]')?.textContent ?? '';
-  const retry = !!card?.querySelector('[data-role="conn-retry"]');
-  card?.querySelector('[data-role="conn-retry"]')?.click();
-  await new Promise((r) => setTimeout(r, 300));
+  const retry = !!find()?.querySelector('[data-role="conn-retry"]');
   document.querySelector('#btnSettingsPopClose')?.click();
   const api = window.purr;
   const cur = await api.settings.get();
   await api.settings.set({ ...cur, endpoints: cur.endpoints.filter((e) => e.id !== 'manual:uidead') });
   return { status, retry };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/1: the offline card shows Offline - <reason> with Retry',
-  /^Offline - (unreachable|timeout)$/.test(deadCard.status ?? '') && deadCard.retry === true,
+// owner 2026-12-17 (later): the card also names why (the endpoint status reason)
+check('49/1 (owner 2026-12-17): the offline connection\'s AI card says not answering, and why',
+  /^127\.0\.0\.1:\d+ · not answering(: .+)?$/.test(deadCard.status ?? '') && deadCard.status.startsWith(`127.0.0.1:${DEAD_ENDPOINT_PORT} · not answering`) && deadCard.retry === false,
   JSON.stringify(deadCard).slice(0, 200));
 
 /* ================= part 5: the wizard adds three connections ================= */
@@ -576,7 +585,8 @@ async function wizardTest(tileId, address, name, key = null) {
     const pop = document.querySelector('#settingsPop');
     if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
     for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (pop.classList.contains('open')) break; }
-    document.querySelector('#btnAddConnection').click();
+    for (let i = 0; i < 60 && !document.querySelector('#aiAddProvider'); i++) await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('#aiAddProvider').click();
     for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#connWizardModal')?.classList.contains('open')) break; }
     if (!'${tileId}'.startsWith('cloud-')) document.querySelector('[data-tile="server"]').click();
     document.querySelector('[data-tile="${tileId}"]').click();
@@ -625,45 +635,47 @@ check('49/2: the trailing /v1 is stripped on save and the endpoint persists',
 check('49/5 + 58/4: saving toasts Saved', /Saved/.test(loopSaved.toast ?? ''), JSON.stringify(loopSaved).slice(0, 200));
 
 const loopCard = await evalJs(`(async () => {
-  const fresh = () => [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('.ep-name')?.textContent === 'UI Loopback');
+  // owner 2026-12-17: the connection's card is its Settings > AI card (the
+  // Advanced list is gone); its models open on its Edit page
+  const pop = document.querySelector('#settingsPop');
+  if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
+  const fresh = () => [...document.querySelectorAll('#settingsPop [data-conn-card]')].find((c) => c.querySelector('.st-name')?.textContent.trim() === 'UI Loopback');
   let status = '';
   for (let i = 0; i < 40; i++) {
     // the card element is replaced by every re-render: re-query it
-    status = fresh()?.querySelector('[data-role="conn-status"]')?.textContent ?? '';
-    if (/Online - ui-polish-model - 262k context/.test(status)) break;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  // the card click expands the models list (the card element is replaced by
-  // every re-render, so the polling re-queries it)
-  fresh()?.querySelector('[data-role="conn-head"]')?.click();
-  let panelText = '';
-  for (let i = 0; i < 60; i++) {
-    panelText = fresh()?.querySelector('[data-role="conn-models-panel"]')?.textContent ?? '';
-    if (/ui-polish-model/.test(panelText)) break;
+    status = fresh()?.querySelector('[data-role="conn-line"]')?.textContent ?? '';
+    if (/reachable · ui-polish-model/.test(status)) break;
     await new Promise((r) => setTimeout(r, 500));
   }
   const target = fresh();
-  return {
-    status,
-    panelText,
-    urlRowGone: !target?.querySelector('[data-role="conn-url"]'),
-    copyGone: !target?.querySelector('.ep-copy') && ![...target.querySelectorAll('button')].some((b) => /copy/i.test(b.textContent ?? '')),
-    modelsBtnGone: ![...target.querySelectorAll('button')].some((b) => /models/i.test(b.textContent ?? '')),
-    delGone: !target?.querySelector('.ep-del'),
-    editBtn: !!target?.querySelector('[data-role="conn-edit"]'),
-    trashBtn: !!target?.querySelector('[data-role="conn-remove"]'),
-    nameTitle: target?.querySelector('.ep-name')?.getAttribute('title') ?? ''
+  const card = {
+    urlRowGone: !!target && !target.querySelector('[data-role="conn-url"]') && !target.textContent.includes('/loop'),
+    copyGone: !!target && !target.querySelector('.ep-copy') && ![...target.querySelectorAll('button')].some((b) => /copy/i.test(b.textContent ?? '')),
+    modelsBtnGone: !!target && ![...target.querySelectorAll('button')].some((b) => /models/i.test(b.textContent ?? '')),
+    delGone: !!target && !target.querySelector('.ep-del') && !target.querySelector('[data-role="conn-remove"]'),
+    editBtn: !!target?.querySelector('[data-act="edit-conn"]'),
+    name: target?.querySelector('.st-name')?.textContent.trim() ?? ''
   };
+  target?.querySelector('[data-act="edit-conn"]')?.click();
+  let panelText = '';
+  for (let i = 0; i < 60; i++) {
+    panelText = document.querySelector('#connEditModels [data-role="conn-models-panel"]')?.textContent ?? '';
+    if (/ui-polish-model/.test(panelText) && /262k context/.test(panelText)) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  document.querySelector('#connWizardBack')?.click();
+  return { status, panelText, ...card };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/5: the card status line reads Online - <model> - <context>',
-  loopCard.status === 'Online - ui-polish-model - 262k context', JSON.stringify(loopCard).slice(0, 220));
-check('49/5: the card click expands the models list', /ui-polish-model/.test(loopCard.panelText ?? ''), JSON.stringify(loopCard).slice(0, 220));
-check('49/3+5: no URL row, no Copy, no Models button, no old delete; pencil + trash only',
+check('49/5 (owner 2026-12-17): the AI card line reads <host:port> · reachable · <model>',
+  loopCard.status === `127.0.0.1:${fakePort} · reachable · ui-polish-model`, JSON.stringify(loopCard).slice(0, 220));
+check('49/5 (owner 2026-12-17): the Edit page lists the models with their context',
+  /ui-polish-model/.test(loopCard.panelText ?? '') && /262k context/.test(loopCard.panelText ?? ''), JSON.stringify(loopCard).slice(0, 220));
+check('49/3+5 (owner 2026-12-17): no URL row, no Copy, no Models button, no delete on the card; the pencil only',
   loopCard.urlRowGone === true && loopCard.copyGone === true && loopCard.modelsBtnGone === true
-    && loopCard.delGone === true && loopCard.editBtn === true && loopCard.trashBtn === true,
+    && loopCard.delGone === true && loopCard.editBtn === true,
   JSON.stringify(loopCard).slice(0, 240));
-check('49/3: the URL stays reachable - the card name carries the full label in its title',
-  loopCard.nameTitle === 'UI Loopback', JSON.stringify(loopCard).slice(0, 160));
+check('49/3: the card names the connection by its full label',
+  loopCard.name === 'UI Loopback', JSON.stringify(loopCard).slice(0, 160));
 
 const keyedNoKey = await wizardTest('other', KEYED_URL, 'UI Keyed');
 check('49/5 + 58/4: a wrong or missing key answers Key rejected (the Test link leaves the one Save as it is)',
@@ -724,19 +736,25 @@ const trashFlow = await evalJs(`(async () => {
   const api = window.purr;
   document.querySelector('#btnSettings').click();
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#settingsPop')?.classList.contains('open')) break; }
-  const find = () => [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('.ep-name')?.textContent === 'UI Keyed');
-  find()?.querySelector('[data-role="conn-remove"]')?.click();
-  for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#confirmModal')?.classList.contains('open')) break; }
-  const title = document.querySelector('#confirmTitle')?.textContent ?? '';
-  const text = document.querySelector('#confirmText')?.textContent ?? '';
-  const okLabel = document.querySelector('#confirmOk')?.textContent ?? '';
-  document.querySelector('#confirmCancel')?.click();
+  // owner 2026-12-17: no trash on the card; Remove connection sits on the
+  // connection's Edit page with an inline confirm (Delete / Keep)
+  const W = '#connWizardModal';
+  const wait = async (q) => { for (let i = 0; i < 30; i++) { if (document.querySelector(q)) return; await new Promise((r) => setTimeout(r, 100)); } };
+  const find = () => [...document.querySelectorAll('#settingsPop [data-conn-card]')].find((c) => c.querySelector('.st-name')?.textContent.trim() === 'UI Keyed');
+  find()?.querySelector('[data-act="edit-conn"]')?.click();
+  await wait(W + ' [data-role="cw-remove"]');
+  const title = document.querySelector(W + ' [data-role="cw-remove"]')?.textContent ?? '';
+  document.querySelector(W + ' [data-role="cw-remove"]')?.click();
+  await wait(W + ' [data-role="cw-remove-yes"]');
+  const text = document.querySelector(W + ' .st-confirm-text')?.textContent ?? '';
+  const okLabel = document.querySelector(W + ' [data-role="cw-remove-yes"]')?.textContent ?? '';
+  [...document.querySelectorAll(W + ' button')].find((b) => b.textContent === 'Keep')?.click();
   await new Promise((r) => setTimeout(r, 250));
-  const cancelled = !document.querySelector('#confirmModal')?.classList.contains('open');
+  const cancelled = !document.querySelector(W + ' [data-role="cw-remove-yes"]') && !!document.querySelector(W + ' [data-role="cw-remove"]');
   const stillThere = (await api.settings.get()).endpoints.some((e) => e.label === 'UI Keyed');
-  find()?.querySelector('[data-role="conn-remove"]')?.click();
-  for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); if (document.querySelector('#confirmModal')?.classList.contains('open')) break; }
-  document.querySelector('#confirmOk')?.click();
+  document.querySelector(W + ' [data-role="cw-remove"]')?.click();
+  await wait(W + ' [data-role="cw-remove-yes"]');
+  document.querySelector(W + ' [data-role="cw-remove-yes"]')?.click();
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 150));
     if (!(await api.settings.get()).endpoints.some((e) => e.label === 'UI Keyed')) break;
@@ -746,12 +764,12 @@ const trashFlow = await evalJs(`(async () => {
   document.querySelector('#btnSettingsPopClose')?.click();
   return { title, text, okLabel, cancelled, stillThere, gone, toast };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/4: the trash opens a confirmation modal with the row exact sentence',
-  trashFlow.title === 'Delete connection'
+check('49/4 (owner 2026-12-17): Remove connection on the Edit page asks inline with the row exact sentence',
+  trashFlow.title === 'Remove connection'
     && trashFlow.text === 'Delete connection "UI Keyed"? Its per-model settings are kept and come back if you add it again.'
     && trashFlow.okLabel === 'Delete',
   JSON.stringify(trashFlow).slice(0, 280));
-check('49/4: Cancel keeps the connection, Delete removes it and toasts',
+check('49/4: Keep keeps the connection, Delete removes it and toasts',
   trashFlow.cancelled === true && trashFlow.stillThere === true && trashFlow.gone === true
     && /Connection deleted: UI Keyed/.test(trashFlow.toast ?? ''),
   JSON.stringify(trashFlow).slice(0, 240));
@@ -824,7 +842,7 @@ const agentChecks = await evalJs(`(async () => {
   const questions = texts;
   return {
     oldStepsGone: !document.querySelector('#setMaxSteps'),
-    newSteps: !!document.querySelector('#setMaxStepsCode'),
+    newSteps: !document.querySelector('#setMaxStepsCode'),
     texts,
     questionCount: questions.length,
     questionsHaveExamples: questions.every((t) => t.length > 10),
@@ -833,7 +851,6 @@ const agentChecks = await evalJs(`(async () => {
 })()`).catch((e) => ({ evalError: String(e) }));
 // row 83: the mockup's words
 const helpWanted = [
-  'How many actions the agent may take in one task before it stops.',
   // row 58 part 2: the permission mode is global (the help text says so)
   'Applies to every session until you change it (also in the composer).',
   'Lets the agent open web pages and search.',
@@ -841,7 +858,7 @@ const helpWanted = [
   "Kept free for the model's answer; raise it if answers get cut off.",
   'How purr estimates tokens from characters (4 fits most English text; lower it for languages with many non-Latin characters).',
 ];
-check('49/6: one Max agent steps field bound to maxStepsCode', agentChecks.oldStepsGone === true && agentChecks.newSteps === true, JSON.stringify(agentChecks).slice(0, 160));
+check('49/6, owner 2026-12-17: no Max agent steps field (runs have no step limit)', agentChecks.oldStepsGone === true && agentChecks.newSteps === true, JSON.stringify(agentChecks).slice(0, 160));
 check('49/6: every help text is present, word for word',
   helpWanted.every((t) => (agentChecks.texts ?? []).includes(t)),
   JSON.stringify({ missing: helpWanted.filter((t) => !(agentChecks.texts ?? []).includes(t)) }).slice(0, 300));
@@ -853,7 +870,6 @@ const presetFlow = await evalJs(`(async () => {
   const read = () => ({
     // row 58 part 2: 'confirm' = the three-way choice shows Ask
     confirm: document.querySelector('#setPermModeRow [aria-checked="true"]')?.dataset.perm === 'ask',
-    steps: document.querySelector('#setMaxStepsCode')?.value ?? '',
     web: document.querySelector('#setFetchUrls')?.checked ?? null,
     state: document.querySelector('#agentPresetState')?.textContent ?? ''
   });
@@ -865,9 +881,10 @@ const presetFlow = await evalJs(`(async () => {
   document.querySelector('#presetAgentFast').click();
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Fast and autonomous') break; }
   const fast = read();
-  const steps = document.querySelector('#setMaxStepsCode');
-  steps.value = '33';
-  steps.dispatchEvent(new Event('change', { bubbles: true }));
+  // owner 2026-12-17: no step field; turning web off under Fast matches no preset
+  const web = document.querySelector('#setFetchUrls');
+  web.checked = false;
+  web.dispatchEvent(new Event('change', { bubbles: true }));
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); if (read().state === 'Custom') break; }
   const custom = read();
   document.querySelector('#presetAgentRecommended').click();
@@ -876,18 +893,18 @@ const presetFlow = await evalJs(`(async () => {
   return { initial, careful, toast, fast, custom, recommended };
 })()`).catch((e) => ({ evalError: String(e) }));
 check('49/6: the Recommended preset is the default state',
-  presetFlow.initial?.state === 'Recommended' && presetFlow.initial?.confirm === true && presetFlow.initial?.steps === '40' && presetFlow.initial?.web === true,
+  presetFlow.initial?.state === 'Recommended' && presetFlow.initial?.confirm === true && presetFlow.initial?.web === true,
   String(JSON.stringify(presetFlow.initial)).slice(0, 160));
-check('49/6: Careful sets confirm on, 20 steps, web off + toasts',
-  presetFlow.careful?.confirm === true && presetFlow.careful?.steps === '20' && presetFlow.careful?.web === false
+check('49/6: Careful sets confirm on, web off + toasts',
+  presetFlow.careful?.confirm === true && presetFlow.careful?.web === false
     && presetFlow.careful?.state === 'Careful' && /Preset applied: Careful/.test(presetFlow.toast ?? ''),
   JSON.stringify(presetFlow).slice(0, 240));
-check('49/6: Fast and autonomous sets confirm off, 60 steps, web on',
-  presetFlow.fast?.confirm === false && presetFlow.fast?.steps === '60' && presetFlow.fast?.web === true,
+check('49/6: Fast and autonomous sets confirm off, web on',
+  presetFlow.fast?.confirm === false && presetFlow.fast?.web === true,
   String(JSON.stringify(presetFlow.fast)).slice(0, 160));
-check('49/6: editing a field shows Custom', presetFlow.custom?.state === 'Custom' && presetFlow.custom?.steps === '33', String(JSON.stringify(presetFlow.custom)).slice(0, 160));
+check('49/6: editing a field shows Custom', presetFlow.custom?.state === 'Custom' && presetFlow.custom?.web === false, String(JSON.stringify(presetFlow.custom)).slice(0, 160));
 check('49/6: Recommended restores the default mapping',
-  presetFlow.recommended?.confirm === true && presetFlow.recommended?.steps === '40' && presetFlow.recommended?.web === true,
+  presetFlow.recommended?.confirm === true && presetFlow.recommended?.web === true,
   String(JSON.stringify(presetFlow.recommended)).slice(0, 160));
 
 const advancedFlow = await evalJs(`(async () => {

@@ -27,6 +27,7 @@ import type { Session } from './domains/workspace'
 // row 43 (explorer-editor) + row 45 part 4: the explorer tree, the internal
 // editor and the source-control panel (standalone modules of the workspace)
 import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSection } from './domains/workspace'
+import { initTrajectory } from './domains/chat'
 import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel, bootEngines } from './domains/providers'
 import { syncPermUI, syncThinkUI, renderMessages, renderActiveFiles, updateSendState, renderProcesses, scheduleComposerMeter, renderReasonMenu, setStopUi, startProcessesPoll } from './domains/chat'
 import { leaveExpandedCanvas, renderArtifactsList, setRightView, canvasViewOpen, canvasExpanded, applyCanvasViewport } from './domains/canvas'
@@ -145,6 +146,8 @@ async function boot(): Promise<void> {
   // row 34 (A4): the persisted right-panel width and its drag handle
   applyRightPanelWidth(settings.rightPanelWidth)
   initRightPanelDrag()
+  // owner 2026-12-17: the right panel's Explorer / Trajectory tabs
+  initTrajectory()
   // row 47 part 4: the persisted editor/chat ratio and its divider
   setEditorSplitRatio(settings.editorSplitRatio ?? null)
   initSplitDivider()
@@ -211,8 +214,8 @@ async function boot(): Promise<void> {
     }))
   } else {
     // row 57 part 2 (owner decision 2026-12-16): a fresh profile starts
-    // clean - one empty session, no demo sessions; the empty chat offers
-    // the optional 'Try an example prompt' link (fills, never sends)
+    // clean - one empty session, no demo sessions. Row 87 item 3 removed
+    // the optional 'Try an example prompt' link the empty chat used to offer
     const first = newSession()
     state.currentId = first.id
   }

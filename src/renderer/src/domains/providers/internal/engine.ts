@@ -60,7 +60,7 @@ export async function refreshEngineStatus(): Promise<void> {
     if (st.vramTotalGb) engine.vramTotalGb = st.vramTotalGb
     const sel = selectedModel()
     // row 83: the model of the engine purr manages stays selected while that
-    // engine is off ("Selected model (not running)", Turn on <engine>);
+    // engine is off (its engine card and the chat say so, with Start);
     // purr never jumps to another connection behind the user's back
     const managedId = settings.managedEngine ? `purr:${settings.managedEngine.engine}` : null
     const keepManaged = !!engine.selected && managedId !== null && engine.selectedProvider === managedId

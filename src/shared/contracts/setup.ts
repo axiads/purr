@@ -165,7 +165,10 @@ export interface SetupProgress {
  */
 export interface OptimizeFinding {
   /** stable kind id; the panel lists one finding per kind per model */
-  kind: 'partial-offload' | 'small-context' | 'flash-attention' | 'faster-engine' | 'drafting-off' | 'model-too-large'
+  kind:
+    | 'partial-offload' | 'small-context' | 'flash-attention' | 'faster-engine' | 'drafting-off' | 'model-too-large'
+    // Strata / Basalt offload (setup/internal/offload.ts)
+    | 'low-vram' | 'experts-on-ssd' | 'kv-limit'
   /** the finding in plain words, the expected gain included only with a basis */
   text: string
   /** the exact step for an engine purr does not manage (the env var, flag or
@@ -174,6 +177,10 @@ export interface OptimizeFinding {
   step?: { label: string; copyText: string; source: string }
   /** true when 'Apply' on an engine purr manages fixes this finding */
   apply?: boolean
+  /** the per-model launch settings 'Apply' saves (setup:tuning:set, the
+   *  whole override set: what is saved now plus this change) before the
+   *  engine restarts with them; absent: Apply is the row 70 auto-tune */
+  tune?: { engine: EngineId; modelId: string; overrides: Record<string, string> }
 }
 
 /** Row 76: the 'Switch model' offer - the row 71 recommendation for this
@@ -213,6 +220,9 @@ export interface OptimizeEngineEntry {
   note?: string
   /** row 82: the model the engine serves now, as the engine names it */
   loadedModel?: string
+  /** Strata / Basalt: where the model's experts are, drafting and speed,
+   *  one plain line of what the engine reported (offload.ts offloadSummary) */
+  offloadSummary?: string
 }
 
 /** Row 76: the whole report the Optimize panels render from. */
@@ -312,6 +322,33 @@ export interface LocalModelInfo {
   removeNote?: string
   /** row 82: the file or tag Remove deletes, named in the confirmation */
   fileName?: string
+  /** row 86: Strata's on-disk inventory reports this pack's files
+   *  incomplete (component_status other than 'present'): the row shows
+   *  'Incomplete' and offers no start */
+  incomplete?: boolean
+  /** row 86: the files Strata reports missing, named in the row's tooltip */
+  missingComponents?: string[]
+  /** owner 2026-12-17: Strata's inventory lists this model (purr can start
+      it by its run config and delete it by the inspect plan) */
+  installedByStrata?: boolean
+  /** owner 2026-12-17: how Strata's own run config runs a model it set up
+      (read-only; strata serve --config uses it as it is) */
+  runConfig?: StrataRunConfigView
+}
+
+/** The launch values of a Strata run config (strata-<id>.json, written by
+    Strata's setup): its engine args and its MTP keys (docs/SETTINGS.md). */
+export interface StrataRunConfigView {
+  file: string
+  /** what the user changed in purr (setup:tuning:set for strata:<id>):
+      context, kv, mtp (on/off), spec (MTP tokens); purr starts the model
+      from a copy of the run config with these applied */
+  overrides?: Record<string, string>
+  context?: number
+  kv?: string
+  spec?: number
+  mtp?: string
+  drafting?: string
 }
 
 /**

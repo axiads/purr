@@ -1,5 +1,6 @@
 /* Refactor C2: the default launch command per engine (section 5), moved verbatim from runner.ts. */
-import { relative } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 
 /* ================= comanda implicita per motor (§5) ================= */
 
@@ -140,13 +141,60 @@ export function strataLaunchCommand(
       ...(t?.drafting ? ['--drafting', t.drafting] : []),
       ...(t?.mtp ? ['--mtp', t.mtp] : []),
     ],
-    env: {},
+    env: strataPythonEnv(binary),
+  }
+}
+
+/**
+ * Owner 2026-12-17: the Python a Strata CLI runs on. Its bin/strata looks
+ * for $STRATA_PYTHON, then <install>/python/bin/python3 (the private runtime
+ * of a release), then a Python on PATH - a source checkout keeps its packages
+ * in <install>/.venv (Strata README and docs: `terminal/.venv/bin/python
+ * terminal/serve/server.py ...`), which the script never looks at, so the
+ * server failed with 'the interpreter /usr/bin/python3 is missing packages'.
+ * When the user set no STRATA_PYTHON and the install has no private runtime
+ * but has a .venv, purr names that .venv (the documented override).
+ */
+export function strataPythonEnv(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  if (env['STRATA_PYTHON']) return {}
+  // ~/.local/bin/strata is a link into the install: its folder is the one
+  // that holds python/ or .venv
+  let real = binary
+  try { real = realpathSync(binary) } catch { /* a missing binary keeps its path */ }
+  const root = dirname(dirname(real))
+  const win = platform === 'win32'
+  const privateRuntime = win ? join(root, 'python', 'python.exe') : join(root, 'python', 'bin', 'python3')
+  if (existsSync(privateRuntime)) return {}
+  const venv = win ? join(root, '.venv', 'Scripts', 'python.exe') : join(root, '.venv', 'bin', 'python')
+  return existsSync(venv) ? { STRATA_PYTHON: venv } : {}
+}
+
+/**
+ * Owner 2026-12-17: start a model Strata already has set up (one of
+ * `strata models list --installed`), by its run config, in the foreground:
+ * `strata serve --config <file> --host 127.0.0.1 --port <port>` (strata
+ * serve --help: '--profile CONFIG.json, --config CONFIG.json'; DETAILS.md:
+ * local only and without a key unless the config sets one). purr keeps the
+ * child; Stop ends it (SIGTERM drains, docs/DEVELOPER_INTEGRATION_HANDOFF.md).
+ */
+export function strataServeCommand(
+  binary: string,
+  opts: { config: string; port: number },
+): { binary: string; args: string[]; env: Record<string, string> } {
+  return {
+    binary,
+    args: ['serve', '--config', opts.config, '--host', '127.0.0.1', '--port', String(opts.port)],
+    env: strataPythonEnv(binary),
   }
 }
 
 /** §5 (row 20): stop = `strata launch --stop`, doar pentru un Strata pornit de purr. */
 export function strataStopCommand(binary: string): { binary: string; args: string[]; env: Record<string, string> } {
-  return { binary, args: ['launch', '--stop'], env: {} }
+  return { binary, args: ['launch', '--stop'], env: strataPythonEnv(binary) }
 }
 
 /**

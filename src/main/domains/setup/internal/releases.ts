@@ -273,13 +273,16 @@ function pickOllama(assets: ReleaseAsset[], hardware: HardwareReport): PickedBui
   const arch = arm ? 'arm64' : 'amd64'
   const os = hardware.platform === 'win32' ? 'windows' : 'linux'
   const ext = os === 'windows' ? 'zip' : 'tar.zst'
-  const name = `ollama-${os}-${arch}${amd ? '-rocm' : ''}.${ext}`
-  const asset = withDigest(
-    assets.find((a) => a.name === name) ?? null,
-    'ollama',
-    amd ? `${os}-${arch} + AMD ROCm` : `${os}-${arch}`,
-  )
-  return { assets: [asset], description: amd ? `${os}-${arch} + AMD ROCm` : `${os}-${arch}` }
+  const description = amd ? `${os}-${arch} + AMD ROCm` : `${os}-${arch}`
+  // the base archive holds the ollama binary; on an AMD GPU the ROCm archive
+  // is an add-on extracted over it ('also download and extract the
+  // additional ROCm package', docs.ollama.com/linux; 'extract additional
+  // packages into the same directory', docs.ollama.com/windows) - alone it
+  // has no binary
+  const base = withDigest(assets.find((a) => a.name === `ollama-${os}-${arch}.${ext}`) ?? null, 'ollama', description)
+  if (!amd) return { assets: [base], description }
+  const rocm = withDigest(assets.find((a) => a.name === `ollama-${os}-${arch}-rocm.${ext}`) ?? null, 'ollama', description)
+  return { assets: [base, rocm], description }
 }
 
 function pickLlamacpp(assets: ReleaseAsset[], hardware: HardwareReport): PickedBuild {

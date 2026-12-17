@@ -2,16 +2,18 @@
    Purr - row 83: Settings > AI, 1:1 with the owner's approved
    mockup. One section replaces "Connections" and the
    "Engines & models" manager:
-   - Now using: the model in use, where it runs, its context and
-     measured speed, Ready / Off / Loading N%; with its engine off,
-     "Selected model (not running)" and Turn on <engine>;
+   - no 'Now using' card and no Change model button (owner,
+     2026-12-17; the models page opens from '+ Get more models'):
+     the engine card says In use / Loading / Did not start, so the
+     card only repeated it;
    - On this computer: one card per installed engine (official
      logo, On/Off switch, Optimize, Settings, Log) with that
      engine's installed models (In use / Use with its loading /
      delete with an inline confirm), "+ Get more models", "+ Add an
      engine on this computer"; local servers purr found;
    - Cloud and other computers: the saved connections (status +
-     Edit, In use), "+ Add a cloud provider or another server";
+     Edit; no In use badge there, owner 2026-12-17), "+ Add a cloud
+     provider or another server";
    - the pages: Change model (with the search seam of row 84), Add
      an engine (Recommended, Other options, the install with Step N
      of 3), engine Settings (Simple + Edit as text), Optimize.
@@ -24,18 +26,19 @@ import type {
   Recommendation, SetupProbeResult, SetupProgress, TooLargeOption,
 } from '../../shared/contracts/types'
 import type { ModelMeta, ProviderInfo } from '../../shared/contracts/providers'
+import type { ModelDeletePlan } from '../../shared/contracts/types'
 import type { Settings } from '../../shared/settings'
 import { autoCoveredBySaved } from '../../shared/settings'
 import { engineRowButtons, isExternalEngine, isHfRepoId, EXTERNAL_TITLE, VLLM_START_HINT } from '../../shared/engineRow'
 import { formatSpeed, measuredSpeedLine, speedSourceTip } from '../../shared/speedText'
 import { providerLogo } from './providerLogos'
-import { ENGINE_LABELS, buildWizardPlan, engineHasModels, modelActions, type PlanStep } from './setupPlan'
+import { ENGINE_LABELS, buildWizardPlan, engineHasModels, incompleteTip, modelActions, type PlanStep } from './setupPlan'
 import { applyProgress, isTerminalPhase, newStepState, readyModelName, stepDisplay, type StepState } from './setupProgress'
 import { setupApi, searchModels, searchScopeText, engineAutostart, type ModelSearchView } from './backendSeams'
-import { buildCommandText, parseCommandText, PRIMARY_KEYS, fieldHelp, fieldTitle } from './engineCommandText'
+import { PRIMARY_KEYS, fieldHelp, fieldTitle } from './engineCommandText'
 import {
   engine as eng, selectModel, selectStartedEngine, refreshEngineStatus, ctlStatus, ctlProgress, ctlEngine, measuredSpeed,
-  noteMeasuredSpeed, startManaged, stopEngine, restartManaged,
+  noteMeasuredSpeed, startManaged, stopEngine, restartManaged, foreignStopToast,
 } from './domains/providers'
 import { on } from './shell'
 import { createDropdown } from './dropdown'
@@ -52,6 +55,9 @@ export interface AiDeps {
   openProvider(editId: string | null): void
   /** the settings modal is open (the timers and re-renders stop otherwise) */
   isOpen(): boolean
+  /** fills the open model's settings under its row on the engine card
+      (settingsView's per-model editor; owner 2026-12-17) */
+  renderEngineModels(): void
 }
 
 type Page = 'main' | 'models' | 'addEngine' | 'config' | 'optimize'
@@ -59,6 +65,17 @@ type Page = 'main' | 'models' | 'addEngine' | 'config' | 'optimize'
 const TRASH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>'
 const DOTS = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>'
 const MANAGED_IDS: EngineId[] = ['ollama', 'llamacpp', 'strata', 'basalt', 'vllm']
+/** owner 2026-12-17: the engine card's actions as icons (tooltip + label for
+    screen readers): Optimize a gauge, Settings sliders, Log a terminal */
+const ICON_OPTIMIZE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 17a9 9 0 1 1 17 0"/><path d="M12 13l4.5-4.5"/><circle cx="12" cy="13" r="1.4"/></svg>'
+const ICON_SETTINGS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>'
+const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+const ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+const ICON_START = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg>'
+const ICON_STOP = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+const ICON_RESTART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>'
+const ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>'
+const ICON_LOG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 15h4"/></svg>'
 
 let deps: AiDeps
 let page: Page = 'main'
@@ -93,10 +110,8 @@ let searchTimer: number | null = null
 const SEARCH_DEBOUNCE_MS = 450
 /** 'Use an existing install...' shows its engine choice */
 let existingOpen = false
-let configMode: 'simple' | 'text' = 'simple'
 let tuning: EngineTuningPreview | null = null
 let tuningFor = ''
-let cfgText = ''
 let cfgDraft: Record<string, string> = {}
 let removeEngineAsk = false
 let tipApplying = false
@@ -249,7 +264,32 @@ function modelOfEngine(id: EngineId): LocalModelInfo | undefined {
   const s = deps.getSettings()
   const onDisk = models.filter((m) => m.engine === id && m.downloaded)
   const managed = s.managedEngine?.engine === id ? s.managedEngine.modelId : null
-  return onDisk.find((m) => m.id === managed) ?? onDisk.find((m) => m.running) ?? onDisk[0]
+  // owner 2026-12-17: the default chosen on the engine's Settings page wins
+  const chosen = s.engineDefaultModel?.[id] ?? null
+  const startable = onDisk.filter((m) => m.incomplete !== true)
+  return startable.find((m) => m.id === chosen) ?? startable.find((m) => m.id === managed) ?? startable.find((m) => m.running) ?? startable[0]
+}
+
+/** owner 2026-12-17: the model whose settings (sampling, thinking,
+    context) are open under its row on the engine card; null: none */
+let modelEditOpen: string | null = null
+/** owner 2026-12-17: the saved connections' last status (the card names why
+    one does not answer, e.g. 'Key rejected') */
+let endpointStatuses: Record<string, { online: boolean; reason: string | null }> = {}
+/** owner 2026-12-17: the delete confirm's plan (what goes, what stays) */
+let deletePlanFor: { id: string; plan: ModelDeletePlan | null; error: string } | null = null
+
+/** The name an engine serves a model under, which keys its per-model
+    settings (purr:<engine>::<name>): Strata the pack id (fileName), Ollama
+    the tag, llama.cpp and Basalt the file name without .gguf / .basalt
+    (manager.ts: the --alias / the Basalt alias). */
+function servedNameOf(engine: EngineId, m: LocalModelInfo): string {
+  const running = eng.models.find((x) => x.providerId === `purr:${engine}` && m.running === true)
+  if (running) return running.name
+  const file = m.fileName ?? m.id
+  if (engine === 'llamacpp') return file.replace(/\.gguf$/i, '')
+  if (engine === 'basalt') return file.replace(/\.basalt$/i, '')
+  return file
 }
 
 function labelOfModel(id: string | null): string {
@@ -305,6 +345,8 @@ async function loadData(): Promise<void> {
     recs = r
     tooLarge = t
     loadedOnce = true
+    // owner 2026-12-17: why a saved connection does not answer, on its card
+    void window.purr.engine.endpointStatus().then((st) => { endpointStatuses = st; render() }).catch(() => undefined)
   } catch {
     /* keep the last data */
   } finally {
@@ -457,6 +499,9 @@ export function render(): void {
     if (box && box.getAttribute('data-sig') !== sigOf(html)) {
       box.innerHTML = html
       box.setAttribute('data-sig', sigOf(html))
+      mountDropdowns(box)
+      // the open model's settings live in settingsView (one editor)
+      if (modelEditOpen) deps.renderEngineModels()
     }
     renderAdvancedSetup()
   } else {
@@ -513,7 +558,6 @@ function mainHtml(): string {
   }
   return `<h2 class="st-h2">AI</h2>
     <p class="st-sub">Where your AI runs. Everything purr can use, in one place.</p>
-    ${nowUsingHtml()}
     ${downloadsHtml()}
     <h3 class="st-h3 first">On this computer</h3>
     ${localCardsHtml()}
@@ -523,124 +567,13 @@ function mainHtml(): string {
     <button class="st-dashed last" type="button" data-act="open-provider" id="aiAddProvider">+ Add a cloud provider or another server</button>`
 }
 
-interface NowView {
-  heading: string
-  logo: string
-  name: string
-  where: string
-  badge: string
-  badgeCls: string
-  off: EngineId | null
-  state: 'ready' | 'off' | 'loading' | 'none'
-}
-
-function nowView(): NowView {
-  const b = busyStart()
-  if (b) {
-    const target = labelOfModel(b.modelId) || ENGINE_LABELS[b.engine]
-    const pct = b.pct === null ? 0 : Math.round(b.pct)
-    const switching = b.previous !== null && b.previous !== b.modelId && b.previous !== target
-    return {
-      heading: 'Now using',
-      logo: b.engine,
-      name: switching ? `Switching to ${target}...` : `Loading ${target}...`,
-      where: 'Loading the model into memory. You can keep typing; it answers when ready.',
-      badge: `Loading ${pct}%`,
-      badgeCls: '',
-      off: null,
-      state: 'loading',
-    }
-  }
-  const st = ctlStatus()
-  const managed = deps.getSettings().managedEngine
-  const pid = eng.selectedProvider
-  const ctlId = ctlEngine()
-  const selOnManaged = !!ctlId && (pid === null || pid === `purr:${ctlId}`)
-  if (ctlId && selOnManaged && (st === 'stopped' || st === 'failed')) {
-    const label = ENGINE_LABELS[ctlId]
-    const modelName = (pid === `purr:${ctlId}` && eng.selected) ? eng.selected : labelOfModel(managed?.engine === ctlId ? managed.modelId : null) || label
-    const why = st === 'failed' ? `${label} did not start. ` : `${label} is off, so nothing answers right now. `
-    return {
-      heading: 'Selected model (not running)',
-      logo: ctlId,
-      name: modelName,
-      where: `${why}Turn it on, or pick a model somewhere else.`,
-      badge: 'Off',
-      badgeCls: 'warn',
-      off: ctlId,
-      state: 'off',
-    }
-  }
-  const sel = eng.selected
-  if (!sel || !pid) {
-    return {
-      heading: 'Now using',
-      logo: 'other',
-      name: 'No model yet',
-      where: 'Add an engine on this computer, or a cloud provider below.',
-      badge: 'Off',
-      badgeCls: 'warn',
-      off: null,
-      state: 'none',
-    }
-  }
-  const prov = eng.providers.find((p) => p.id === pid) ?? deps.getSettings().endpoints.find((e) => e.id === pid)
-  const meta = eng.models.find((m) => m.providerId === pid && m.name === sel)
-  const online = eng.online && eng.providers.some((p) => p.id === pid && p.online !== false)
-  const parts: string[] = []
-  const e = prov ? engineOfProvider(prov) : null
-  if (prov?.preset) {
-    parts.push('Cloud', PRESET_LABELS[prov.preset] ?? prov.label)
-  } else if (prov && isLoopback(prov.baseUrl)) {
-    parts.push('On this computer', e ? ENGINE_LABELS[e] : prov.label)
-  } else if (prov) {
-    parts.push(prov.label)
-  }
-  const ctx = ctxK(meta?.contextLength)
-  if (ctx) parts.push(`${ctx} context`)
-  const speed = e ? measuredSpeed(e) : null
-  if (speed) parts.push(`measured ${Math.round(speed)} tok/s`)
-  return {
-    heading: 'Now using',
-    logo: prov ? providerLogoId(prov) : 'other',
-    name: meta?.displayName ?? sel,
-    where: online ? parts.join(' · ') : `${parts.join(' · ')}${parts.length ? ' · ' : ''}not answering right now`,
-    badge: online ? 'Ready' : 'Off',
-    badgeCls: online ? 'ok' : 'warn',
-    off: null,
-    state: online ? 'ready' : 'off',
-  }
-}
-
-function nowUsingHtml(): string {
-  const v = nowView()
-  const offBtn = v.off
-    ? `<button class="st-btn big primary" type="button" data-act="turn-on" data-engine="${v.off}" id="aiTurnOn">Turn on ${esc(ENGINE_LABELS[v.off])}</button>`
-    : ''
-  const changeCls = v.off ? 'st-btn big' : 'st-btn big primary'
-  return `<h3 class="st-h3 first" id="aiNowHeading">${esc(v.heading)}</h3>
-    <div class="st-card accent" id="aiNowUsing" data-state="${v.state}">
-      <div class="st-head">
-        ${logoTile(v.logo)}
-        <div style="flex:1 1 280px;min-width:0;">
-          <div style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;flex-wrap:wrap;"><span id="aiNowName">${esc(v.name)}</span><span class="st-pill ${v.badgeCls}" id="aiNowBadge">${esc(v.badge)}</span></div>
-          <div class="st-line" style="margin-top:4px;" id="aiNowWhere">${esc(v.where)}</div>
-        </div>
-        ${offBtn}
-        <button class="${changeCls}" type="button" data-act="open-models" id="aiChangeModel">Change model</button>
-      </div>
-      ${tipHtml(v)}
-    </div>`
-}
-
-/** The amber tip: the Optimize report's small-context finding for the
-    engine in use (Apply restarts it with the tuned settings). */
-function tipHtml(v: NowView): string {
-  if (v.state !== 'ready') return ''
+/** The amber tip on the card of the engine in use: the Optimize report's
+    small-context finding (Apply restarts it with the tuned settings). */
+function tipHtml(id: EngineId): string {
   const pid = eng.selectedProvider
   const prov = pid ? eng.providers.find((p) => p.id === pid) : undefined
   const e = prov ? engineOfProvider(prov) : null
-  if (!e) return ''
+  if (e !== id || busyStart() !== null) return ''
   const entry = optimize?.engines.find((x) => x.id === e)
   const f = entry?.findings.find((x) => x.kind === 'small-context')
   if (!entry || !f || !entry.managed || !entry.running) return ''
@@ -652,6 +585,7 @@ function engineLine(e: EngineStatus, onDisk: number): string {
   const busy = busyStart()
   const parts: string[] = []
   if (busy && busy.engine === e.id) parts.push('Starting')
+  else if (!e.running && ctlEngine() === e.id && ctlStatus() === 'failed') parts.push('Did not start (see Log)')
   else if (!e.running) parts.push('Off')
   else if (hw && hw.gpus.some((g) => g.vramMiB > 0)) parts.push('Uses your GPU')
   else if (hw?.unifiedMiB) parts.push(`Uses your ${machine()}’s GPU`)
@@ -700,7 +634,7 @@ function engineCardHtml(e: EngineStatus): string {
   const busy = busyStart()
   const rows = onDisk.map((m) => modelRowHtml(e, m, busy)).join('')
   const more = engineHasModels(e) && e.id !== 'vllm'
-    ? `<button class="st-link sm" type="button" data-act="open-models" data-engine="${e.id}" style="margin-top:4px;">+ Get more models for ${esc(label)}</button>`
+    ? `<button class="st-btn sm st-btn-ico" type="button" data-act="open-models" data-engine="${e.id}" style="margin-top:6px;">${ICON_SEARCH}<span>Get more models for ${esc(label)}</span></button>`
     : ''
   const vllm = e.id === 'vllm' && !e.running && e.installed !== 'none'
     ? `<div class="st-inline" style="margin-top:8px;"><input class="st-input" id="setupVllmModel" placeholder="Hugging Face model for vLLM (owner/name)" aria-label="Hugging Face model for vLLM" autocomplete="off" value="${esc(vllmModel)}" style="flex:1;min-width:200px;"><button class="st-btn" type="button" data-act="vllm-start" id="setupVllmStart">Start vLLM</button></div>`
@@ -710,18 +644,101 @@ function engineCardHtml(e: EngineStatus): string {
     <div class="st-head">
       ${logoTile(e.id)}
       <div style="flex:1 1 240px;min-width:0;">
-        <div class="st-name">${esc(label)}${e.installed === 'system' ? ` <span class="st-pill badge muted" data-role="engine-system-badge" data-tip="${esc(systemBadgeTitle(e))}" title="${esc(systemBadgeTitle(e))}">system</span>` : ''}</div>
+        <div class="st-name">${esc(label)} ${engineStateBadge(e)}</div>
         <div class="st-line" data-role="engine-line">${esc(engineLine(e, onDisk.length))}</div>
       </div>
-      <input type="checkbox" class="st-switch" role="switch" data-act="engine-switch" data-engine="${e.id}" aria-label="${esc(label)} on or off" title="${esc(sw.title)}"${sw.on ? ' checked' : ''}${sw.disabled ? ' disabled' : ''}>
-      <span class="st-switch-word">${sw.on ? 'On' : 'Off'}</span>
-      <button class="st-btn soft" type="button" data-act="open-optimize" data-engine="${e.id}">Optimize</button>
-      <button class="st-btn" type="button" data-act="open-config" data-engine="${e.id}">Settings</button>
-      <button class="st-btn ghost" type="button" data-act="toggle-log" data-engine="${e.id}" aria-expanded="${logOpen.has(e.id)}">Log</button>
+      ${engineRunButtons(e, label, sw)}
+      <button class="${sw.on ? 'st-btn st-ico soft' : 'st-btn st-ico'}" type="button" data-act="open-optimize" data-engine="${e.id}" aria-label="Optimize ${esc(label)}" title="Optimize" data-tip="Optimize">${ICON_OPTIMIZE}</button>
+      <button class="st-btn st-ico" type="button" data-act="open-config" data-engine="${e.id}" aria-label="${esc(label)} settings" title="Settings" data-tip="Settings">${ICON_SETTINGS}</button>
+      <button class="st-btn st-ico${logOpen.has(e.id) ? ' on' : ''}" type="button" data-act="toggle-log" data-engine="${e.id}" aria-expanded="${logOpen.has(e.id)}" aria-label="${esc(label)} log" title="Log" data-tip="Log">${ICON_LOG}</button>
     </div>
+    ${tipHtml(e.id)}
     ${log}
     ${rows || more || vllm ? `<div class="st-models">${rows}${onDisk.length === 0 ? `<div class="st-mrow"><span class="st-mname st-line" style="margin:0;">No model on disk yet.</span></div>` : ''}${more}${vllm}</div>` : ''}
   </div>`
+}
+
+/** owner 2026-12-17: the delete confirm under a model row - what goes
+    (files and sizes), what stays because another model uses it, how the
+    engine deletes it; Delete only when something goes */
+function deleteConfirmHtml(e: EngineStatus, m: LocalModelInfo, size: string): string {
+  const p = deletePlanFor && deletePlanFor.id === m.id ? deletePlanFor : null
+  const stops = m.running ? ` purr stops ${esc(ENGINE_LABELS[e.id])} first.` : ''
+  let body: string
+  let canDelete = true
+  if (!p || (!p.plan && !p.error)) {
+    body = '<div class="st-d">Checking what this frees...</div>'
+    canDelete = false
+  } else if (p.error) {
+    body = `<div class="st-d">${esc(p.error)}</div>`
+    canDelete = false
+  } else {
+    const plan = p.plan as ModelDeletePlan
+    const files = plan.remove.map((r) => `<li><span class="mono-sm">${esc(r.path.split(/[\\/]/).pop() ?? r.path)}</span> <span class="st-note">${esc(gb(r.bytes) || '')}</span></li>`).join('')
+    const kept = plan.keep.map((k) => `<li><span class="mono-sm">${esc(k.path.split(/[\\/]/).pop() ?? k.path)}</span> <span class="st-note">${k.usedBy.length ? `used by ${esc(k.usedBy.join(', '))}` : 'protected'}</span></li>`).join('')
+    const engineDeletes = plan.remove.length === 0 && plan.keep.length === 0
+    canDelete = engineDeletes || plan.remove.length > 0
+    body = `<div class="st-d">${esc(plan.how)}${stops}</div>
+      ${files ? `<div class="st-d" style="margin-top:6px;">Deleted, frees ${esc(gb(plan.bytes) || '0 GB')}:</div><ul class="st-del-list">${files}</ul>` : ''}
+      ${kept ? `<div class="st-d" style="margin-top:6px;">Kept, another model uses it:</div><ul class="st-del-list">${kept}</ul>` : ''}
+      ${!canDelete ? '<div class="st-d" style="margin-top:6px;">Nothing to delete: every file of this model is used by another one.</div>' : ''}`
+  }
+  return `<div class="st-del-confirm" data-role="model-delete-confirm">
+    <div class="st-t">Delete ${esc(m.label)}${size ? ` (${esc(size)})` : ''} from disk?</div>
+    ${body}
+    <div class="st-inline" style="margin-top:8px;">
+      <button class="st-btn danger sm" type="button" data-act="delete-model-yes" data-model="${esc(m.id)}"${canDelete ? '' : ' disabled'}>Delete</button>
+      <button class="st-btn ghost sm" type="button" data-act="delete-model-no">Keep</button>
+    </div>
+  </div>`
+}
+
+/** owner 2026-12-17: the card's Start / Stop / Restart buttons */
+async function runEngineAction(act: string, id: EngineId): Promise<void> {
+  if (act === 'engine-stop' || act === 'engine-restart') {
+    const stopped = await stopEngine(id)
+    if (act === 'engine-stop') deps.toast(stopped ? `${ENGINE_LABELS[id]} stopped` : foreignStopToast(id))
+    if (act === 'engine-restart' && !stopped) {
+      deps.toast(foreignStopToast(id))
+      await loadData()
+      return
+    }
+  }
+  if (act === 'engine-start' || act === 'engine-restart') {
+    const m = modelOfEngine(id)
+    await startManaged(id, m?.id ?? null)
+    ensureTicker()
+  }
+  await loadData()
+}
+
+/** owner 2026-12-17: Start, or Stop and Restart, in place of the On/Off
+    switch (the same rules: switchState says what can be done and why not) */
+function engineRunButtons(e: EngineStatus, label: string, sw: { on: boolean; disabled: boolean; title: string }): string {
+  const dis = sw.disabled ? ' disabled' : ''
+  if (!sw.on) {
+    return `<button class="st-btn st-ico soft" type="button" data-act="engine-start" data-engine="${e.id}" aria-label="Start ${esc(label)}" title="${esc(sw.title)}" data-tip="${esc(sw.title)}"${dis}>${ICON_START}</button>`
+  }
+  const busy = busyStart()
+  const starting = busy !== null && busy.engine === e.id
+  const stop = `<button class="st-btn st-ico" type="button" data-act="engine-stop" data-engine="${e.id}" aria-label="Stop ${esc(label)}" title="${esc(sw.title)}" data-tip="${esc(sw.title)}"${dis}>${ICON_STOP}</button>`
+  if (starting) return stop
+  return `${stop}<button class="st-btn st-ico" type="button" data-act="engine-restart" data-engine="${e.id}" aria-label="Restart ${esc(label)}" title="${sw.disabled ? esc(sw.title) : 'Restart the server'}" data-tip="${sw.disabled ? esc(sw.title) : 'Restart the server'}"${dis}>${ICON_RESTART}</button>`
+}
+
+/** owner 2026-12-17: the badge next to the engine's name says its state
+    (Running / Starting / Did not start / Stopped) instead of 'system'; where
+    it was installed stays in the tooltip */
+function engineStateBadge(e: EngineStatus): string {
+  const busy = busyStart()
+  const starting = busy !== null && busy.engine === e.id
+  const failed = !e.running && !starting && ctlEngine() === e.id && ctlStatus() === 'failed'
+  const [cls, word] = starting ? ['warn', 'Starting']
+    : e.running ? ['ok', 'Running']
+    : failed ? ['bad', 'Failed']
+    : ['muted', 'Stopped']
+  const where = e.installed === 'system' ? systemBadgeTitle(e) : e.installed === 'purr' ? 'Installed by purr.' : ''
+  return `<span class="st-pill badge ${cls}" data-role="engine-state-badge" data-state="${word.toLowerCase()}"${where ? ` title="${esc(where)}"` : ''}><span class="st-pill-dot"></span>${word}</span>`
 }
 
 /** what the 'system' badge means (row 82 part 5) */
@@ -738,22 +755,38 @@ function modelRowHtml(e: EngineStatus, m: LocalModelInfo, busy: ReturnType<typeo
   const inUse = !loadingHere && inUseLocal(m)
   const acts = modelActions(e.id, m)
   let right = ''
+  // owner 2026-12-17: Delete is the last button of the row (after Edit)
+  let trash = ''
   if (loadingHere && busy) {
     right = `<span class="st-loading" data-role="model-loading">${barHtml(busy.pct)}<span>${esc(loadText(busy))}</span></span>`
   } else if (inUse) {
     const engineOn = e.running
     right = `<span class="st-pill${engineOn ? '' : ' muted'}" data-role="model-in-use">${engineOn ? 'In use' : 'Selected'}</span>`
   } else if (confirmDelete === m.id) {
-    right = `<span class="st-confirm" data-role="model-delete-confirm"><span class="st-confirm-text">Delete ${esc(m.label)}${size ? ` (${size})` : ''} from disk?${m.running ? ` purr stops ${esc(ENGINE_LABELS[e.id])} first.` : ''}</span><button class="st-btn danger sm" type="button" data-act="delete-model-yes" data-model="${esc(m.id)}">Delete</button><button class="st-btn ghost" type="button" data-act="delete-model-no">Keep</button></span>`
+    right = ''
   } else {
     const canUse = acts.includes('start') || (m.running === true)
     const use = canUse ? `<button class="st-btn use" type="button" data-act="use-model" data-engine="${e.id}" data-model="${esc(m.id)}">Use</button>` : ''
     const del = acts.includes('delete')
-      ? `<button class="st-icon-btn sm" type="button" data-act="delete-model" data-model="${esc(m.id)}" aria-label="Delete ${esc(m.label)} from disk" title="Delete from disk">${TRASH}</button>`
-      : (m.removeNote ? `<span class="st-note" title="${esc(m.removeNote)}">kept by ${esc(ENGINE_LABELS[e.id])}</span>` : '')
-    right = use + del
+      ? `<button class="st-btn st-ico st-ico-del" type="button" data-act="delete-model" data-model="${esc(m.id)}" aria-label="Delete ${esc(m.label)} from disk" title="Delete from disk" data-tip="Delete from disk">${TRASH}</button>`
+      : '' // owner 2026-12-17: no 'kept by <engine>' note; removeNote stays in the data
+    right = use
+    trash = del
   }
-  return `<div class="st-mrow" data-role="model-row" data-model-id="${esc(m.id)}"><span class="st-mname" title="${esc(m.fileName ?? m.id)}">${esc(m.label)}</span><span class="st-size">${esc(size)}</span>${right}</div>`
+  const incomplete = m.incomplete === true
+    ? `<span class="st-pill muted" data-role="model-incomplete" title="${esc(incompleteTip(m))}">Incomplete</span>`
+    : ''
+  // owner 2026-12-17: each model has its own settings, opened here (the
+  // engine's Settings page keeps the engine's own settings only)
+  const open = modelEditOpen === m.id
+  const edit = m.downloaded
+    ? `<button class="st-btn st-ico${open ? ' on' : ''}" type="button" data-act="model-settings" data-engine="${e.id}" data-model="${esc(m.id)}" aria-expanded="${open}" aria-label="${open ? 'Close the settings of' : 'Settings of'} ${esc(m.label)}" title="${open ? 'Close' : 'Model settings'}" data-tip="${open ? 'Close' : 'Model settings'}">${open ? ICON_CLOSE : ICON_EDIT}</button>`
+    : ''
+  const editor = open
+    ? `<div class="st-model-editor"><div class="st-model-run" data-role="model-run">${modelRunHtml(e, m)}</div><div data-role="engine-model-editor" data-conn="purr:${e.id}" data-name="${esc(servedNameOf(e.id, m))}"></div></div>`
+    : ''
+  const confirm = confirmDelete === m.id ? deleteConfirmHtml(e, m, size) : ''
+  return `<div class="st-mrow" data-role="model-row" data-model-id="${esc(m.id)}"><span class="st-mname" title="${esc(m.fileName ?? m.id)}">${esc(m.label)}</span>${incomplete}<span class="st-size">${esc(size)}</span>${right}${confirm ? '' : edit}${confirm ? '' : trash}</div>${confirm}${confirm ? '' : editor}`
 }
 
 /** Local servers purr found that are none of its engines, and the saved
@@ -763,7 +796,10 @@ function localServers(): ProviderInfo[] {
   const out: ProviderInfo[] = []
   for (const ep of saved) {
     if (ep.preset || !isLoopback(ep.baseUrl) || /^purr:/.test(ep.id)) continue
-    if (engineOfProvider(ep) && (probe?.engines ?? []).some((e) => e.id === engineOfProvider(ep) && (e.installed !== 'none' || e.running))) continue
+    // owner 2026-12-17: a saved connection hides behind an engine card only
+    // when it is that engine's own address; an Ollama saved on another port
+    // is a server of its own (with Edit and Remove)
+    if (coveredByEngineCard(ep)) continue
     out.push(ep)
   }
   const savedIds = new Set(saved.map((e) => e.id))
@@ -775,6 +811,20 @@ function localServers(): ProviderInfo[] {
     out.push(p)
   }
   return out
+}
+
+/** The engine card already stands for this connection: same engine, and its
+    address is the engine's (the running engine's, else its default port). */
+function coveredByEngineCard(p: ProviderInfo): boolean {
+  const id = engineOfProvider(p)
+  if (!id) return false
+  const e = (probe?.engines ?? []).find((x) => x.id === id && (x.installed !== 'none' || x.running))
+  if (!e) return false
+  const defaults: Partial<Record<EngineId, string>> = { ollama: '127.0.0.1:11434', strata: '127.0.0.1:8080' }
+  const engineAddr = e.baseUrl ? hostPort(e.baseUrl) : defaults[id] ?? null
+  if (!engineAddr) return true
+  const norm = (a: string) => a.replace(/^localhost(?=:)/, '127.0.0.1')
+  return norm(hostPort(p.baseUrl)) === norm(engineAddr)
 }
 
 function remoteConnections(): ProviderInfo[] {
@@ -806,8 +856,10 @@ function serverCardHtml(p: ProviderInfo, local: boolean): string {
     line = `${key} · ${model}`
   } else {
     const first = inUse ? eng.selected : own[0]?.name
-    line = [hostPort(p.baseUrl), online ? 'reachable' : 'not answering', first ?? ''].filter(Boolean).join(' · ')
+    const why = !online ? endpointStatuses[p.id]?.reason ?? null : null
+    line = [hostPort(p.baseUrl), online ? 'reachable' : (why ? `not answering: ${why}` : 'not answering'), first ?? ''].filter(Boolean).join(' · ')
   }
+  if (p.preset && !online && endpointStatuses[p.id]?.reason) line = `${line} · ${endpointStatuses[p.id]!.reason}`
   const optEntry = local ? optimize?.engines.find((x) => !MANAGED_IDS.includes(x.id as EngineId) && x.baseUrl && hostPort(x.baseUrl) === hostPort(p.baseUrl)) : undefined
   return `<div class="st-card st-head" data-conn-card="${esc(p.id)}" style="gap:10px;">
     ${logoTile(providerLogoId(p))}
@@ -815,10 +867,26 @@ function serverCardHtml(p: ProviderInfo, local: boolean): string {
       <div class="st-name">${esc(p.label)}</div>
       <div class="st-line" data-role="conn-line">${esc(line)}</div>
     </div>
-    ${inUse ? '<span class="st-pill" data-role="conn-in-use">In use</span>' : ''}
-    ${optEntry ? `<button class="st-btn soft" type="button" data-act="open-optimize" data-engine="${esc(optEntry.id)}">Optimize</button>` : ''}
-    ${saved ? `<button class="st-btn ghost" type="button" data-act="edit-conn" data-conn="${esc(p.id)}">Edit</button>` : '<span class="st-note">found on this computer</span>'}
+    ${inUse && local ? '<span class="st-pill" data-role="conn-in-use">In use</span>' : ''}
+    ${optEntry ? `<button class="st-btn st-ico soft" type="button" data-act="open-optimize" data-engine="${esc(optEntry.id)}" aria-label="Optimize ${esc(p.label)}" title="Optimize" data-tip="Optimize">${ICON_OPTIMIZE}</button>` : ''}
+    ${saved ? `<button class="st-btn st-ico" type="button" data-act="edit-conn" data-conn="${esc(p.id)}" aria-label="Edit ${esc(p.label)}" title="Edit" data-tip="Edit">${ICON_EDIT}</button>` : '<span class="st-note">found on this computer</span>'}
+    ${saved ? '' : serverModelRowsHtml(p, own)}
   </div>`
+}
+
+/** owner 2026-12-17: a server purr found but that is not saved has no Edit
+    page, so its models (and their own settings: sampling, thinking,
+    context) are listed on its card, each with Edit, like an engine's. */
+function serverModelRowsHtml(p: ProviderInfo, own: ModelMeta[]): string {
+  if (own.length === 0) return ''
+  const rows = own.map((m) => {
+    const key = `srv:${p.id}:${m.name}`
+    const open = modelEditOpen === key
+    const edit = `<button class="st-btn st-ico${open ? ' on' : ''}" type="button" data-act="model-settings" data-model="${esc(key)}" aria-expanded="${open}" aria-label="${open ? 'Close the settings of' : 'Settings of'} ${esc(m.name)}" title="${open ? 'Close' : 'Model settings'}" data-tip="${open ? 'Close' : 'Model settings'}">${open ? ICON_CLOSE : ICON_EDIT}</button>`
+    const editor = open ? `<div class="st-model-editor"><div data-role="engine-model-editor" data-conn="${esc(p.id)}" data-name="${esc(m.name)}"></div></div>` : ''
+    return `<div class="st-mrow" data-role="server-model-row" data-model-id="${esc(m.name)}"><span class="st-mname" title="${esc(m.name)}">${esc(m.displayName ?? m.name)}</span>${edit}</div>${editor}`
+  }).join('')
+  return `<div class="st-models" style="flex:1 1 100%;">${rows}</div>`
 }
 
 function downloadsHtml(): string {
@@ -857,7 +925,7 @@ function taskCardHtml(t: Task, step: { n: number; of: number; title: string } | 
 /* ---------------- pages ---------------- */
 
 function backHtml(): string {
-  return '<button class="st-link" type="button" data-act="back">&#8592; AI</button>'
+  return '<button class="st-btn st-back" type="button" data-act="back" aria-label="Back to AI"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>Back</button>'
 }
 
 function pageHtml(): string {
@@ -883,8 +951,11 @@ interface StoreRow {
     (the same list as the chat's model picker). */
 function storeRows(): StoreRow[] {
   const rows: StoreRow[] = []
-  const installedEngines = (probe?.engines ?? []).filter((e) => engineHasModels(e))
-  for (const m of models.filter((x) => x.downloaded)) {
+  // owner 2026-12-17: opened from an engine card ('+ Get more models for
+  // <engine>'), the page lists only that engine's models - no servers, no cloud
+  const only = pageEngine && (MANAGED_IDS as string[]).includes(pageEngine) ? pageEngine as EngineId : null
+  const installedEngines = (probe?.engines ?? []).filter((e) => engineHasModels(e) && (!only || e.id === only))
+  for (const m of models.filter((x) => x.downloaded && (!only || x.engine === only))) {
     const using = inUseLocal(m)
     const sp = measuredSpeed(m.engine)
     rows.push({
@@ -915,6 +986,7 @@ function storeRows(): StoreRow[] {
       })
     }
   }
+  if (only) return rows
   const localEngineProviders = new Set(eng.providers.filter((p) => engineOfProvider(p) !== null).map((p) => p.id))
   const groups = [...new Set(eng.models.map((m) => m.providerId))].filter((pid) => !localEngineProviders.has(pid))
   for (const pid of groups) {
@@ -964,10 +1036,11 @@ function searchRowHtml(r: ModelSearchView, i: number): string {
 
 function modelsPageHtml(): string {
   const q = query.trim()
+  const only = pageEngine && (MANAGED_IDS as string[]).includes(pageEngine) ? pageEngine as EngineId : null
   let list: string
   if (q) {
     const usable = storeRows().filter((r) => r.act !== '' && r.name.toLowerCase().includes(q.toLowerCase()) && !r.key.startsWith('dl:'))
-    const res = searchResults ?? []
+    const res = (searchResults ?? []).filter((r) => !only || r.engine === only)
     const found = [...usable.map(storeRowHtml), ...res.map((r, i) => ({ r, i })).filter(({ r }) => !usable.some((u) => u.key === `local:${r.id}`)).map(({ r, i }) => searchRowHtml(r, i))]
     const note = searchNote ? `<div class="st-warnline" id="aiSearchNote" style="margin-bottom:10px;">${esc(searchNote)}</div>` : ''
     list = note + (searching && found.length === 0
@@ -975,14 +1048,19 @@ function modelsPageHtml(): string {
       : found.length ? found.join('') + (searching ? '<div class="st-note" id="aiSearching">Searching...</div>' : '') : `<div class="st-empty">Nothing matches "${esc(q)}".</div>`)
   } else {
     const rows = storeRows()
-    list = rows.length ? rows.map(storeRowHtml).join('') : '<div class="st-empty">No model yet. Add an engine on this computer or a cloud provider.</div>'
+    list = rows.length ? rows.map(storeRowHtml).join('') : `<div class="st-empty">${only ? `No model for ${esc(ENGINE_LABELS[only])} yet.` : 'No model yet. Add an engine on this computer or a cloud provider.'}</div>`
   }
+  const title = only ? `Models for ${ENGINE_LABELS[only]}` : 'Change model'
+  const sub = only
+    ? `The models ${ENGINE_LABELS[only]} has on this ${machine()} and the ones you can download for it.`
+    : 'Everything you can use: on this computer, on your AI server and in the cloud. The same list as the model picker in the chat.'
+  const scope = only ? `Shows only models that run on ${ENGINE_LABELS[only]}.` : searchScopeText(machine())
   return `${backHtml()}
-    <h2 class="st-h2 st-page-title">Change model</h2>
-    <p class="st-sub" style="margin-bottom:12px;">Everything you can use: on this computer, on your AI server and in the cloud. The same list as the model picker in the chat.</p>
+    <h2 class="st-h2 st-page-title">${esc(title)}</h2>
+    <p class="st-sub" style="margin-bottom:12px;">${esc(sub)}</p>
     <label class="st-label" for="aiModelSearch">Looking for a specific model?</label>
     <input class="st-input search" id="aiModelSearch" type="search" placeholder="Search by name, e.g. qwen coder, llama 70b, gemma" value="${esc(query)}" autocomplete="off">
-    <div class="st-note" style="margin-bottom:14px;">${esc(searchScopeText(machine()))}</div>
+    <div class="st-note" style="margin-bottom:14px;">${esc(scope)}</div>
     ${downloadsHtml()}
     <div id="aiStoreList">${list}</div>`
 }
@@ -1034,7 +1112,7 @@ function addEngineHtml(): string {
     const m = modelOfEngine(e.id)
     other.push(optionRow(e.id, ENGINE_LABELS[e.id], 'Installed', 'ok',
       `Found on this ${machine()} · ${m ? `purr starts it with ${m.label}` : 'get a model for it in Change model'}`,
-      m ? `<button class="st-btn" type="button" data-act="connect-engine" data-engine="${e.id}">Connect</button>` : `<button class="st-btn" type="button" data-act="open-models">Get a model</button>`, false))
+      m ? `<button class="st-btn" type="button" data-act="connect-engine" data-engine="${e.id}">Connect</button>` : `<button class="st-btn" type="button" data-act="open-models" data-engine="${e.id}">Get a model</button>`, false))
   }
   for (const t of tooLarge) {
     other.push(optionRow(t.engine, `${ENGINE_LABELS[t.engine]} with ${t.model.label}`, 'Too large', 'warn', `${gb(t.model.sizeBytes)} download · ${t.reason}`, '', true))
@@ -1047,8 +1125,8 @@ function addEngineHtml(): string {
   // the engine alone (no model): what the old manager's Install offered
   const installOnly = (probe?.engines ?? []).filter((e) => engineRowButtons(e).some((b) => b.act === 'install'))
   const existing = existingOpen
-    ? `<div class="st-inline" id="aiExistingChoice" style="margin-top:8px;"><span class="st-note">Which engine?</span>${pickable.map((e) => `<button class="st-btn sm" type="button" data-act="use-existing" data-engine="${e.id}">${esc(ENGINE_LABELS[e.id])}</button>`).join('') || '<span class="st-note">Every engine is already found.</span>'}</div>
-      ${installOnly.length ? `<div class="st-inline" id="aiInstallOnly" style="margin-top:8px;"><span class="st-note">Or install only the engine (pick a model later):</span>${installOnly.map((e) => `<button class="st-btn sm" type="button" data-act="engine-install" data-engine="${e.id}">${esc(ENGINE_LABELS[e.id])}</button>`).join('')}</div>` : ''}`
+    ? `<div class="st-inline" id="aiExistingChoice" style="margin-top:8px;"><span class="st-note" style="flex-basis:100%;">Already installed, but purr did not find it? Pick the engine, then choose its program file (for example <span class="mono">strata</span> in its <span class="mono">bin</span> folder, <span class="mono">ollama</span>, or <span class="mono">llama-server</span>). purr checks that it runs before using it.</span>${pickable.map((e) => `<button class="st-btn sm" type="button" data-act="use-existing" data-engine="${e.id}">${esc(ENGINE_LABELS[e.id])}</button>`).join('') || '<span class="st-note">Every engine is already found.</span>'}</div>
+      ${installOnly.length ? `<div class="st-inline" id="aiInstallOnly" style="margin-top:8px;"><span class="st-note" style="flex-basis:100%;margin-top:6px;">Not installed yet and you want only the engine? purr installs it now; you pick a model later.</span>${installOnly.map((e) => `<button class="st-btn sm" type="button" data-act="engine-install" data-engine="${e.id}">${esc(ENGINE_LABELS[e.id])}</button>`).join('')}</div>` : ''}`
     : ''
   return `${backHtml()}
     <h2 class="st-h2 st-page-title">Add an engine</h2>
@@ -1101,21 +1179,24 @@ function configHtml(): string {
   const e = configEngine()
   if (!e) return `${backHtml()}<div class="st-card">This engine is not on this computer.</div>`
   const label = ENGINE_LABELS[e.id]
-  const tabs = `<div class="st-seg" style="margin-bottom:14px;" role="tablist"><button class="st-tab${configMode === 'simple' ? ' on' : ''}" type="button" data-act="cfg-mode" data-mode="simple" id="aiCfgSimple" role="tab">Simple</button><button class="st-tab${configMode === 'text' ? ' on' : ''}" type="button" data-act="cfg-mode" data-mode="text" id="aiCfgText" role="tab">Edit as text</button></div>`
-  const body = !tuning
-    ? '<div class="st-card"><span class="st-line" style="margin:0;">Reading the settings...</span></div>'
-    : configMode === 'simple' ? configSimpleHtml(e, tuning) : configTextHtml(e)
-  const running = e.running
   const adv = configAdvancedHtml(e)
+  // owner 2026-12-17: the model this engine starts with
+  const startable = models.filter((m) => m.engine === e.id && m.downloaded && m.incomplete !== true)
+  const chosen = deps.getSettings().engineDefaultModel?.[e.id] ?? ''
+  const defaultRow = startable.length
+    ? `<div class="st-list" style="margin-bottom:14px;"><div class="st-row">
+        <div class="st-row-text"><div class="st-t">Model to start</div><div class="st-d">The model ${esc(label)} starts with when you turn it on.</div></div>
+        <select class="st-input" data-act="default-model" data-engine="${e.id}" id="aiDefaultModel" aria-label="Model ${esc(label)} starts with" style="min-width:220px;">
+          <option value=""${chosen ? '' : ' selected'}>The last one used</option>
+          ${startable.map((m) => `<option value="${esc(m.id)}"${m.id === chosen ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}
+        </select>
+      </div></div>`
+    : ''
   return `${backHtml()}
     <h2 class="st-h2 st-page-title">${esc(label)} settings</h2>
-    <p class="st-sub" style="margin-bottom:14px;">purr tuned these for your ${machine()}. Change them if you know what you want; Reset brings back purr's values.</p>
-    ${tabs}
-    ${body}
-    <div class="st-foot">
-      <button class="st-btn big primary" type="button" data-act="cfg-save" id="aiCfgSave"${tuning && tuning.fields.length ? '' : ' disabled'}>${running ? `Save and restart ${esc(label)}` : 'Save'}</button>
-      <button class="st-btn big ghost" type="button" data-act="cfg-reset" id="aiCfgReset"${tuning ? '' : ' disabled'}>Reset to purr's values</button>
-    </div>
+    <p class="st-sub" style="margin-bottom:14px;">How ${esc(label)} runs on this ${machine()}. Each model's own settings (context, MTP, sampling) are under Edit on its row.</p>
+    ${defaultRow}
+    ${engineOwnRowsHtml(e)}
     ${adv}
     <div style="margin-top:12px;">${downloadsHtml()}</div>`
 }
@@ -1135,40 +1216,76 @@ function fieldControl(f: EngineTuningPreview['fields'][number]): string {
   return `<input class="st-input mono-sm" data-cfg-key="${esc(f.key)}" value="${esc(v)}" aria-label="${esc(fieldTitle(f.key, f.label))}" autocomplete="off" style="width:120px;">`
 }
 
-function configSimpleHtml(e: EngineStatus, t: EngineTuningPreview): string {
+/** Owner 2026-12-17: a model's launch settings (context, MTP/spec, KV ...),
+    under Edit on its row of the engine card; Save applies them to that model
+    (and restarts the engine when it serves it). A model Strata set up itself
+    runs by its own run config: its values are shown, read only. */
+function modelRunHtml(e: EngineStatus, m: LocalModelInfo): string {
   const label = ENGINE_LABELS[e.id]
-  // the mockup's order: context first, then speculative decoding
+  const head = `<div class="st-t" style="margin-bottom:4px;">How ${esc(label)} runs it</div>`
+  if (e.id === 'strata' && m.custom) {
+    const rc = m.runConfig
+    if (!rc) return `${head}<div class="st-d">Strata's own run config decides how it runs; purr could not read it.</div>`
+    // owner 2026-12-17: editable; empty = what Strata's run config says.
+    // purr starts the model from its own copy with these changes; Strata's
+    // file stays as Strata wrote it
+    const o = rc.overrides ?? {}
+    const sel = (key: string, current: string, options: string[], title: string, help: string): string =>
+      `<div class="st-row" data-cfg-row="${key}"><div class="st-row-text"><label class="st-t">${esc(title)}</label><div class="st-d">${esc(help)}</div></div><select class="st-input" data-cfg-key="${key}" aria-label="${esc(title)}" style="width:150px;"><option value="">Run config (${esc(current)})</option>${options.map((v) => `<option value="${esc(v)}"${o[key] === v ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select><span class="st-note" style="width:90px;">${o[key] ? 'set by you' : 'run config'}</span></div>`
+    const inp = (key: string, current: string, title: string, help: string): string =>
+      `<div class="st-row" data-cfg-row="${key}"><div class="st-row-text"><label class="st-t">${esc(title)}</label><div class="st-d">${esc(help)}</div></div><input class="st-input mono-sm" data-cfg-key="${key}" value="${esc(o[key] ?? '')}" placeholder="${esc(current)}" aria-label="${esc(title)}" autocomplete="off" style="width:150px;"><span class="st-note" style="width:90px;">${o[key] ? 'set by you' : 'run config'}</span></div>`
+    const rows = [
+      inp('context', rc.context ? (ctxK(rc.context) || String(rc.context)) : '', 'Context length', 'How much the model can keep in mind. More uses more memory (e.g. 64k).'),
+      sel('mtp', rc.mtp ?? 'off', ['on', 'off'], 'MTP', 'Drafts several tokens at once; the answer is the same, usually faster.'),
+      inp('spec', rc.spec ? String(rc.spec) : '', 'MTP tokens', 'How many tokens MTP drafts at once (1 to 7).'),
+      sel('kv', rc.kv ?? 'int8', ['int8', 'q4_0', 'k8v4', 'fp16'], 'KV format', 'The conversation memory: q4_0 takes half of int8.'),
+    ]
+    const restart = e.running && modelOfEngine(e.id)?.id === m.id
+    return `${head}<div class="st-d" style="margin-bottom:4px;" title="${esc(rc.file)}">Empty fields keep what Strata's run config says. purr starts the model from its own copy; Strata's file is not changed.</div>
+      <div data-run-for="${esc(m.id)}">${rows.join('')}</div>
+      <div class="st-inline" style="margin-top:8px;">
+        <button class="st-btn primary sm" type="button" data-act="cfg-save" data-engine="${e.id}" data-model="${esc(m.id)}">${restart ? `Save and restart ${esc(label)}` : 'Save'}</button>
+        <button class="st-btn ghost sm" type="button" data-act="cfg-reset" data-engine="${e.id}" data-model="${esc(m.id)}">Back to the run config</button>
+      </div>`
+  }
+  const t = tuning && tuning.engine === e.id && tuning.modelId === m.id ? tuning : null
+  if (!t) return `${head}<div class="st-d">Reading the settings...</div>`
+  if (t.fields.length === 0) return `${head}<div class="st-d">${esc(t.line || `${label} has no launch settings for this model.`)}</div>`
   const primary = t.fields.filter((f) => PRIMARY_KEYS.includes(f.key)).sort((a, b) => Number(a.key === 'spec') - Number(b.key === 'spec'))
   const rest = t.fields.filter((f) => !PRIMARY_KEYS.includes(f.key))
   const row = (f: EngineTuningPreview['fields'][number]): string =>
     `<div class="st-row" data-cfg-row="${esc(f.key)}"><div class="st-row-text"><label class="st-t">${esc(fieldTitle(f.key, f.label))}</label><div class="st-d">${esc(fieldHelp(f.key, f.label))}</div></div>${fieldControl(f)}<span class="st-note" style="width:90px;">${esc(noteFor(e, f.value, t))}</span></div>`
+  const restart = e.running && modelOfEngine(e.id)?.id === m.id
+  return `${head}<div data-run-for="${esc(m.id)}">${primary.map(row).join('')}${rest.map(row).join('')}</div>
+    <div class="st-inline" style="margin-top:8px;">
+      <button class="st-btn primary sm" type="button" data-act="cfg-save" data-engine="${e.id}" data-model="${esc(m.id)}">${restart ? `Save and restart ${esc(label)}` : 'Save'}</button>
+      <button class="st-btn ghost sm" type="button" data-act="cfg-reset" data-engine="${e.id}" data-model="${esc(m.id)}">Reset to purr's values</button>
+    </div>`
+}
+
+/** owner 2026-12-17: the engine's address with its port ('127.0.0.1:8080'),
+    from the running engine; off, nothing (purr picks it at start) */
+function serverAddress(e: EngineStatus): string {
+  if (!e.baseUrl) return ''
+  try {
+    const u = new URL(e.baseUrl)
+    return u.port ? `${u.hostname}:${u.port}` : u.host
+  } catch {
+    return e.baseUrl
+  }
+}
+
+/** Owner 2026-12-17: the engine's own settings (not a model's). */
+function engineOwnRowsHtml(e: EngineStatus): string {
+  const label = ENGINE_LABELS[e.id]
   const port = (() => { try { return e.baseUrl ? new URL(e.baseUrl).port : '' } catch { return '' } })()
   const auto = engineAutostart(e.id, deps.getSettings().engineStartOnOpen)
   const keep = deps.getSettings().keepEnginesRunning === true
   return `<div class="st-list" style="padding:6px 16px;">
-    ${primary.map(row).join('')}
-    <div class="st-row" data-cfg-row="port"><div class="st-row-text"><label class="st-t">Port</label><div class="st-d">Where purr talks to ${esc(label)} on this computer.</div></div><input class="st-input mono-sm" value="${esc(port || 'chosen at start')}" aria-label="Port" readonly style="width:120px;" title="purr picks the port when it starts the engine"><span class="st-note" style="width:90px;">set by purr</span></div>
+    <div class="st-row" data-cfg-row="port"><div class="st-row-text"><label class="st-t">Server address</label><div class="st-d">Where purr talks to ${esc(label)} on this computer (address and port).</div></div><input class="st-input mono-sm" value="${esc(serverAddress(e) || 'chosen at start')}" aria-label="Server address" readonly style="width:200px;" title="${esc(port ? `Port ${port}` : 'purr picks the port when it starts the engine')}"><span class="st-note" style="width:90px;">set by purr</span></div>
     <div class="st-row"><div class="st-row-text"><label class="st-t">Start ${esc(label)} when purr opens</label><div class="st-d">The engine is ready by the time you type. Off: start it yourself.</div></div><input type="checkbox" class="st-switch" role="switch" id="aiCfgAutostart" data-act="autostart" data-engine="${e.id}" aria-label="Start ${esc(label)} when purr opens"${auto.on ? ' checked' : ''} title="${esc(auto.reason)}"><span class="st-note" style="width:90px;">${auto.on ? 'default' : 'off'}</span></div>
     <div class="st-row"><div class="st-row-text"><label class="st-t">Keep running after purr quits</label><div class="st-d">Leave the engine on for other apps. Applies to every engine purr starts.</div></div><input type="checkbox" class="st-switch" role="switch" id="setupKeepRunning" data-act="keep-running" aria-label="Keep engines running after purr quits"${keep ? ' checked' : ''}><span class="st-note" style="width:90px;"></span></div>
-  </div>
-  ${rest.length ? `<details class="st-details"><summary>More ${esc(label)} settings</summary><div class="st-list" style="padding:6px 16px;margin-top:8px;">${rest.map(row).join('')}</div></details>` : ''}`
-}
-
-function configTextHtml(e: EngineStatus): string {
-  const label = ENGINE_LABELS[e.id]
-  const check = tuning ? parseCommandText(e.id, cfgText, tuning, commandCtx(e)) : null
-  const line = !check ? '' : check.ok
-    ? `<div class="st-okline" id="aiCfgCheck" data-ok="1" style="margin-top:8px;font-size:12px;">Looks valid: all options are known to ${esc(label)}${e.version ? ` ${esc(e.version)}` : ''}.</div>`
-    : `<div class="st-err" id="aiCfgCheck" data-ok="0" style="margin-top:8px;">${esc(check.error)}</div>`
-  return `<label class="st-label" for="aiCfgTextArea">The command purr starts ${esc(label)} with. Checked before it is saved.</label>
-    <textarea class="st-input st-textarea code" id="aiCfgTextArea" spellcheck="false" aria-label="The command purr starts ${esc(label)} with">${esc(cfgText)}</textarea>
-    ${line}`
-}
-
-function commandCtx(e: EngineStatus): { model: string; port: string } {
-  const m = modelOfEngine(e.id)
-  const port = (() => { try { return e.baseUrl ? new URL(e.baseUrl).port : '' } catch { return '' } })()
-  return { model: m?.fileName ?? m?.id ?? (tuning?.modelId ?? ''), port }
+  </div>`
 }
 
 function configAdvancedHtml(e: EngineStatus): string {
@@ -1203,8 +1320,12 @@ function findingHtml(f: OptimizeFinding, x: OptimizeEngineEntry): string {
   const step = f.step && !(x.managed && x.running)
     ? `<div class="st-note" style="margin-top:6px;" data-role="opt-step-label">${esc(f.step.label)}</div><div class="st-inline" style="margin-top:4px;"><span class="mono-sm" style="flex:1;min-width:0;overflow-wrap:anywhere;color:var(--st-text-2);" title="${esc(f.step.source)}">${esc(f.step.copyText)}</span><button class="st-btn sm" type="button" data-act="copy-step" data-copy="${esc(f.step.copyText)}">Copy</button></div>`
     : ''
+  // a finding that names its launch settings (Strata / Basalt offload)
+  // saves them, then restarts; the others are the row 70 auto-tune
   const btn = canApply
-    ? `<button class="st-btn primary" type="button" data-act="apply-optimize" data-engine="${esc(x.id)}">Apply</button>`
+    ? f.tune
+      ? `<button class="st-btn primary" type="button" data-act="apply-tune" data-engine="${esc(x.id)}" data-kind="${esc(f.kind)}">Apply</button>`
+      : `<button class="st-btn primary" type="button" data-act="apply-optimize" data-engine="${esc(x.id)}">Apply</button>`
     : ''
   return `<div class="st-item" data-finding="${esc(f.kind)}" style="gap:12px;"><span class="st-dot warn"></span><div class="st-item-text" style="flex-basis:280px;"><div class="st-t">${esc(title)}</div>${why ? `<div class="st-line">${esc(why)}</div>` : ''}${step}</div>${btn}</div>`
 }
@@ -1254,7 +1375,12 @@ function optimizeHtml(): string {
       : `<button class="st-btn primary" type="button" data-act="download-model" data-engine="${s.engine}" data-model="${esc(s.modelId)}">Install</button>`
     sugg = `<div class="st-item" data-finding="switch-model" style="gap:12px;"><span class="st-dot warn"></span><div class="st-item-text"><div class="st-t">Switch model: ${esc(s.label)}</div><div class="st-line">${esc(s.reason)}${s.speed ? ` · ${esc(formatSpeed(s.speed))} (estimate)` : ''}</div></div>${btn}</div>`
   }
-  return `${head}${tuneCard}${note}${findings}${sugg}
+  // Strata / Basalt: what the engine reports about its experts, drafting
+  // and speed (offload.ts offloadSummary), first
+  const offload = x.offloadSummary
+    ? `<div class="st-card" data-role="opt-offload" style="padding:12px 16px;margin-bottom:14px;"><div class="st-t">What ${esc(label)} reports</div><div class="st-line">${esc(x.offloadSummary)}</div></div>`
+    : ''
+  return `${head}${offload}${tuneCard}${note}${findings}${sugg}
     <p class="st-note" style="margin:14px 0 0;">For engines you started yourself (outside purr), Optimize shows the exact setting to change, with a copy button, and never edits their files.</p>`
 }
 
@@ -1354,78 +1480,59 @@ export function openPage(p: Page, engineId: string | null = null): void {
     searchNote = ''
   }
   if (p === 'config' && engineId) {
-    configMode = 'simple'
-    tuning = null
     cfgDraft = {}
-    void loadTuning(engineId as EngineId)
   }
   if (p === 'addEngine') existingOpen = false
   render()
   document.querySelector('#settingsMain')?.scrollTo({ top: 0 })
 }
 
-async function loadTuning(id: EngineId): Promise<void> {
-  const m = modelOfEngine(id)
+async function loadTuning(id: EngineId, modelId?: string): Promise<void> {
+  const m = modelId ? models.find((x) => x.id === modelId) : modelOfEngine(id)
   const key = `${id}:${m?.id ?? ''}`
   tuningFor = key
   try {
     const t = await setupApi().tuning({ engine: id, ...(m ? { modelId: m.id } : {}) })
     if (tuningFor !== key) return
     tuning = t
-    const e = engineStatus(id)
-    cfgText = e ? buildCommandText(id, t, commandCtx(e)) : ''
   } catch (err) {
     tuning = { engine: id, modelId: m?.id ?? null, line: err instanceof Error ? err.message : 'The settings could not be read', fields: [], overridden: false }
   }
-  if (page === 'config') render()
+  render()
 }
 
-function readSimpleOverrides(): Record<string, string> {
+function readModelOverrides(modelId: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const el of document.querySelectorAll<HTMLElement & { value: string }>('#aiPage [data-cfg-key]')) {
+  const box = [...document.querySelectorAll<HTMLElement>('[data-run-for]')].find((x) => x.getAttribute('data-run-for') === modelId)
+  if (!box) return out
+  for (const el of box.querySelectorAll<HTMLElement & { value: string }>('[data-cfg-key]')) {
     const k = el.getAttribute('data-cfg-key')
-    const v = el.value.trim()
+    const v = (el.value ?? el.getAttribute('data-value') ?? '').trim()
     if (k && v) out[k] = v
   }
   return out
 }
 
-async function saveConfig(reset: boolean): Promise<void> {
-  const e = configEngine()
-  if (!e || !tuning) return
-  let overrides: Record<string, string> | null = null
-  if (!reset) {
-    if (configMode === 'text') {
-      const check = parseCommandText(e.id, cfgText, tuning, commandCtx(e))
-      if (!check.ok) {
-        deps.toast(check.error, '!')
-        render()
-        return
-      }
-      overrides = check.overrides
-    } else {
-      overrides = readSimpleOverrides()
-    }
-  }
-  const modelId = tuning.modelId ?? modelOfEngine(e.id)?.id
-  if (!modelId) {
-    deps.toast(`Get a model for ${ENGINE_LABELS[e.id]} first: its settings belong to a model`, '!')
-    return
-  }
+/** Owner 2026-12-17: saves (or resets) one model's launch settings. */
+async function saveModelTuning(engineId: EngineId, modelId: string, reset: boolean): Promise<void> {
+  const e = engineStatus(engineId)
+  if (!e) return
+  const overrides = reset ? null : readModelOverrides(modelId)
   try {
-    tuning = await setupApi().tuningSet({ engine: e.id, modelId, overrides })
+    tuning = await setupApi().tuningSet({ engine: engineId, modelId, overrides })
     cfgDraft = {}
-    cfgText = buildCommandText(e.id, tuning, commandCtx(e))
-    deps.toast(reset ? `${ENGINE_LABELS[e.id]} is back on purr's values` : `${ENGINE_LABELS[e.id]} settings saved`)
+    deps.toast(reset ? 'Back on purr\'s values' : 'Settings saved')
   } catch (err) {
     deps.toast(err instanceof Error ? err.message : 'The settings could not be saved', '!')
     return
   }
-  if (e.running && ctlEngine() === e.id) {
-    deps.toast(`Restarting ${ENGINE_LABELS[e.id]}...`)
+  await loadData()
+  const serves = e.running && ctlEngine() === engineId && modelOfEngine(engineId)?.id === modelId
+  if (serves) {
+    deps.toast(`Restarting ${ENGINE_LABELS[engineId]}...`)
     void restartManaged()
-  } else if (e.running) {
-    deps.toast(`Restart ${ENGINE_LABELS[e.id]} to use the new settings`)
+  } else if (e.running && modelOfEngine(engineId)?.id === modelId) {
+    deps.toast(`Restart ${ENGINE_LABELS[engineId]} to use the new settings`)
   }
   render()
 }
@@ -1608,6 +1715,30 @@ async function autoTune(id: EngineId): Promise<void> {
   }
 }
 
+/** An offload finding's Apply: saves the launch settings it names (the
+    same setup:tuning:set as the model's own settings), then restarts the
+    engine when it serves that model, like saveModelTuning. */
+async function applyFindingTune(engineId: EngineId, kind: string): Promise<void> {
+  const f = optimize?.engines.find((x) => x.id === engineId)?.findings.find((y) => y.kind === kind && y.tune)
+  if (!f?.tune) return
+  try {
+    tuning = await setupApi().tuningSet({ engine: f.tune.engine, modelId: f.tune.modelId, overrides: f.tune.overrides })
+    cfgDraft = {}
+  } catch (err) {
+    deps.toast(err instanceof Error ? err.message : 'The settings could not be saved', '!')
+    return
+  }
+  const e = engineStatus(engineId)
+  if (e?.running && ctlEngine() === engineId) {
+    deps.toast(`Restarting ${ENGINE_LABELS[engineId]}...`)
+    void restartManaged()
+  } else {
+    deps.toast(`Settings saved. Restart ${ENGINE_LABELS[engineId]} to use them`)
+  }
+  await loadData()
+  render()
+}
+
 function setLogOpen(id: EngineId, open: boolean): void {
   if (open) logOpen.add(id)
   else logOpen.delete(id)
@@ -1685,15 +1816,18 @@ async function onClick(ev: Event): Promise<void> {
       case 'edit-conn': deps.openProvider(el.getAttribute('data-conn')); return
       case 'open-config': openPage('config', engineId); return
       case 'open-optimize': openPage('optimize', engineId); return
-      case 'turn-on':
-        if (engineId) {
-          const m = modelOfEngine(engineId)
-          await startManaged(engineId, m?.id ?? null)
-          ensureTicker()
-          render()
-        }
-        return
       case 'toggle-log': if (engineId) setLogOpen(engineId, !logOpen.has(engineId)); return
+      case 'engine-start':
+      case 'engine-stop':
+      case 'engine-restart':
+        if (engineId) await runEngineAction(act, engineId as EngineId)
+        return
+      case 'model-settings':
+        modelEditOpen = modelEditOpen === modelId ? null : modelId
+        cfgDraft = {}
+        if (modelEditOpen && engineId) void loadTuning(engineId as EngineId, modelEditOpen)
+        render()
+        return
       case 'use-model':
         if (engineId && modelId) await useLocal(engineId, modelId)
         return
@@ -1717,8 +1851,24 @@ async function onClick(ev: Event): Promise<void> {
         render()
         return
       }
-      case 'delete-model': confirmDelete = modelId; render(); return
-      case 'delete-model-no': confirmDelete = null; render(); return
+      case 'delete-model': {
+        confirmDelete = modelId
+        modelEditOpen = null
+        const id = modelId
+        deletePlanFor = id ? { id, plan: null, error: '' } : null
+        render()
+        if (id) {
+          try {
+            const plan = await api.deletePlan({ modelId: id })
+            if (deletePlanFor?.id === id) deletePlanFor = { id, plan, error: '' }
+          } catch (err) {
+            if (deletePlanFor?.id === id) deletePlanFor = { id, plan: null, error: err instanceof Error ? err.message : 'purr could not check this model' }
+          }
+          render()
+        }
+        return
+      }
+      case 'delete-model-no': confirmDelete = null; deletePlanFor = null; render(); return
       case 'delete-model-yes': {
         const m = models.find((x) => x.id === modelId)
         confirmDelete = null
@@ -1726,6 +1876,13 @@ async function onClick(ev: Event): Promise<void> {
         try {
           const removed = await api.remove({ modelId })
           deps.toast(removed ? `${m.label} deleted from disk` : (m.removeNote ?? 'The model was not found'), removed ? '✓' : '!')
+          // owner 2026-12-17: a deleted model is no longer the engine's default
+          const defaults = deps.getSettings().engineDefaultModel ?? {}
+          if (removed && defaults[m.engine] === modelId) {
+            const next = { ...defaults }
+            delete next[m.engine]
+            await deps.persist({ engineDefaultModel: next }, `${ENGINE_LABELS[m.engine]} starts with the last model used`)
+          }
         } catch (err) {
           deps.toast(err instanceof Error ? err.message : 'The model could not be removed', '!')
         }
@@ -1793,19 +1950,10 @@ async function onClick(ev: Event): Promise<void> {
           }
         }
         return
-      case 'cfg-mode': {
-        const mode = el.getAttribute('data-mode') === 'text' ? 'text' : 'simple'
-        if (mode === 'text' && configMode === 'simple' && tuning) {
-          const e = configEngine()
-          const draft = readSimpleOverrides()
-          if (e) cfgText = buildCommandText(e.id, { ...tuning, fields: tuning.fields.map((f) => ({ ...f, value: draft[f.key] ?? f.value })) }, commandCtx(e))
-        }
-        configMode = mode
-        render()
+      case 'cfg-save':
+      case 'cfg-reset':
+        if (engineId && modelId) await saveModelTuning(engineId as EngineId, modelId, act === 'cfg-reset')
         return
-      }
-      case 'cfg-save': await saveConfig(false); return
-      case 'cfg-reset': await saveConfig(true); return
       case 'engine-install':
         if (engineId) await runEngineTask('install-engine', engineId, `Installing ${ENGINE_LABELS[engineId]}`, () => api.install({ engine: engineId }))
         return
@@ -1822,6 +1970,9 @@ async function onClick(ev: Event): Promise<void> {
           await loadData()
           openPage('main')
         }
+        return
+      case 'apply-tune':
+        if (engineId) await applyFindingTune(engineId, el.getAttribute('data-kind') ?? '')
         return
       case 'auto-tune':
       case 'apply-optimize':
@@ -1887,7 +2038,21 @@ async function onChange(ev: Event): Promise<void> {
   const el = ev.target as HTMLElement
   if (!(el.closest('#aiMain') || el.closest('#aiPage') || el.closest('#aiAdvSetup'))) return
   const act = el.getAttribute('data-act')
+  if (act === 'default-model') {
+    // owner 2026-12-17: the model the engine starts with
+    const id = el.getAttribute('data-engine') as EngineId
+    const value = (el as HTMLSelectElement).value
+    const cur = deps.getSettings().engineDefaultModel ?? {}
+    const next = { ...cur }
+    if (value) next[id] = value
+    else delete next[id]
+    const label = models.find((m) => m.id === value)?.label ?? value
+    await deps.persist({ engineDefaultModel: next }, value ? `${ENGINE_LABELS[id]} starts with ${label}` : `${ENGINE_LABELS[id]} starts with the last model used`)
+    render()
+    return
+  }
   if (act === 'engine-switch') {
+    // kept for the switch's tests; the card shows Start / Stop / Restart now
     const id = el.getAttribute('data-engine') as EngineId
     const box = el as HTMLInputElement
     if (box.checked) {
@@ -1896,7 +2061,7 @@ async function onChange(ev: Event): Promise<void> {
       ensureTicker()
     } else {
       const stopped = await stopEngine(id)
-      deps.toast(stopped ? `${ENGINE_LABELS[id]} stopped` : `${ENGINE_LABELS[id]} was not started by purr`)
+      deps.toast(stopped ? `${ENGINE_LABELS[id]} stopped` : foreignStopToast(id))
     }
     await loadData()
     return
@@ -1933,18 +2098,6 @@ function onInput(ev: Event): void {
     scheduleSearch()
     // the usable rows filter at once; the catalog results follow
     render()
-    return
-  }
-  if (el.id === 'aiCfgTextArea') {
-    cfgText = (el as HTMLTextAreaElement).value
-    const e = configEngine()
-    const box = document.querySelector<HTMLElement>('#aiCfgCheck')
-    if (e && tuning && box) {
-      const check = parseCommandText(e.id, cfgText, tuning, commandCtx(e))
-      box.className = check.ok ? 'st-okline' : 'st-err'
-      box.setAttribute('data-ok', check.ok ? '1' : '0')
-      box.textContent = check.ok ? `Looks valid: all options are known to ${ENGINE_LABELS[e.id]}${e.version ? ` ${e.version}` : ''}.` : check.error
-    }
     return
   }
   if (el.matches('[data-cfg-key]')) {

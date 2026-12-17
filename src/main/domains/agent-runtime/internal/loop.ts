@@ -18,7 +18,8 @@
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { app } from 'electron'
-import { join } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
+import { promises as fsp } from 'node:fs'
 import type {
   AgentEvent, AgentStartRequest, AgentStepSpec, AllowedToolName, PlanStepStatus, ToolCall,
 } from '../../../../shared/contracts/agent'
@@ -33,7 +34,7 @@ import { budgetExhaustedMessage, compactMessages, contextBudget, estimateTokens,
 import { pruneUndo, RunCheckpoint } from '../../safety/index'
 import { callSummaryModel } from './summary'
 import {
-  activeStepId, initialPlanUnified, renderPlanBlock, validatePlanArgs, VerificationTracker, VERIFY_NUDGE,
+  activeStepId, initialPlanUnified, renderPlanBlock, validatePlanArgs, MUTATING_TOOLS, VerificationTracker, VERIFY_NUDGE,
 } from './plan'
 import { probeEngine } from '../../providers/index'
 import { stopChat } from '../../providers/index'
@@ -57,7 +58,8 @@ import {
 import { MCP_CALL_TIMEOUT_MS } from '../../extensions/index'
 import { MODEL_TIMEOUT_RETRIES, isLoopbackBaseUrl, type RunWaitState } from '../../../../shared/runWait'
 import { budgetContextWindow, isReasoningLevel, modelKey, resolveParams, type ReasoningLevel, type ResolvedParams } from '../../../../shared/modelConfig'
-import { ANNOUNCE_NUDGE, createTurnState, decideTurn, feedTurnChunk, cutOffMessage, isAnnouncement, MAX_ANNOUNCE_NUDGES, type TurnState } from './turn'
+import { TargetGuard } from './targetGuard'
+import { ANNOUNCE_NUDGE, FAKE_RESULT_NUDGE, withoutFakeToolResults, createTurnState, decideTurn, feedTurnChunk, cutOffMessage, stoppedBeforeCompleteMessage, isAnnouncement, MAX_ANNOUNCE_NUDGES, type TurnState } from './turn'
 
 type Send = (ev: AgentEvent) => void
 
@@ -169,12 +171,18 @@ export function steerAgentRun(runId: string, note: string): boolean {
 
 /* ---------------- the run itself ---------------- */
 
-/** Row 48 part 1: every run reads the code step budget (settings.maxStepsCode,
-    default 40). The old maxSteps (12) stays in the Settings type and the
-    normalizer, unused; the clamping is stepBudgetForMode's code branch. */
-function stepBudget(settings: { maxStepsCode?: number }): number {
-  const n = typeof settings.maxStepsCode === 'number' ? settings.maxStepsCode : DEFAULT_SETTINGS.maxStepsCode
-  return Number.isFinite(n) ? Math.min(100, Math.max(1, Math.round(n))) : DEFAULT_SETTINGS.maxStepsCode
+/** Owner 2026-12-17: no step limit for any run (the per-run budget and its
+    'Max agent steps' setting are gone). The guards stop a run that circles:
+    IdenticalCallGuard (the same call 4 times in a row) and TargetGuard (one
+    target asked again and again). RUN_SAFETY_CEILING only catches a runaway
+    no guard recognises; no real task comes near it. */
+export const RUN_SAFETY_CEILING = 1000
+
+/** The ceiling a run uses; the gates lower it (PURR_TEST_RUN_CEILING) to
+    reach the final-answer path in a few fake turns. */
+function runCeiling(): number {
+  const n = Number(process.env['PURR_TEST_RUN_CEILING'])
+  return Number.isInteger(n) && n > 0 ? n : RUN_SAFETY_CEILING
 }
 
 async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Promise<void> {
@@ -296,9 +304,9 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       protectedPaths: workRoot !== null ? protectedFolders() : [],
       ...(projectInstructions === null ? {} : { projectInstructions }),
     }
-    // row 48 part 1: the step budget is settings.maxStepsCode (default 40)
-    // for EVERY run
-    const maxSteps = stepBudget(settings)
+    // owner 2026-12-17: no step limit; only the safety ceiling
+    const maxSteps = runCeiling()
+    const targets = new TargetGuard()
     // row 10 (§4.2): one checkpoint per run, created lazily (the constructor
     // touches no disk); a read-only run writes nothing. pruneUndo runs at the
     // start of a run that has a work folder and never fails the run.
@@ -400,7 +408,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         repetition guard, step limit): the card then keeps the steps after
         the failure neutral (part 3) and shows the banner (part 9c).
         filesChanged is built from the checkpoints, never from model text. */
-    const emitDone = async (summary: string, endedWithError: boolean, engineInfo?: { providerId: string; label: string; managed: boolean }): Promise<void> => {
+    const emitDone = async (summary: string, endedWithError: boolean, engineInfo?: { providerId: string; label: string; managed: boolean }, partial?: boolean): Promise<void> => {
       const filesChanged = checkpoint
         ? await checkpoint.describeChanges().catch(() => [] as Awaited<ReturnType<RunCheckpoint['describeChanges']>>)
         : []
@@ -408,6 +416,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         kind: 'done', runId, stats, summary,
         ...undoState(), ...doneExtras(),
         ...(endedWithError ? { endedWithError: true } : {}),
+        ...(partial ? { partial: true } : {}),
         ...(filesChanged.length > 0 ? { filesChanged } : {}),
         ...(engineInfo ? { engine: engineInfo } : {}),
       })
@@ -447,6 +456,15 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // row 09 (plan 3.3): one tracker per run; the prompt rule is only in
     // docs/files, the tracker arms wherever a mutating tool can run.
     const tracker = new VerificationTracker()
+    // row 87 item 9a: the read-only streak since the last successful
+    // mutating call; at 10/20/30 the observation gets the nudge
+    let readOnlyStreak = 0
+    const nudgedAt = new Set<number>()
+    // row 87 item 9b: the read_file calls this run already returned
+    // (resolved path + range -> the step that showed them, and the file's
+    // size and mtime then: a file changed since, by any tool or by the
+    // user, reads normally)
+    const readShown = new Map<string, { step: number; path: string; abs: string; sig: string }>()
     // row 48 part 7: the images the renderer attached to this request (base64
     // without the data: prefix), forwarded to the model as image input; the
     // renderer only sends them when the model reports vision
@@ -596,7 +614,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           // as on the tool path, never the single `Answer` step
           flushHeld()
           messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
-          messages.push({ role: 'user', content: ANNOUNCE_NUDGE })
+          messages.push({ role: 'user', content: withoutFakeToolResults(reply.reply.text).found ? FAKE_RESULT_NUDGE : ANNOUNCE_NUDGE })
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `no tool call, asked again${thinkNote}${compactNote}` })
           continue
         }
@@ -648,12 +666,47 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         return
       }
 
+      // owner 2026-12-17: the target guard (targetGuard.ts). A refused target
+      // does not run; the model gets the refusal and the run goes on.
+      const verdict = targets.check(call.name, call.args)
+      if (verdict.refused !== null) {
+        tracker.afterTool(call.name, false)
+        send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${call.name} refused (asked too often)${thinkNote}${compactNote}`, tool: call.name, obs: verdict.refused })
+        messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
+        messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${verdict.refused}` })
+        continue
+      }
+
+      // row 87 item 9b: read_file of the exact same path and range this run
+      // already returned: the model gets the 'already shown' pointer instead
+      // of the content again. A different range or file, or one a
+      // write/edit/shell changed since, reads normally (the streak block
+      // below clears the entries those calls invalidate).
+      if (call.name === 'read_file') {
+        const key = readFileKey(ctx.workFolder, call.args)
+        const prior = key === null ? undefined : readShown.get(key)
+        const shown = prior !== undefined && (await fileSignature(prior.abs)) === prior.sig ? prior : undefined
+        if (shown !== undefined) {
+          const dupObs = `${verdict.note ? `${verdict.note}\n\n` : ''}Already shown above (step ${shown.step}): ${shown.path}. Use it, or read a different part.`
+          tracker.afterTool(call.name, true)
+          send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `read_file already shown${thinkNote}${compactNote}`, tool: 'read_file' })
+          messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
+          messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${truncate(dupObs, MAX_STEPS_OBSERVATION)}` })
+          continue
+        }
+      }
+
       let observation: string
+      // row 87 item 9a: the read-only nudge, added after the observation cut;
+      // the target guard's note joins it
+      let nudge = verdict.note
+      let toolOk = false
       // row 09 (plan 3.2): update_plan changes loop state, not the disk, so
       // it is handled HERE, never in tools.ts. It went through the identical
       // -call guard above like any call.
       if (call.name === 'update_plan') {
         const validated = validatePlanArgs(call.args)
+        toolOk = validated.ok
         if (!validated.ok) {
           // recoverable, like every tool error: the model gets it back
           observation = `TOOL ERROR: update_plan: ${validated.error}`
@@ -711,6 +764,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           } else {
             const executed = await runMcpCall(runId, runTool, call, st, send)
             observation = executed.observation
+            toolOk = executed.ok
             mcpRan = true
             st.mcpRan = true
             tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
@@ -734,6 +788,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         } else {
           const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
           observation = executed.observation
+          toolOk = executed.ok
           tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
           // row 40 (doc follow-ups): collect the digest of a document read
           if (executed.docRead) noteDocRead(st, executed.docRead)
@@ -742,9 +797,18 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       } else {
         const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
         observation = executed.observation
+        toolOk = executed.ok
         tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
         // row 40 (doc follow-ups): collect the digest of a document read
         if (executed.docRead) noteDocRead(st, executed.docRead)
+        // row 87 item 9b: remember a successful read_file of this exact
+        // path + range; the 'already shown' pointer replaces it next time
+        if (executed.ok && call.name === 'read_file' && typeof call.args['path'] === 'string') {
+          const key = readFileKey(ctx.workFolder, call.args)
+          const abs = readFileAbs(ctx.workFolder, call.args)
+          const sig = abs === null ? null : await fileSignature(abs)
+          if (key !== null && abs !== null && sig !== null) readShown.set(key, { step: turn, path: call.args['path'], abs, sig })
+        }
         // row 11 (§5.3.3): the web_search step detail shows the query as
         // sent (after the 200-char cut, displayed cut to 80 chars with
         // '...'), so the user sees what left the machine; every other
@@ -755,12 +819,61 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${toolDetail}${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
       }
 
-      // observe: assistant reply + observation go back to the model
+      // row 87 item 9a: the read-only streak and its nudge (10/20/30). A
+      // successful mutating call (MUTATING_TOOLS + start_process) resets it
+      // and, for the 9b dedup, clears the reads it may have changed: a file
+      // changed since by a write/edit/shell in this run reads normally.
+      if (toolOk && MUTATING_ALL.has(call.name)) {
+        targets.changed()
+        readOnlyStreak = 0
+        nudgedAt.clear()
+        if (call.name === 'run_shell' || call.name === 'start_process') readShown.clear()
+        else {
+          // the paths the call names, resolved like the reads (a './a.ts'
+          // read and an 'a.ts' edit are the same file); move_file names
+          // 'from' and 'to'. The size+mtime check above covers the rest.
+          const changed = new Set<string>()
+          for (const field of ['path', 'from', 'to']) {
+            const abs = readFileAbs(ctx.workFolder, { path: call.args[field] })
+            if (abs !== null) changed.add(abs)
+          }
+          for (const [k, v] of [...readShown]) if (changed.has(v.abs)) readShown.delete(k)
+        }
+      } else if (toolOk && !MUTATING_ALL.has(call.name)) {
+        readOnlyStreak += 1
+        if (readOnlyStreak % READ_NUDGE_EVERY === 0 && !nudgedAt.has(readOnlyStreak)) {
+          nudgedAt.add(readOnlyStreak)
+          const streakNote = readNudgeText(readOnlyStreak)
+          nudge = nudge ? `${nudge}\n${streakNote}` : streakNote
+        }
+      }
+
+      // observe: assistant reply + observation go back to the model. Owner
+      // 2026-12-17 (a 99-read run): the nudge goes FIRST, right under the
+      // header - at the end, a big file's observation lost it to the 6000-char
+      // cut, and the context compaction's stage 2 cuts the tail too, so the
+      // model never saw one
       messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
-      messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${truncate(observation, MAX_STEPS_OBSERVATION)}` })
+      messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${nudge ? `${nudge}\n\n` : ''}${truncate(observation, MAX_STEPS_OBSERVATION)}` })
     }
 
-    const limitMsg = `Step limit reached (${maxSteps} turns) without a final answer.`
+    // row 87 item 9d: the step limit was reached without a final answer.
+    // Instead of the old error right away, ONE more model turn with NO
+    // tools, asked to answer now; its text becomes the run's answer,
+    // marked partial (the card notes it above the answer). The old error
+    // only when that turn gives no text.
+    flushHeld()
+    if (st.stopped || st.ctrl.signal.aborted) { return await finishStopped(st, send, stats) }
+    messages.push({ role: 'user', content: STEP_LIMIT_FINAL_MESSAGE })
+    const final = await modelTurn(runId, st, provider, model, messages, [], 'final', send, stats, resolved, images, budget)
+    if (final.kind === 'stopped') { return await finishStopped(st, send, stats) }
+    const finalText = final.kind === 'reply' && final.reply.kind === 'answer' ? final.reply.text.trim() : ''
+    if (finalText !== '') {
+      for (let i = 0; i < finalText.length; i += 80) send({ kind: 'token', runId, text: finalText.slice(i, i + 80) })
+      await emitDone(finalText, false, undefined, true)
+      return
+    }
+    const limitMsg = `Stopped after ${maxSteps} steps (the safety ceiling) without a final answer.`
     send({ kind: 'error', runId, message: limitMsg, fatal: false })
     // terminal non-fatal path: emit done so the card finalizes (plan, M4 risks)
     await emitDone(limitMsg, true)
@@ -770,6 +883,47 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
 }
 
 const MAX_STEPS_OBSERVATION = 6000
+
+/** Row 87 item 9a: the calls that change something (the row: MUTATING_TOOLS
+    of plan.ts plus start_process); a successful one resets the read-only
+    streak the nudge counts. */
+const MUTATING_ALL: ReadonlySet<string> = new Set([...MUTATING_TOOLS, 'start_process'])
+/** Row 87 item 9a, owner 2026-12-17: the read-only nudge fires every 10 looking calls (no step limit any more) */
+const READ_NUDGE_EVERY = 10
+
+/** Row 87 item 9a: the one-sentence nudge of a long read-only streak. */
+export function readNudgeText(n: number): string {
+  return `You have read ${n} files without changing anything. If you know enough, make the change now.`
+}
+/** Row 87 item 9d: the step-limit final turn's message */
+const STEP_LIMIT_FINAL_MESSAGE = 'Step limit reached. Answer now with what you found and what you changed; say what you did not get to.'
+
+/** Row 87 item 9b: the absolute path a read_file call names, resolved
+    against the work folder (null without a usable path). Only a dedup key:
+    the tool itself applies the containment. */
+function readFileAbs(workFolder: string | null, args: Record<string, unknown>): string | null {
+  const raw = args['path']
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  return workFolder ? resolvePath(workFolder, raw.trim()) : resolvePath(raw.trim())
+}
+
+/** Row 87 item 9b: the dedup key of a read_file call - the resolved path
+    and the range as sent (a different range is a different read). */
+function readFileKey(workFolder: string | null, args: Record<string, unknown>): string | null {
+  const abs = readFileAbs(workFolder, args)
+  return abs === null ? null : JSON.stringify([abs, args['startLine'] ?? null, args['endLine'] ?? null])
+}
+
+/** Row 87 item 9b: size + mtime of a file, or null; a read whose file
+    changed since (whoever changed it) is never answered 'already shown'. */
+async function fileSignature(abs: string): Promise<string | null> {
+  try {
+    const st = await fsp.stat(abs)
+    return `${st.size}:${st.mtimeMs}`
+  } catch {
+    return null
+  }
+}
 
 /**
  * Row 02: resolves the session's project to its instructions file. Never
@@ -865,6 +1019,8 @@ interface AttemptResult {
   reasoningTokens?: number
   /** review row 48 (S3): THIS attempt's completion tokens (stats is the run's sum) */
   evalCount?: number
+  /** row 87 item 5: how the server ended this attempt ('stop' vs 'length') */
+  finishReason?: TurnState['finishReason']
 }
 
 async function modelTurn(
@@ -914,7 +1070,7 @@ async function modelTurn(
     // Row 48 part 5: a prose reply with no JSON object at all IS the final
     // answer; only a broken tool-call attempt stays invalid.
     const decision = decideTurn(t.state, allowedTools, { evalCount: t.stats?.evalCount })
-    return { outcome: null, decision, rawText: t.state.text, reasoningTokens: t.state.reasoningTokens, evalCount: t.stats?.evalCount }
+    return { outcome: null, decision, rawText: t.state.text, reasoningTokens: t.state.reasoningTokens, evalCount: t.stats?.evalCount, finishReason: t.state.finishReason }
   }
 
   const first = await call(1, [], resolved)
@@ -932,9 +1088,23 @@ async function modelTurn(
     if (second.outcome) return second.outcome
     const d2 = second.decision!
     if (d2.kind === 'reply') return { kind: 'reply', reply: d2.reply, raw: d2.raw, reasoningTokens: second.reasoningTokens }
+    // row 87 item 5: 'cut off' is said only when the server ended the turn
+    // 'length'; a turn that ended 'stop' with an incomplete write is the
+    // model's own stopping, with its own message. Thinking on (reasoning
+    // tokens reported, or the request's level not 'off') adds the room note.
+    if (second.finishReason === 'length') {
+      // review 87 F2: the retry itself went out with reasoning 'off' (item
+      // 4), so the original level says nothing about it: thinking counts
+      // only when the server still reported reasoning tokens for the retry
+      const thinkingOn = (second.reasoningTokens ?? 0) > 0 || raised.reasoning !== 'off'
+      return {
+        kind: 'cut',
+        message: cutOffMessage({ evalCount: second.evalCount, reasoningTokens: second.reasoningTokens, thinkingOn }),
+      }
+    }
     return {
       kind: 'cut',
-      message: cutOffMessage({ evalCount: second.evalCount, reasoningTokens: second.reasoningTokens }),
+      message: stoppedBeforeCompleteMessage({ evalCount: second.evalCount, reasoningTokens: second.reasoningTokens }),
     }
   }
   // invalid JSON: one corrective retry, then fatal (plan, M3). Row 48 part 5:
@@ -963,7 +1133,12 @@ function raiseWriteTokens(resolved: ResolvedParams, budget?: ContextBudget, prom
     const cap = Math.max(base, budget.windowTokens - budget.reserveTokens - promptTokens - 256)
     raised = Math.min(raised, cap)
   }
-  return { ...resolved, maxTokens: raised }
+  // row 87 item 4: the retry also asks for reasoning 'off' - the thinking
+  // tokens of the first attempt are what left no room for the file; every
+  // provider kind already turns thinking off for 'off' (wire.ts
+  // reasoning_effort 'none' + chat_template_kwargs enable_thinking false,
+  // presetBodies.ts, anthropicProvider.ts, ollamaProvider.ts think false)
+  return { ...resolved, reasoning: 'off', maxTokens: raised }
 }
 
 interface ModelTurnResult {

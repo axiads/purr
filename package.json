@@ -1,7 +1,7 @@
 {
   "name": "purr",
   "productName": "purr",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "purr - local-first AI agent desktop app for Linux, Windows and macOS",
   "homepage": "https://purr.axiads.com/",
   "repository": {

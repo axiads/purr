@@ -3,6 +3,8 @@
 import type { RunMsg, RunStep } from './types'
 import { esc, schedulePersist, toast } from '../../../shell'
 import type { RunCallView } from '../../../agentView'
+import { computeStages, fmtStageTime } from './runStages'
+import { openTrajectory } from './trajectory'
 import { engine, renderEngine } from '../../providers'
 import { state } from '../../workspace'
 import { renderMessages } from './messages'
@@ -42,49 +44,73 @@ export function stepInner(st: RunStep): string {
 const expandedActivity = new Set<string>()
 
 // The row icons by tool family, the frozen icon style (currentColor stroke).
+// Owner 2026-12-17: search, list and web got their own glyphs, so Trajectory
+// tells the actions apart at a glance (family keys stay for ACTIVITY_ICONS.run
+// users in processes.ts).
 export const ACTIVITY_ICONS: Record<string, string> = {
   read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 7 5 5-5 5"/><path d="M12 19h8"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>',
+  web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18 13.5 13.5 0 0 1 0-18z"/></svg>',
   other: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>',
 }
 
-/** The collapsed summary line of the activity area ('Read 6, edited 4, ran 7
-    commands, 12.3 s'); while the run works it shows the current call
-    ('Editing Navbar.astro...'). Pure. */
-function activitySummaryText(m: RunMsg): string {
+/** The icon kind and colour per tool: each action family gets its own glyph
+    and a theme colour, so the Trajectory rows read at a glance. Unknown
+    tools keep their family's icon and colour. */
+const TOOL_ICON_KINDS: Record<string, string> = {
+  read_file: 'read', read_document: 'read', read_skill_file: 'read',
+  list_files: 'list',
+  search_code: 'search', search_in_documents: 'search', web_search: 'search',
+  github_search: 'search', stackoverflow_search: 'search', wikipedia_lookup: 'search',
+  fetch_url: 'web',
+  edit_file: 'edit', write_file: 'edit', write_report: 'edit', export_document: 'edit',
+  move_file: 'edit', rename_file: 'edit',
+  run_shell: 'run', start_process: 'run', stop_process: 'run', process_output: 'run',
+}
+
+const ICON_COLORS: Record<string, string> = {
+  read: 'var(--text-2)',
+  list: 'var(--text-3)',
+  search: 'var(--accent)',
+  web: 'var(--accent)',
+  edit: 'var(--warn)',
+  run: 'var(--ok)',
+  other: 'var(--text-3)',
+}
+
+/** The collapsed summary chip ('76 reads · 1 edit · 7 cmds · 2m 04s').
+    Owner 2026-12-17: the total is the run's own time (the sum of the stage
+    pills, runStages.ts), never the sum of the tool calls alone, so the two
+    always agree; the current call lives on the card's live line. Pure. */
+export function activitySummaryParts(m: RunMsg): { counts: string; totalMs: number } {
   const calls = m.calls ?? []
-  if (m.status === 'running') {
-    const running = [...calls].reverse().find((c) => c.ok === null) // review row 48 (F5): the CURRENT call is the last open one
-    if (running) return running.label
-  }
-  if (calls.length === 0) return ''
   const counts = { read: 0, edit: 0, run: 0, other: 0 }
-  let totalS = 0
-  for (const c of calls) {
-    counts[c.family]++
-    if (c.durS) totalS += Number.parseFloat(c.durS) || 0
-  }
+  for (const c of calls) counts[c.family]++
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
   const parts: string[] = []
-  if (counts.read > 0) parts.push(`Read ${counts.read}`)
-  if (counts.edit > 0) parts.push(`edited ${counts.edit}`)
-  if (counts.run > 0) parts.push(`ran ${counts.run} commands`)
-  if (counts.other > 0) parts.push(`${counts.other} more`)
-  if (totalS > 0) parts.push(`${totalS.toFixed(1)} s`)
-  return parts.join(', ')
+  if (counts.read + counts.other > 0) parts.push(n(counts.read + counts.other, 'read', 'reads'))
+  if (counts.edit > 0) parts.push(n(counts.edit, 'edit', 'edits'))
+  if (counts.run > 0) parts.push(n(counts.run, 'cmd', 'cmds'))
+  return { counts: parts.join(' · '), totalMs: computeStages(m, Date.now()).totalMs }
 }
 
 /** One expanded activity row: icon by family, the human label (red with the
     error on a failed call), the duration; a click shows the observation (or
     the recovered error), truncated. */
-function activityRow(c: RunCallView): HTMLElement {
+export function activityRow(c: RunCallView): HTMLElement {
   const wrap = document.createElement('div')
   const row = document.createElement('div')
   row.className = 'act etab'
   row.style.cssText = 'max-width:none;cursor:pointer;'
+  // owner 2026-12-17: icon and colour per action kind, family as fallback
+  const kind = TOOL_ICON_KINDS[c.tool] ?? c.family
   const ico = document.createElement('span')
   ico.className = 'etab-ico'
-  ico.innerHTML = ACTIVITY_ICONS[c.family] ?? ACTIVITY_ICONS.other
+  ico.style.color = ICON_COLORS[kind] ?? ICON_COLORS.other
+  ico.innerHTML = ACTIVITY_ICONS[kind] ?? ACTIVITY_ICONS.other
   const name = document.createElement('span')
   name.className = 'etab-name'
   name.style.cssText = 'flex:1;min-width:0;'
@@ -95,7 +121,16 @@ function activityRow(c: RunCallView): HTMLElement {
   dur.className = 'mono'
   dur.style.cssText = 'font-size:9.5px;color:var(--text-3);flex:none;'
   dur.textContent = c.durS ?? ''
-  row.append(ico, name, dur)
+  // owner 2026-12-17: Edit and Run stand out from the muted reads
+  if (c.family === 'edit' || c.family === 'run') {
+    const badge = document.createElement('span')
+    badge.className = `rs-badge ${c.family}`
+    badge.textContent = c.family === 'edit' ? 'Edit' : 'Run'
+    row.append(ico, badge, name, dur)
+  } else {
+    row.classList.add('muted-read')
+    row.append(ico, name, dur)
+  }
   // the observation (or the recovered error), truncated, under the row
   const detailBox = document.createElement('div')
   detailBox.className = 'codebox'
@@ -114,63 +149,22 @@ function activityRow(c: RunCallView): HTMLElement {
     Row 48 part 5: the raw failing reply (first 2000 chars) of a fatal parse
     error stays here, as its own row. */
 export function renderActivitySection(m: RunMsg): HTMLElement | null {
+  // owner 2026-12-17: the card keeps one short link; everything the run did
+  // is listed in the session's Trajectory (the right panel's second tab)
   const calls = m.calls ?? []
   const raw = typeof m.rawError === 'string' ? m.rawError : ''
   if (calls.length === 0 && !raw) return null
   const box = document.createElement('div')
-  box.className = 'summary-box'
-  box.style.marginTop = '8px'
-  const expanded = expandedActivity.has(m.id)
-  const head = document.createElement('div')
-  head.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;'
-  head.setAttribute('role', 'button')
-  head.tabIndex = 0
-  head.setAttribute('aria-label', expanded ? 'Collapse the run activity' : 'Expand the run activity')
-  const sum = document.createElement('span')
-  sum.className = 'mono'
-  sum.style.cssText = 'font-size:10.5px;color:var(--text-3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
-  sum.textContent = activitySummaryText(m)
-  const chev = document.createElement('span')
-  chev.style.cssText = 'flex:none;color:var(--text-3);font-size:10px;'
-  chev.textContent = expanded ? '\u25be' : '\u25b8'
-  head.append(sum, chev)
-  const toggle = (): void => {
-    if (expandedActivity.has(m.id)) expandedActivity.delete(m.id)
-    else expandedActivity.add(m.id)
-    renderMessages()
-  }
-  head.addEventListener('click', toggle)
-  head.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle() }
-  })
+  box.className = 'run-summary'
+  const head = document.createElement('button')
+  head.type = 'button'
+  head.className = 'run-chip mono'
+  head.setAttribute('data-role', 'run-trajectory-link')
+  head.title = 'Show every step of this run in Trajectory'
+  const { counts, totalMs } = activitySummaryParts(m)
+  head.innerHTML = `<span>${esc(counts || (raw ? 'model reply' : ''))}</span>${totalMs > 0 ? `<span class="rs-sep">·</span><span data-run-total>${esc(fmtStageTime(totalMs))}</span>` : ''}<span class="run-chip-chev">\u2192</span>`
+  head.addEventListener('click', () => openTrajectory(m.id))
   box.appendChild(head)
-  if (expanded) {
-    const list = document.createElement('div')
-    list.style.cssText = 'display:flex;flex-direction:column;gap:2px;margin-top:6px;'
-    calls.forEach((c) => list.appendChild(activityRow(c)))
-    if (raw) {
-      const rawRow = document.createElement('div')
-      rawRow.className = 'act etab'
-      rawRow.style.cssText = 'max-width:none;cursor:pointer;'
-      rawRow.title = 'The raw model reply that broke the JSON contract'
-      const rawName = document.createElement('span')
-      rawName.className = 'etab-name'
-      rawName.style.cssText = 'flex:1;min-width:0;color:var(--bad);'
-      rawName.textContent = 'Model reply (raw)'
-      rawRow.appendChild(rawName)
-      const rawBox = document.createElement('div')
-      rawBox.className = 'codebox'
-      rawBox.style.cssText = 'display:none;margin:2px 0 4px;max-height:200px;overflow:auto;white-space:pre-wrap;'
-      rawBox.textContent = raw
-      rawRow.addEventListener('click', () => {
-        rawBox.style.display = rawBox.style.display === 'none' ? 'block' : 'none'
-      })
-      rawRow.append(rawName)
-      list.appendChild(rawRow)
-      list.appendChild(rawBox)
-    }
-    box.appendChild(list)
-  }
   return box
 }
 

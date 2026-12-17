@@ -239,7 +239,7 @@ await check('(1) detect.ts candidates(): the auto candidate on the managed conne
 
 /* ================= (2) the installed models ================= */
 
-await check('(2) listModels: the pack Strata serves is installed + running, no Remove (Strata documents no delete)', async () => {
+await check('(2) listModels: the pack Strata serves is installed + running; no Remove without Strata\'s inventory (owner 2026-12-17: the delete plan needs it)', async () => {
   const strata = await strataFake()
   const { mgr } = makeManager({
     strataBaseUrl: strata.url,
@@ -251,8 +251,7 @@ await check('(2) listModels: the pack Strata serves is installed + running, no R
     assert.ok(m)
     assert.equal(m.downloaded, true)
     assert.equal(m.running, true)
-    assert.notEqual(m.removable, true)
-    assert.match(m.removeNote ?? '', /Strata/)
+    assert.notEqual(m.removable, true, 'no Strata CLI here: purr cannot plan the delete')
     // the other packs are not installed
     assert.equal(list.find((x) => x.id === 'strata-inkling-2-mini-sq-15').downloaded, false)
     assert.ok(strata.seen.some((r) => r.url === '/health') && strata.seen.some((r) => r.url === '/v1/models'))
@@ -273,13 +272,13 @@ await check('(2) listModels: a Strata pack outside the catalog is listed as inst
     assert.ok(m, list.filter((x) => x.engine === 'strata').map((x) => x.id).join(','))
     assert.equal(m.downloaded, true)
     assert.notEqual(m.running, true, '/health loaded:false is not running')
-    assert.deepEqual(setupPlan.modelActions('strata', m), [], 'no Use, no Remove for a pack purr cannot launch or delete')
+    assert.deepEqual(setupPlan.modelActions('strata', m), [], 'not in Strata\'s inventory: no Use (no run config), no Remove (no plan)')
   } finally {
     await strata.close()
   }
 })
 
-await check('(2) listModels: Ollama tags (/api/tags) and the loaded one (/api/ps); Remove only for a tag purr pulled', async () => {
+await check('(2) listModels: Ollama tags (/api/tags) and the loaded one (/api/ps); Remove for every tag (owner 2026-12-17)', async () => {
   const ollama = await ollamaFake({ tags: ['qwen3:4b', 'mistral:latest'], loaded: ['qwen3:4b'] })
   const { mgr, enginesDir } = makeManager({ ollamaBaseUrl: ollama.url })
   try {
@@ -292,21 +291,18 @@ await check('(2) listModels: Ollama tags (/api/tags) and the loaded one (/api/ps
     const extra = list.find((x) => x.id === 'ollama:mistral:latest')
     assert.ok(extra, 'a tag outside the catalog is listed')
     assert.equal(extra.downloaded, true)
-    assert.notEqual(extra.removable, true, 'purr did not pull mistral: no Remove')
-    assert.match(extra.removeNote ?? '', /did not pull/)
+    assert.equal(extra.removable, true, 'owner 2026-12-17: a tag purr did not pull can be deleted too')
     assert.equal(list.find((x) => x.id === 'ollama-gemma3-4b').downloaded, false)
   } finally {
     await ollama.close()
   }
 })
 
-await check('(2) remove: an Ollama tag purr pulled goes through DELETE /api/delete (unloaded first); one it did not pull is never touched', async () => {
+await check('(2) remove: any Ollama tag goes through DELETE /api/delete (unloaded first)', async () => {
   const ollama = await ollamaFake({ tags: ['qwen3:4b', 'mistral:latest'], loaded: ['qwen3:4b'] })
   const { mgr, enginesDir } = makeManager({ ollamaBaseUrl: ollama.url })
   try {
     installed.recordOllamaPull(enginesDir, 'qwen3:4b', true)
-    assert.equal(await mgr.remove({ modelId: 'ollama:mistral:latest' }), false)
-    assert.equal(ollama.seen.filter((r) => r.url === '/api/delete').length, 0, 'no delete for a tag purr did not pull')
     assert.equal(await mgr.remove({ modelId: 'ollama-qwen3-4b' }), true)
     const del = ollama.seen.find((r) => r.url === '/api/delete')
     assert.equal(del.method, 'DELETE')
@@ -315,26 +311,37 @@ await check('(2) remove: an Ollama tag purr pulled goes through DELETE /api/dele
     assert.deepEqual(JSON.parse(unload.body), { model: 'qwen3:4b', keep_alive: 0 })
     assert.ok(ollama.seen.indexOf(unload) < ollama.seen.indexOf(del), 'unloaded before the delete')
     assert.equal(installed.ollamaPulledByPurr(enginesDir).has('qwen3:4b'), false, 'the record forgets it')
+    // owner 2026-12-17: a tag purr did not pull is deleted the same way
+    assert.equal(await mgr.remove({ modelId: 'ollama:mistral:latest' }), true)
+    assert.ok(ollama.seen.some((r) => r.url === '/api/delete' && JSON.parse(r.body).model === 'mistral:latest'))
   } finally {
     await ollama.close()
   }
 })
 
-await check('(2) remove: a GGUF without purr\'s sidecar (hf:local) is not deleted; a catalog file purr downloaded is', async () => {
+await check('(2) remove: a GGUF in purr\'s models folder is deleted, with or without purr\'s sidecar (owner 2026-12-17)', async () => {
   const { mgr, modelsDir } = makeManager()
   writeFileSync(join(modelsDir, 'mine.gguf'), 'x')
   const catFile = CATALOG.find((m) => m.engine === 'llamacpp').source.file
   writeFileSync(join(modelsDir, catFile), 'y')
   const list = await mgr.listModels()
   const local = list.find((x) => x.id === 'hf:local/mine.gguf')
-  assert.notEqual(local.removable, true)
-  assert.equal(await mgr.remove({ modelId: 'hf:local/mine.gguf' }), false)
-  assert.equal(existsSync(join(modelsDir, 'mine.gguf')), true, 'the file stays')
+  assert.equal(local.removable, true)
+  assert.equal(await mgr.remove({ modelId: 'hf:local/mine.gguf' }), true)
+  assert.equal(existsSync(join(modelsDir, 'mine.gguf')), false, 'the file goes')
   const cat = list.find((x) => x.downloaded && x.engine === 'llamacpp' && !x.custom)
   assert.equal(cat.removable, true)
   assert.equal(cat.fileName, catFile)
   assert.equal(await mgr.remove({ modelId: cat.id }), true)
   assert.equal(existsSync(join(modelsDir, catFile)), false)
+})
+
+await check('(2) remove: a deleted model is no longer any engine\'s default (owner 2026-12-17)', async () => {
+  const settings = { endpoints: [], managedEngine: null, engineDefaultModel: { llamacpp: 'hf:local/gone.gguf', strata: 'strata:other' } }
+  const { mgr, modelsDir } = makeManager({ settings })
+  writeFileSync(join(modelsDir, 'gone.gguf'), 'x')
+  assert.equal(await mgr.remove({ modelId: 'hf:local/gone.gguf' }), true)
+  assert.deepEqual(settings.engineDefaultModel, { strata: 'strata:other' })
 })
 
 await check('(2) the renderer rules: Tune only on installed rows; models only for installed or running engines', () => {
@@ -413,6 +420,17 @@ await check('(3) Optimize for Basalt: purr\'s config (max-context 8192 default, 
 })
 
 /* ================= detection + the system badge ================= */
+
+await check('detection: the vLLM purr installed in its venv (<enginesDir>/vllm/.venv) is purr\'s install', async () => {
+  const enginesDir = mkdtempSync(join(tmpRoot, 'eng-vllm-'))
+  const base = { platform: 'linux', enginesDir, hardware: hw(), homeDir: mkdtempSync(join(tmpRoot, 'home-')), pathEnv: '', probePort: async () => null }
+  let v = (await detectEngines(base)).find((s) => s.id === 'vllm')
+  assert.equal(v.installed, 'none', 'negative control')
+  const bin = fakeBinary(join(enginesDir, 'vllm', '.venv', 'bin'), 'vllm', 'console.log("vllm")')
+  v = (await detectEngines(base)).find((s) => s.id === 'vllm')
+  assert.equal(v.installed, 'purr')
+  assert.equal(v.binary, bin)
+})
 
 await check('detection: the Strata installers\' data dir (STRATA_DATA_DIR, XDG / ~/.local/share/strata) and STRATA_BIN_DIR', async () => {
   const home = mkdtempSync(join(tmpRoot, 'home-'))

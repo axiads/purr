@@ -293,9 +293,13 @@ async function openAi() {
   await evalJs(`(() => { const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
   await sleep(1200);
 }
-async function openStore() {
+// owner 2026-12-17: no Change model button; the engine card's 'Get more
+// models for <engine>' opens 'Models for <engine>' with that engine's models
+async function openStore(engineId = 'llamacpp') {
   await openAi();
-  await evalJs(`document.querySelector('#aiChangeModel')?.click()`);
+  const q = `[data-engine-card="${engineId}"] [data-act="open-models"][data-engine="${engineId}"]`;
+  for (let i = 0; i < 40 && !(await evalJs(`!!document.querySelector('${q}')`)); i++) await sleep(150);
+  await evalJs(`document.querySelector('${q}')?.click()`);
   await sleep(500);
 }
 const engineNames = () => evalJs(`[...document.querySelectorAll('[data-engine-card] .st-name')].map((e) => e.textContent.trim()).join(',')`);
@@ -513,15 +517,32 @@ try {
   check('setup-ui: row 69 the managed llama.cpp is started again at launch', autoRunning, JSON.stringify([...pillSeen]));
   check('setup-ui: row 69 the relaunch still shows no wizard once the engine runs', (await modalOpen()) === false);
 
-  // the server controls: the model pill's popover drives the engine
+  // owner 2026-12-17: the model picker has only the Local / Cloud model
+  // lists, no server controls; the engine card in Settings > AI carries the
+  // state badge (Running / Starting / Failed / Stopped) and the Start / Stop /
+  // Restart icon buttons in place of the On/Off switch, with Optimize /
+  // Settings / Log as icon buttons
   await evalJs(`document.querySelector('#modelPill').click()`);
   await sleep(500);
-  const ctlState = () => evalJs(`(() => ({
-    state: document.querySelector('#engineCtlState')?.getAttribute('data-state') ?? '',
-    words: document.querySelector('#engineCtlState')?.textContent ?? '',
-    buttons: [...document.querySelectorAll('#engineCtl button')].map((b) => b.textContent.trim()),
-    pill: document.querySelector('#modelPillText')?.textContent ?? '',
-  }))()`);
+  const pickerCtl = await evalJs(`!!document.querySelector('#engineCtl')`);
+  check('setup-ui: owner 2026-12-17 the model picker has no server controls (#engineCtl gone)', pickerCtl === false);
+  await evalJs(`document.querySelector('#modelPill').click()`);
+  await openAi();
+  const CARD = '[data-engine-card="llamacpp"]';
+  const ctlState = () => evalJs(`(() => {
+    const card = document.querySelector('${CARD}');
+    const badge = card?.querySelector('[data-role="engine-state-badge"]');
+    const icons = card ? [...card.querySelectorAll('.st-head button.st-ico')] : [];
+    return {
+      state: badge?.getAttribute('data-state') ?? '',
+      words: badge?.textContent.trim() ?? '',
+      acts: icons.map((b) => b.getAttribute('data-act')),
+      unlabelled: icons.filter((b) => !(b.getAttribute('aria-label') ?? '').trim()).length,
+      sw: !!card?.querySelector('input[data-act="engine-switch"]'),
+      systemBadge: !!card && [...card.querySelectorAll('.st-name .st-pill')].some((p) => p.textContent.trim() === 'system'),
+      pill: document.querySelector('#modelPillText')?.textContent ?? '',
+    };
+  })()`);
   const waitCtl = async (want) => {
     let last = null;
     for (let i = 0; i < 150; i++) {
@@ -532,102 +553,52 @@ try {
     return last;
   };
   const c1 = await waitCtl('running');
-  check('setup-ui: row 69 the popover shows the local server Running with Stop / Restart / Show log', c1.state === 'running' && c1.words === 'Running' && ['Stop', 'Restart', 'Show log'].every((b) => c1.buttons.includes(b)), JSON.stringify(c1));
-  await evalJs(`document.querySelector('#engineCtlStop').click()`);
+  check('setup-ui: owner 2026-12-17 the engine card says Running in its badge, with Stop / Restart and Optimize / Settings / Log as labelled icons, no switch',
+    c1.state === 'running' && c1.words === 'Running' && !c1.sw && !c1.systemBadge && c1.unlabelled === 0
+      && ['engine-stop', 'engine-restart', 'open-optimize', 'open-config', 'toggle-log'].every((a) => c1.acts.includes(a)) && !c1.acts.includes('engine-start'),
+    JSON.stringify(c1));
+  await evalJs(`document.querySelector('${CARD} [data-act="engine-stop"]').click()`);
   const c2 = await waitCtl('stopped');
-  check('setup-ui: row 69 Stop stops the engine (Stopped, the pill says so, Start offered)', c2.state === 'stopped' && /llama\.cpp · Stopped/.test(c2.pill) && c2.buttons.includes('Start'), JSON.stringify(c2));
-  await evalJs(`document.querySelector('#engineCtlStart').click()`);
+  check('setup-ui: row 69 Stop stops the engine (Stopped, the pill says so, Start offered)', c2.state === 'stopped' && c2.words === 'Stopped' && /llama\.cpp · Stopped/.test(c2.pill) && c2.acts.includes('engine-start') && !c2.acts.includes('engine-stop'), JSON.stringify(c2));
+  await evalJs(`document.querySelector('${CARD} [data-act="engine-start"]').click()`);
   const c3 = await waitCtl('running');
   check('setup-ui: row 69 Start starts it again (Running)', c3.state === 'running', JSON.stringify(c3));
-  await evalJs(`document.querySelector('#engineCtlRestart').click()`);
+  await evalJs(`document.querySelector('${CARD} [data-act="engine-restart"]').click()`);
   await sleep(300);
   const c4 = await waitCtl('running');
   check('setup-ui: row 69 Restart brings it back (Running)', c4.state === 'running', JSON.stringify(c4));
-  await evalJs(`document.querySelector('#engineCtlLogBtn').click()`);
+  await evalJs(`document.querySelector('${CARD} [data-act="toggle-log"]').click()`);
   let logText = '';
   for (let i = 0; i < 30; i++) {
-    logText = await evalJs(`document.querySelector('#engineCtlLog')?.textContent ?? ''`);
-    if (/fake llama-server listening/.test(logText)) break;
+    logText = await evalJs(`document.querySelector('#aiLog-llamacpp')?.textContent ?? ''`);
+    if (/fake llama-server listening/.test(logText) && /--- purr starts llamacpp/.test(logText)) break;
     await sleep(200);
   }
-  check('setup-ui: row 69 Show log shows the engine output', /fake llama-server listening/.test(logText) && /--- purr starts llamacpp/.test(logText), logText.slice(-200));
-  const strayP = await evalJs(`(() => {
-    const known = new Set();
-    for (const sheet of document.styleSheets) { let rules = []; try { rules = [...sheet.cssRules]; } catch { continue; } const walk = (list) => { for (const r of list) { if (r.selectorText) for (const m of r.selectorText.matchAll(/\\.([A-Za-z_][\\w-]*)/g)) known.add(m[1]); if (r.cssRules) walk([...r.cssRules]); } }; walk(rules); }
-    const used = new Set();
-    for (const el of document.querySelectorAll('#engineCtl, #engineCtl *')) for (const c of el.classList) used.add(c);
-    return [...used].filter((c) => !known.has(c));
-  })()`);
-  check('setup-ui: row 69 the server controls use only classes the stylesheet defines', strayP.length === 0, JSON.stringify(strayP));
+  check('setup-ui: row 69 Log shows the engine output on the card', /fake llama-server listening/.test(logText) && /--- purr starts llamacpp/.test(logText), logText.slice(-200));
+  const strayP = await strayClasses(CARD);
+  check('setup-ui: row 69 the engine card uses only classes the stylesheet defines', strayP.length === 0, JSON.stringify(strayP));
+  // the other cards (servers and connections) carry no engine controls
+  const others = await evalJs(`[...document.querySelectorAll('#settingsPop [data-conn-card]')].map((c) => ({ id: c.getAttribute('data-conn-card'), ctl: !!c.querySelector('[data-act^="engine-"]') }))`);
+  check('setup-ui: row 82 the other cards have no engine controls', others.every((o) => !o.ctl), JSON.stringify(others));
 
-  // row 82: Settings > Connections - the card of the engine purr manages
-  // carries the same controls (Running, Stop / Restart / Show log, one
-  // implementation with the popover); any other card carries Test only
-  await evalJs(`document.querySelector('#modelPill').click()`);
-  await evalJs(`(async () => {
-    const pop = document.querySelector('#settingsPop');
-    if (!pop.classList.contains('open')) document.querySelector('#btnSettings').click();
-    await new Promise((r) => setTimeout(r, 600));
-  })()`);
-  const connCtl = () => evalJs(`(() => {
-    const card = document.querySelector('#settingsEndpoints [data-conn-id="purr:llamacpp"]');
-    const others = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].filter((c) => c.getAttribute('data-conn-id') !== 'purr:llamacpp' && c.parentElement?.id === 'settingsEndpoints');
-    return {
-      card: !!card,
-      state: card?.querySelector('#connCtlState')?.getAttribute('data-state') ?? '',
-      words: card?.querySelector('#connCtlState')?.textContent ?? '',
-      buttons: card ? [...card.querySelectorAll('[data-role="conn-server-ctl"] button')].map((b) => b.textContent.trim()) : [],
-      hasTestOnManaged: !!card?.querySelector('[data-role="conn-test"]'),
-      others: others.map((c) => ({ id: c.getAttribute('data-conn-id'), test: !!c.querySelector('[data-role="conn-test"]'), ctl: !!c.querySelector('[data-role="conn-server-ctl"]') })),
-    };
-  })()`);
-  let k1 = null;
-  for (let i = 0; i < 60; i++) { k1 = await connCtl(); if (k1.state === 'running') break; await sleep(150); }
-  check('setup-ui: row 82 the managed connection card shows Running with Stop / Restart / Show log', k1.card && k1.state === 'running' && k1.words === 'Running' && ['Stop', 'Restart', 'Show log'].every((b) => k1.buttons.includes(b)) && !k1.hasTestOnManaged, JSON.stringify(k1));
-  check('setup-ui: row 82 the other connection cards have Test and no server controls', k1.others.length > 0 && k1.others.every((o) => o.test && !o.ctl), JSON.stringify(k1.others));
-  await evalJs(`document.querySelector('#connCtlStop')?.click()`);
-  let k2 = null;
-  for (let i = 0; i < 150; i++) { k2 = await connCtl(); if (k2.state === 'stopped') break; await sleep(150); }
-  check('setup-ui: row 82 Stop on the card stops the engine (Stopped, Start offered)', k2.state === 'stopped' && k2.buttons.includes('Start'), JSON.stringify(k2));
-  await evalJs(`document.querySelector('#connCtlStart')?.click()`);
-  let k3 = null;
-  for (let i = 0; i < 200; i++) { k3 = await connCtl(); if (k3.state === 'running') break; await sleep(150); }
-  check('setup-ui: row 82 Start on the card starts it again (Running)', k3.state === 'running', JSON.stringify(k3));
-  await evalJs(`document.querySelector('#connCtlLogBtn')?.click()`);
-  let connLog = '';
-  for (let i = 0; i < 30; i++) {
-    connLog = await evalJs(`document.querySelector('#connCtlLog')?.textContent ?? ''`);
-    if (/fake llama-server listening/.test(connLog)) break;
-    await sleep(200);
-  }
-  check('setup-ui: row 82 Show log on the card shows the engine output', /fake llama-server listening/.test(connLog), connLog.slice(-160));
-  // Test on another card reports in plain words
-  const testRes = await evalJs(`(async () => {
-    const card = [...document.querySelectorAll('#settingsEndpoints [data-conn-id]')].find((c) => c.querySelector('[data-role="conn-test"]'));
-    if (!card) return null;
-    card.querySelector('[data-role="conn-test"]').click();
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 150));
-      const st = card.querySelector('[data-role="conn-status"]');
-      if (st?.getAttribute('data-test')) return st.textContent;
-    }
-    return card.querySelector('[data-role="conn-status"]')?.textContent ?? '';
-  })()`);
-  check('setup-ui: row 82 Test on an unmanaged card reports the result', typeof testRes === 'string' && /^Test: /.test(testRes), String(testRes));
-  // row 82 part 4: the status popover always carries the Engines & models
-  // (Optimize) link, not only when something is off
+  // owner 2026-12-17: the telemetry popover has no Optimize hint link
+  // (Optimize lives on the engine card) and says the server state as a badge
   await evalJs(`(() => { const pop = document.querySelector('#settingsPop'); if (pop.classList.contains('open')) document.querySelector('#btnSettings').click(); })()`);
   await evalJs(`document.querySelector('#btnTelemetry')?.click()`);
-  let hintLink = null;
+  let tel = null;
   for (let i = 0; i < 40; i++) {
-    hintLink = await evalJs(`(() => { const b = document.querySelector('#optimizeHint #optimizeHintOpen'); const h = document.querySelector('#optimizeHint'); return b ? { text: b.textContent, shown: h.style.display !== 'none' } : null; })()`);
-    if (hintLink) break;
+    tel = await evalJs(`(() => ({
+      link: !!document.querySelector('#optimizeHintOpen'),
+      hintShown: (document.querySelector('#optimizeHint')?.style.display ?? 'none') !== 'none',
+      badge: document.querySelector('#engineState [data-role="engine-online"]')?.textContent.trim() ?? '',
+      badgeCls: document.querySelector('#engineState [data-role="engine-online"]')?.className ?? '',
+    }))()`);
+    if (tel.badge) break;
     await sleep(150);
   }
-  check('setup-ui: row 82 the status popover always has the Settings > AI / Optimize link', !!hintLink && hintLink.shown && /Settings > AI/.test(hintLink.text), JSON.stringify(hintLink));
-  await evalJs(`document.querySelector('#optimizeHintOpen')?.click()`);
-  await sleep(500);
-  check('setup-ui: row 82/83 the link opens Settings > AI', (await settingsOpen()) && (await evalJs(`document.querySelector('[data-section-panel="ai"]').style.display !== 'none' && !!document.querySelector('#aiMain h2')`)));
+  check('setup-ui: owner 2026-12-17 the telemetry popover has no Optimize link and shows the server state as a badge',
+    !!tel && tel.link === false && tel.hintShown === false && tel.badge === 'Online' && /\bbadge\b/.test(tel.badgeCls), JSON.stringify(tel));
+  await evalJs(`document.querySelector('#btnPopClose')?.click()`);
   await stopApp();
 
   // back to a fresh profile state for the Skip checks: no connection, no
@@ -665,9 +636,17 @@ try {
   check('setup-ui: row 83 the engines and models live in Settings > AI (R06)', mgr.open && mgr.ai, JSON.stringify(mgr));
   const strayM = await strayClasses('#settingsPop');
   check('setup-ui: Settings uses only classes the stylesheet defines (row 83: new ones defined in index.html)', strayM.length === 0, JSON.stringify(strayM));
+  const head = await evalJs(`({ now: !!document.querySelector('#aiNowUsing'), change: !!document.querySelector('#aiChangeModel'), more: document.querySelector('[data-engine-card="llamacpp"] [data-act="open-models"][data-engine="llamacpp"]')?.textContent.trim() ?? '' })`);
+  check('setup-ui: owner 2026-12-17 no Now using card, no Change model; the engine card offers Get more models for llama.cpp', !head.now && !head.change && head.more === 'Get more models for llama.cpp', JSON.stringify(head));
   await openStore();
-  const dlBtn = await evalJs(`!!document.querySelector('#aiPage [data-act="download-model"][data-engine="llamacpp"]')`);
-  check('setup-ui: a catalog llama.cpp model not on disk offers Download in Change model (review 1 F2)', dlBtn === true);
+  const store = await evalJs(`({
+    title: document.querySelector('#aiPage .st-page-title')?.textContent ?? '',
+    back: !!document.querySelector('#aiPage .st-back[data-act="back"]'),
+    dl: !!document.querySelector('#aiPage [data-act="download-model"][data-engine="llamacpp"]'),
+    others: [...document.querySelectorAll('#aiPage [data-act="download-model"]')].filter((b) => b.getAttribute('data-engine') !== 'llamacpp').length,
+  })`);
+  check('setup-ui: owner 2026-12-17 the models page is Models for llama.cpp, with a Back button and only its models', store.title === 'Models for llama.cpp' && store.back && store.others === 0, JSON.stringify(store));
+  check('setup-ui: a catalog llama.cpp model not on disk offers Download in Models for llama.cpp (review 1 F2)', store.dl === true);
   await evalJs(`document.querySelector('#aiPage [data-act="back"]')?.click()`);
   await sleep(400);
   check('setup-ui: AI lists the installed engines; Advanced has the token, folder and custom download (R06)', /llama\.cpp/.test(mgr.engines) && mgr.token === 'password' && mgr.choose && mgr.custom, JSON.stringify(mgr));
@@ -740,8 +719,8 @@ try {
   const modelRow = await evalJs(`[...document.querySelectorAll('[data-engine-card="llamacpp"] [data-role="model-row"] .st-mname')].some((e) => (e.getAttribute('title') ?? '').includes('tiny.gguf'))`);
   check('setup-ui: the GGUF landed in the models folder and the llama.cpp card lists it', gguf && modelRow, JSON.stringify({ gguf, modelRow }));
 
-  // row 82 / 83: the installed row carries Use and the trash; Download rows
-  // (Change model) never carry Tune (row 83: tuning is the engine's
+  // row 82 / 83: the installed row carries Use, Edit and the trash (owner
+  // 2026-12-17: in that order); Download rows (Models for <engine>) never carry Tune (row 83: tuning is the engine's
   // Settings page); the trash asks inline, naming the model and its size,
   // and Keep deletes nothing
   const tinyRow = `[...document.querySelectorAll('[data-engine-card="llamacpp"] [data-role="model-row"]')].find((r) => (r.querySelector('.st-mname')?.getAttribute('title') ?? '').includes('tiny.gguf'))`;
@@ -753,7 +732,20 @@ try {
       size: tiny?.querySelector('.st-size')?.textContent ?? '',
     };
   })()`);
-  check('setup-ui: row 82/83 the installed model row: size, Use and Remove (trash)', rows82.useLabel === 'Use' && ['use-model', 'delete-model'].every((a) => rows82.tinyActs.includes(a)) && /GB/.test(rows82.size), JSON.stringify(rows82));
+  check('setup-ui: row 82/83 the installed model row: size, then Use, Edit and Delete (trash) in that order', rows82.useLabel === 'Use' && JSON.stringify(rows82.tinyActs) === JSON.stringify(['use-model', 'model-settings', 'delete-model']) && /GB/.test(rows82.size), JSON.stringify(rows82));
+  // owner 2026-12-17: the row's Edit opens the model's own launch settings
+  // inline; they load (the Edit button names its engine) instead of staying
+  // on 'Reading the settings...'
+  await evalJs(`(() => { const row = ${tinyRow}; row?.querySelector('[data-act="model-settings"]')?.click(); })()`);
+  let runBox = null;
+  for (let i = 0; i < 60; i++) {
+    runBox = await evalJs(`(() => { const r = document.querySelector('[data-engine-card="llamacpp"] [data-role="model-run"]'); return r ? { text: r.textContent.replace(/\\s+/g, ' ').trim(), fields: !!r.querySelector('[data-run-for] [data-cfg-row]') } : null; })()`);
+    if (runBox && runBox.fields) break;
+    await sleep(150);
+  }
+  check('setup-ui: owner 2026-12-17 Edit on a model row loads its launch settings inline (not stuck on Reading the settings)', !!runBox && runBox.fields && !/Reading the settings/.test(runBox.text), JSON.stringify(runBox).slice(0, 300));
+  await evalJs(`(() => { const row = ${tinyRow}; row?.querySelector('[data-act="model-settings"]')?.click(); })()`);
+  await sleep(300);
   await openStore();
   const store82 = await evalJs(`(() => {
     const rows = [...document.querySelectorAll('#aiPage [data-store-row]')];
@@ -768,7 +760,8 @@ try {
   await evalJs(`(() => { const row = ${tinyRow}; row?.querySelector('[data-act="delete-model"]')?.click(); })()`);
   await sleep(300);
   const confirm82 = await evalJs(`(() => ({
-    text: document.querySelector('[data-role="model-delete-confirm"]')?.textContent ?? '',
+    // owner 2026-12-17: the confirm also says what goes and how (a block)
+    text: (document.querySelector('[data-role="model-delete-confirm"]')?.textContent ?? '').replace(/\\s+/g, ' ').trim(),
     ok: document.querySelector('[data-act="delete-model-yes"]')?.textContent ?? '',
   }))()`);
   check('setup-ui: row 82/83 Remove asks first inline, naming the model and its size', /^Delete tiny.* \(\d/.test(confirm82.text) && /from disk\?/.test(confirm82.text) && confirm82.ok === 'Delete', JSON.stringify(confirm82));
@@ -789,12 +782,12 @@ try {
     // row 83: the engine card's line says how it runs once it is running
     const st = await evalJs(`(() => ({
       line: document.querySelector('[data-engine-card="llamacpp"] [data-role="engine-line"]')?.textContent ?? '',
-      now: document.querySelector('#aiNowUsing')?.textContent.replace(/\\s+/g, ' ') ?? '',
+
       toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '),
     }))()`);
     startDiag = JSON.stringify({ btn: startBtnFound, ...st }).slice(0, 400);
     if (/^(Uses your|Runs on the CPU)/.test(st.line)) { started = true; break; }
-    if (/did not start/.test(st.now)) break;
+    if (/^Did not start/.test(st.line)) break;
     await sleep(150);
   }
   check('setup-ui: the custom model starts the engine (running badge)', started, startDiag);
@@ -907,7 +900,7 @@ try {
 
   await bootApp('boot 6');
   const openManager = async () => { await openAi(); };
-  await openStore();
+  await openStore('strata');
   const strataDl = await evalJs(`(() => {
     const b = document.querySelector('#aiPage [data-act="download-model"][data-model="strata-inkling-2-mini-sq-10"]');
     if (!b) return false;
@@ -952,13 +945,14 @@ try {
 
   // Ollama: start (the child gets the mapped port), pull with progress, chat
   await openManager();
-  // row 83: the Ollama card's On switch starts it (the server controls)
-  await evalJs(`(() => { const sw = document.querySelector('[data-act="engine-switch"][data-engine="ollama"]'); if (!sw) return false; sw.checked = true; sw.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  // owner 2026-12-17: the Ollama card's Start button starts it (no switch)
+  for (let i = 0; i < 40 && !(await evalJs(`!!document.querySelector('[data-engine-card="ollama"] [data-act="engine-start"]')`)); i++) await sleep(150);
+  await evalJs(`document.querySelector('[data-engine-card="ollama"] [data-act="engine-start"]')?.click()`);
   let ollamaStart = null;
   for (let i = 0; i < 200; i++) {
-    // running, and the start task over (the Now using card no longer loads)
-    const st = await evalJs(`({ line: document.querySelector('[data-engine-card="ollama"] [data-role="engine-line"]')?.textContent ?? '', now: document.querySelector('#aiNowUsing')?.getAttribute('data-state') ?? '' })`);
-    if (/^(Uses your|Runs on the CPU)/.test(st.line) && st.now !== 'loading') { ollamaStart = st.line; break; }
+    // running, and the start task over (no model row of the card still loading)
+    const st = await evalJs(`({ line: document.querySelector('[data-engine-card="ollama"] [data-role="engine-line"]')?.textContent ?? '', loading: !!document.querySelector('[data-engine-card="ollama"] [data-role="model-loading"]') })`);
+    if (/^(Uses your|Runs on the CPU)/.test(st.line) && !st.loading) { ollamaStart = st.line; break; }
     await sleep(150);
   }
   check('setup-ui: row 69 Start Ollama runs the engine on the mapped test port', !!ollamaStart, String(ollamaStart));

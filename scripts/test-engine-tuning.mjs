@@ -903,6 +903,12 @@ await check('row 70 (2): override-urile se salveaza per engine+model si sunt ami
   const p2 = await mgr2.tuningPreview('llamacpp', 'fx-gguf')
   assert.equal(p2.overridden, true)
   assert.equal(p2.fields.find((f) => f.key === 'context').value, '16384')
+  // owner 2026-12-17: the preview names the model it was asked for, also one
+  // outside the catalog (a custom GGUF): the engine card's inline launch
+  // settings match on it and otherwise stayed on 'Reading the settings...'
+  assert.equal(p2.modelId, 'fx-gguf')
+  const outside = await mgr2.tuningPreview('llamacpp', 'not-in-the-catalog.gguf')
+  assert.equal(outside.modelId, 'not-in-the-catalog.gguf')
   // reset (null) sterge intrarea
   const p3 = await mgr2.setTuningOverrides('llamacpp', 'fx-gguf', null)
   assert.equal(p3.overridden, false)

@@ -7,6 +7,10 @@
 // seven fields under 'Advanced', 'server default' placeholders, save on
 // blur). The invalid-number, empty-input, cap and not-detected rules are
 // unchanged. The context-window field left the editor (QUESTIONS.md pick).
+// Owner 2026-12-17: the models panel moved from Settings > AI > Advanced to
+// each connection's Edit page (#connEditModels); the editor lost its header,
+// its sampling 'Advanced' toggle (every field shows) and its Reset button;
+// the open row's Edit becomes a close (X) and Custom focuses temperature.
 //
 // Runs the built app (out/) under an ISOLATED HOME and an isolated
 // --user-data-dir and drives it over CDP, the same harness as
@@ -48,8 +52,9 @@ const MODEL_A = 'row15-alpha.gguf';
 const MODEL_B = 'row15-beta.gguf';
 const KEY_A = `${EP_ID}::${MODEL_A}`;
 const KEY_B = `${EP_ID}::${MODEL_B}`;
-const GHOST_EP = 'manual:row15-gone';
-const ORPHAN_KEY = `${GHOST_EP}::ghost-model`;
+// owner 2026-12-17: the configs of models the probe did not list show on
+// their own connection's Edit page, so the orphan lives on EP_ID
+const ORPHAN_KEY = `${EP_ID}::ghost-model`;
 const DEFAULT_PROMPT = "Reply in the same language as the user's message.";
 // the editor selector, reused by every in-page call below
 const EDITOR_Q = `#settingsPop [data-role="model-editor"][data-model-key="${KEY_A}"]`;
@@ -288,18 +293,17 @@ async function openPop() {
     return false;
   })()`);
   await evalJs(`document.querySelector('#btnSettings').click()`);
-  // row 83: the connections and the per-model editor live in Settings > AI > Advanced
-  await evalJs(`(() => { const d = document.querySelector('#aiAdvanced'); if (d) d.open = true; return true; })()`);
+  // owner 2026-12-17: the per-model settings left Settings > AI > Advanced;
+  // they live on the connection's Edit page (#connEditModels), opened by the
+  // Edit button of its card in Settings > AI
   const ready = await evalJs(`(async () => {
     const pop = document.querySelector('#settingsPop');
     for (let i = 0; i < 80; i++) {
       await new Promise((r) => setTimeout(r, 100));
-      // row 49 part 5: the card itself is the toggle (the old
-      // [data-role="conn-models"] button is gone); open the card unless it
-      // already shows its models panel
-      const card = pop.querySelector('[data-conn-id="${EP_ID}"]');
-      if (card && !card.querySelector('[data-role="conn-models-panel"]')) card.querySelector('[data-role="conn-head"]')?.click();
-      if (pop.querySelector('[data-model-key="${KEY_A}"]')) return true;
+      if (!document.querySelector('#connWizardModal').classList.contains('open')) {
+        pop.querySelector('[data-act="edit-conn"][data-conn="${EP_ID}"]')?.click();
+      }
+      if (pop.querySelector('#connEditModels [data-model-key="${KEY_A}"]')) return true;
     }
     return false;
   })()`);
@@ -382,40 +386,43 @@ function waitCfgMain(key, predicate, timeoutMs) {
   })()`);
 }
 
-/* ---- R01 (row 46 part 1): the Connections section holds the endpoint card;
-   its expanded models panel carries one .ep-row per probed model ---- */
+/* ---- R01 (row 46 part 1, owner 2026-12-17): the connection's Edit page
+   holds its models panel, one .ep-row per probed model ---- */
 
 const block = await evalJs(`(() => {
   const pop = document.querySelector('#settingsPop');
   const labs = [...pop.querySelectorAll('.pop-lab > span')].map((s) => s.textContent);
-  const panel = pop.querySelector('[data-role="conn-models-panel"]');
+  const panel = pop.querySelector('#connEditModels [data-role="conn-models-panel"]');
   const rows = panel ? [...panel.querySelectorAll('.ep-row[data-model-key]')].map((r) => ({
     key: r.getAttribute('data-model-key'),
     name: r.querySelector('.ep-name')?.textContent ?? '',
-    badge: r.querySelector('.m-badge')?.textContent ?? '',
+    badges: [...r.querySelectorAll('.m-badge')].map((b) => b.textContent),
     edit: r.querySelector('[data-role="model-edit"]')?.textContent ?? '',
     editRole: r.querySelector('[data-role="model-edit"]')?.getAttribute('data-role') ?? '',
   })) : [];
   const navLabels = [...pop.querySelectorAll('.set-nav-item')].map((s) => s.textContent.trim());
   const advLabs = [...pop.querySelectorAll('#aiAdvanced .st-h3')].map((s) => s.textContent.trim());
-  return { labs, rows, panel: !!panel, navLabels, advLabs };
+  const oldList = !!pop.querySelector('#settingsEndpoints, #btnAddConnection, #settingsModelsAbsent');
+  return { labs, rows, panel: !!panel, navLabels, advLabs, oldList };
 })()`);
 check('row83: no Models nav section; the first section is AI (it holds the connections)',
   !block.navLabels.includes('Models') && block.navLabels[0] === 'AI',
   JSON.stringify(block.navLabels));
-check('row46: the endpoint card expands its models inline (the rows live under the card, not in their own section)',
-  block.panel === true && block.advLabs.includes('Connections and per-model settings') && !block.labs.includes('models'),
-  JSON.stringify({ labs: block.labs, adv: block.advLabs }));
+check('owner 2026-12-17: the models panel lives on the connection\'s Edit page; Advanced has no connections list',
+  block.panel === true && block.oldList === false && !block.advLabs.includes('Connections and per-model settings') && !block.labs.includes('models'),
+  JSON.stringify({ labs: block.labs, adv: block.advLabs, oldList: block.oldList }));
 const rowA = block.rows.find((r) => r.key === KEY_A);
 const rowB = block.rows.find((r) => r.key === KEY_B);
-check('row15: one row per probed model with name, provider badge and Edit',
-  !!rowA && !!rowB && rowA.name === MODEL_A && rowA.badge === EP_LABEL && rowA.edit === 'Edit' && rowA.editRole === 'model-edit'
-    && rowB.name === MODEL_B && rowB.badge === EP_LABEL,
+check('row15 (owner 2026-12-17): one row per probed model with name and Edit, no connection badge',
+  !!rowA && !!rowB && rowA.name === MODEL_A && !rowA.badges.includes(EP_LABEL) && rowA.edit === 'Edit' && rowA.editRole === 'model-edit'
+    && rowB.name === MODEL_B && !rowB.badges.includes(EP_LABEL),
   JSON.stringify({ rows: block.rows }).slice(0, 300));
 
 /* ---- R02/R03 (row 46 part 2): Edit expands the restructured editor ---- */
 
 await evalJs(`document.querySelector('#settingsPop [data-model-key=${JSON.stringify(KEY_A)}] [data-role="model-edit"]').click()`);
+check('owner 2026-12-17: the open row\'s Edit becomes a close (X)',
+  await evalJs(`(() => { const b = document.querySelector('#settingsPop .ep-row[data-model-key=${JSON.stringify(KEY_A)}] [data-role="model-edit"]'); return !!b && b.textContent === '' && b.getAttribute('aria-expanded') === 'true' && /^Close/.test(b.getAttribute('aria-label') ?? ''); })()`));
 // review-1 F1: the Edit click re-renders the block, detaching its own button
 // before the click reaches the document's outside-click handler; the modal
 // must stay open (a real user click bubbles exactly like this one)
@@ -424,10 +431,8 @@ check('row15: clicking Edit keeps the settings modal open',
 const editor = await evalJs(`(() => {
   const ed = document.querySelector('${EDITOR_Q}');
   if (!ed) return null;
-  const head = ed.querySelector('[data-role="mc-head"]');
   return {
-    headName: head?.querySelector('.ep-name')?.textContent ?? '',
-    headBadge: head?.querySelector('.m-badge')?.textContent ?? '',
+    head: !!ed.querySelector('[data-role="mc-head"]'),
     fields: [...ed.querySelectorAll('[data-field]')].map((el) => el.getAttribute('data-field')),
     // row 34 (B): the native select is a custom dropdown; the options are the
     // role=option rows of its listbox (same labels, same order)
@@ -442,13 +447,12 @@ const editor = await evalJs(`(() => {
     ctxField: !!ed.querySelector('[data-field="contextWindow"]'),
   };
 })()`);
-check('row46: the editor header carries the model name and its endpoint',
-  editor?.headName === MODEL_A && editor?.headBadge === EP_LABEL,
-  JSON.stringify({ headName: editor?.headName, headBadge: editor?.headBadge }));
-check('row46: the editor has the Output group, the Sampling chips first with Custom, and the Advanced disclosure',
+check('owner 2026-12-17: the editor has no header (the row above names the model)',
+  editor?.head === false, JSON.stringify({ head: editor?.head }));
+check('owner 2026-12-17: the editor has the Output group, the Sampling chips first with Custom, no Advanced toggle and no Reset',
   !!editor && JSON.stringify(editor.groupLabels) === JSON.stringify(['Output', 'Sampling'])
     && JSON.stringify(editor.presets) === JSON.stringify(['Server default', 'Precise', 'Balanced', 'Creative', 'Custom'])
-    && editor.advanced === true && editor.ctxField === true && editor.reset === false,
+    && editor.advanced === false && editor.ctxField === true && editor.reset === false,
   JSON.stringify(editor).slice(0, 400));
 check('row46: the thinking dropdown keeps the Auto/Off/Low/Medium/High options',
   JSON.stringify(editor?.thinkOptions) === JSON.stringify(['Auto', 'Off', 'Low', 'Medium', 'High']),
@@ -456,15 +460,16 @@ check('row46: the thinking dropdown keeps the Auto/Off/Low/Medium/High options',
 check('row46: one placeholder wording everywhere - server default',
   editor?.maxPlaceholder === 'server default' && editor?.agentPlaceholder === 'server default',
   JSON.stringify({ max: editor?.maxPlaceholder, agent: editor?.agentPlaceholder }));
-// the seven sampling fields live under the 'Advanced' disclosure
-await evalJs(`document.querySelector('${EDITOR_Q} [data-role="mc-advanced"]').click()`);
-const advancedFields = await evalJs(`(() => {
-  const ed = document.querySelector('${EDITOR_Q}');
-  return [...ed.querySelectorAll('[data-field]')].map((el) => el.getAttribute('data-field'));
-})()`);
-check('row46: the Advanced disclosure reveals the seven sampling fields',
-  JSON.stringify(advancedFields) === JSON.stringify(['contextWindow', 'maxOutputTokens', 'agentTurnTokens', 'reasoning', 'temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'presencePenalty', 'seed']),
-  JSON.stringify(advancedFields));
+// owner 2026-12-17: the seven sampling fields show directly (no Advanced toggle)
+check('owner 2026-12-17: every field, the seven sampling ones included, shows without a click',
+  JSON.stringify(editor?.fields) === JSON.stringify(['contextWindow', 'maxOutputTokens', 'agentTurnTokens', 'reasoning', 'temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'presencePenalty', 'seed']),
+  JSON.stringify(editor?.fields));
+// owner 2026-12-17: Custom takes the user to the temperature field
+await evalJs(`(document.activeElement?.blur(), document.querySelector('${EDITOR_Q} [data-preset="custom"]').click(), true)`);
+check('owner 2026-12-17: Custom focuses the temperature field',
+  (await evalJs(`document.activeElement?.getAttribute('data-field') ?? null`)) === 'temperature',
+  String(await evalJs(`document.activeElement?.getAttribute('data-field') ?? null`)));
+await evalJs(`(document.activeElement?.blur(), true)`);
 check('row46: the sampling inputs use the same server-default placeholder',
   (await readPlaceholder(KEY_A, 'temperature')) === 'server default',
   String(await readPlaceholder(KEY_A, 'temperature')));
@@ -697,18 +702,17 @@ check('row15: every sampling input is empty after Server default',
 newToasts = await toastsSince(mark);
 check('row15: Server default toasts too', newToasts.some((t) => t.text.includes('Sampling set to Server default')), JSON.stringify(newToasts));
 
-/* ---- R05: Reset removes the model's config ---- */
+/* ---- R05 (owner 2026-12-17): no Reset button in the editor; a field
+   cleared by hand removes the config ---- */
 
 await setField(KEY_A, 'agentTurnTokens', '4096');
 saved = await waitCfg(KEY_A, 'cfg && cfg.agentTurnTokens === 4096');
 check('row15: agent turn tokens 4096 commits', !!saved && saved.agentTurnTokens === 4096, JSON.stringify(saved));
 const resetShown = await evalJs(`!!document.querySelector('${EDITOR_Q} [data-role="model-reset"]')`);
-check('row15: Reset appears while the model has a config', resetShown === true);
-mark = await toastCount();
-await evalJs(`document.querySelector('${EDITOR_Q} [data-role="model-reset"]').click()`);
+check('owner 2026-12-17: no Reset in the editor, even while the model has a config', resetShown === false);
+await setField(KEY_A, 'agentTurnTokens', '');
 saved = await waitCfg(KEY_A, 'cfg === null');
-newToasts = await toastsSince(mark);
-check('row15: Reset removes the config', saved === null && newToasts.some((t) => t.text.includes('Config removed') && t.text.includes(MODEL_A)), JSON.stringify({ saved, toasts: newToasts }));
+check('owner 2026-12-17: clearing the last field by hand removes the config', saved === null, JSON.stringify(saved));
 
 /* ---- R02: the default thinking select (row 46: the placeholder is the
    fixed 'server default' wording, no computed value any more) ---- */
@@ -747,7 +751,8 @@ check('row15: Auto removes the reasoning and, with no field left, the config',
   saved === null && (await readPlaceholder(KEY_A, 'agentTurnTokens')) === 'server default',
   JSON.stringify({ saved, placeholder: await readPlaceholder(KEY_A, 'agentTurnTokens') }));
 
-/* ---- R09: configs of absent models live under 'not detected' with Reset only ---- */
+/* ---- R09: configs of absent models live under 'not detected' with Reset
+   only (owner 2026-12-17: on their own connection's Edit page) ---- */
 
 // the probed model gets a config first, so the orphan reset has to prove it
 // leaves the other configs alone
@@ -761,29 +766,30 @@ await evalJs(`(async () => {
 })()`);
 check('model-settings: the popover reopens with the orphan config seeded', await resync());
 const orphanRow = await evalJs(`(() => {
-  const lab = document.querySelector('#settingsModelsAbsentLab');
-  const row = document.querySelector('#settingsModelsAbsent [data-model-key=${JSON.stringify(ORPHAN_KEY)}]');
+  const lab = document.querySelector('#connEditModels [data-role="models-absent-lab"]');
+  const row = document.querySelector('#connEditModels [data-role="model-absent"][data-model-key=${JSON.stringify(ORPHAN_KEY)}]');
   return {
     labVisible: lab ? getComputedStyle(lab).display !== 'none' : false,
     row: row ? {
       name: row.querySelector('.ep-name')?.textContent ?? '',
-      badge: row.querySelector('.m-badge')?.textContent ?? '',
       reset: !!row.querySelector('[data-role="model-reset"]'),
       edit: !!row.querySelector('[data-role="model-edit"]'),
     } : null,
   };
 })()`);
 check('row15: the absent model is listed under not detected with Reset only',
-  orphanRow.labVisible && orphanRow.row?.name === 'ghost-model' && orphanRow.row?.badge === GHOST_EP
+  orphanRow.labVisible && orphanRow.row?.name === 'ghost-model'
     && orphanRow.row?.reset === true && orphanRow.row?.edit === false,
   JSON.stringify(orphanRow));
-await evalJs(`document.querySelector('#settingsModelsAbsent [data-model-key=${JSON.stringify(ORPHAN_KEY)}] [data-role="model-reset"]').click()`);
+await evalJs(`document.querySelector('#connEditModels [data-model-key=${JSON.stringify(ORPHAN_KEY)}] [data-role="model-reset"]').click()`);
 saved = await waitCfg(ORPHAN_KEY, 'cfg === null');
 check('row15: Reset on the not-detected row removes the config', saved === null, JSON.stringify(saved));
 saved = await cfgOf(KEY_A);
 check('row15: the probed model kept its config through the orphan reset', !!saved && saved.sampling.temperature === 0.5, JSON.stringify(saved));
-// clean up: the probed model's config goes through its own Reset
-await evalJs(`document.querySelector('${EDITOR_Q} [data-role="model-reset"]').click()`);
+// clean up: the probed model's config goes by clearing its field (no Reset
+// in the editor since 2026-12-17); open the editor if the reopen closed it
+await evalJs(`document.querySelector('${EDITOR_Q}') || document.querySelector('#settingsPop [data-model-key=${JSON.stringify(KEY_A)}] [data-role="model-edit"]').click()`);
+await setField(KEY_A, 'temperature', '');
 saved = await waitCfg(KEY_A, 'cfg === null');
 check('row15: the probed model config is reset clean', saved === null, JSON.stringify(saved));
 
@@ -792,7 +798,7 @@ check('row15: the probed model config is reset clean', saved === null, JSON.stri
 await evalJs(`(async () => {
   const s = await window.purr.settings.get();
   const ghosts = [];
-  for (let i = 0; i < 50; i++) ghosts.push({ key: '${GHOST_EP}::ghost-' + i });
+  for (let i = 0; i < 50; i++) ghosts.push({ key: '${EP_ID}::ghost-' + i });
   await window.purr.settings.set({ ...s, modelConfigs: ghosts });
   return true;
 })()`);
@@ -808,8 +814,8 @@ check('row15: at 50 configs, Edit on a model without one toasts and saves nothin
   JSON.stringify({ countAtCap, notExpanded, toasts: newToasts }));
 
 // reset one ghost from the not-detected list, then Edit expands
-await evalJs(`document.querySelector('#settingsModelsAbsent [data-model-key="${GHOST_EP}::ghost-0"] [data-role="model-reset"]').click()`);
-await waitCfg(`${GHOST_EP}::ghost-0`, 'cfg === null');
+await evalJs(`document.querySelector('#connEditModels [data-model-key="${EP_ID}::ghost-0"] [data-role="model-reset"]').click()`);
+await waitCfg(`${EP_ID}::ghost-0`, 'cfg === null');
 await evalJs(`document.querySelector('#settingsPop [data-model-key=${JSON.stringify(KEY_B)}] [data-role="model-edit"]').click()`);
 const expandsAfterReset = await evalJs(`!!document.querySelector('#settingsPop [data-role="model-editor"][data-model-key=${JSON.stringify(KEY_B)}]')`);
 const countAfterReset = await configCount();
@@ -849,9 +855,7 @@ check('model-settings: the model config survives the app restart',
   !!saved && saved.sampling.temperature === 0.7 && saved.sampling.seed === 12345, JSON.stringify(saved));
 check('model-settings: the popover reopens after the restart', await openPop());
 await evalJs(`document.querySelector('#settingsPop [data-model-key=${JSON.stringify(KEY_A)}] [data-role="model-edit"]').click()`);
-// row 46 part 2: the sampling fields live under the 'Advanced' disclosure,
-// which starts closed on a fresh app start
-await evalJs(`document.querySelector('${EDITOR_Q} [data-role="mc-advanced"]').click()`);
+// owner 2026-12-17: the sampling fields show directly, no Advanced toggle
 check('row15: the editor shows the persisted values after the restart',
   (await readField(KEY_A, 'temperature')) === '0.7' && (await readField(KEY_A, 'seed')) === '12345',
   JSON.stringify({ temp: await readField(KEY_A, 'temperature'), seed: await readField(KEY_A, 'seed') }));

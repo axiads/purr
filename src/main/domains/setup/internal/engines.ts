@@ -63,29 +63,36 @@ export function findInPath(bin: string, pathEnv: string, platform: string): stri
   return null
 }
 
-export interface DetectOptions {
+/** What resolveInstalledBinary reads: everything DetectOptions has except
+ *  the parts that need a hardware report or port probes. Row 86: the
+ *  manager's Strata inventory resolves the binary with the same rule as
+ *  detection, without probing anything. */
+export interface BinaryLookupOptions {
   platform: 'linux' | 'win32' | 'darwin'
   /** <userData>/engines */
   enginesDir: string
-  /** hardware pentru regulile de suport (EngineStatus.supported) */
-  hardware: HardwareReport
   /** default: process.env.PATH */
   pathEnv?: string
   /** default: os.homedir() */
   homeDir?: string
   /** default: process.env.LOCALAPPDATA (Windows) */
   localAppData?: string
-  /** sondeaza un port: 'ollama' cand /api/tags raspunde, 'openai' cand /v1/models raspunde */
-  probePort?: (baseUrl: string) => Promise<'ollama' | 'openai' | null>
-  /** row 34 (C2): serverul de pe portul Strata isi dovedeste identitatea?
-   *  default: defaultProbeStrataSignal (GET /health, "service": "strata") */
-  probeStrataSignal?: (baseUrl: string) => Promise<boolean>
   /** row 82: the binaries the user picked ('Use an existing install...'),
    *  already checked by main; default none */
   pickedPaths?: Partial<Record<EngineId, string>>
   /** row 82: STRATA_DATA_DIR / STRATA_BIN_DIR / XDG_DATA_HOME; default
    *  process.env (the tests pass their own) */
   env?: Record<string, string | undefined>
+}
+
+export interface DetectOptions extends BinaryLookupOptions {
+  /** hardware pentru regulile de suport (EngineStatus.supported) */
+  hardware: HardwareReport
+  /** sondeaza un port: 'ollama' cand /api/tags raspunde, 'openai' cand /v1/models raspunde */
+  probePort?: (baseUrl: string) => Promise<'ollama' | 'openai' | null>
+  /** row 34 (C2): serverul de pe portul Strata isi dovedeste identitatea?
+   *  default: defaultProbeStrataSignal (GET /health, "service": "strata") */
+  probeStrataSignal?: (baseUrl: string) => Promise<boolean>
   /** row 82 part 5: purr's own Strata install ran (the system badge's tooltip) */
   strataByPurr?: boolean
 }
@@ -127,9 +134,16 @@ export async function defaultProbeStrataSignal(baseUrl: string): Promise<boolean
  * e numele folderului (plan 1.2); cel mai mult un folder de versiune e
  * considerat (alphabetic, primul care contine binarul).
  */
-function findPurrInstall(engine: EngineId, opts: DetectOptions): { version: string; binary: string } | null {
+function findPurrInstall(engine: EngineId, opts: BinaryLookupOptions): { version: string; binary: string } | null {
   const root = join(opts.enginesDir, engine)
   if (!existsSync(root)) return null
+  // vLLM is installed by purr into its own venv, <enginesDir>/vllm/.venv
+  // (uv.ts resolveVllmBinary), not into a version folder: without this the
+  // vLLM purr installed was never found (no start form, no uninstall)
+  if (engine === 'vllm') {
+    const venv = opts.platform === 'win32' ? join(root, '.venv', 'Scripts', 'vllm.exe') : join(root, '.venv', 'bin', 'vllm')
+    if (isExecutableFile(venv, opts.platform)) return { version: 'venv', binary: venv }
+  }
   let versions: string[] = []
   try {
     versions = readdirSync(root, { withFileTypes: true })
@@ -149,7 +163,7 @@ function findPurrInstall(engine: EngineId, opts: DetectOptions): { version: stri
 }
 
 /** Locatiile documentate in planul §3, pe platforma curenta. */
-function documentedLocations(engine: EngineId, opts: DetectOptions): string[] {
+function documentedLocations(engine: EngineId, opts: BinaryLookupOptions): string[] {
   const win = opts.platform === 'win32'
   const localAppData = opts.localAppData ?? process.env['LOCALAPPDATA'] ?? ''
   switch (engine) {
@@ -185,13 +199,16 @@ function documentedLocations(engine: EngineId, opts: DetectOptions): string[] {
   }
 }
 
-function detectOne(engine: EngineId, opts: DetectOptions, runningBaseUrl: string | null): EngineStatus {
-  const supportedByHw =
-    engine === 'strata' ? isStrataSupported(opts.hardware)
-    : engine === 'basalt' ? isBasaltSupported(opts.hardware)
-    : engine === 'vllm' ? isVllmSupported(opts.hardware)
-    : true // ollama, llamacpp: mereu suportate (plan §3)
-
+/**
+ * Row 86: which binary of an installed engine detection finds - purr's own
+ * install, the picked path, PATH, then the documented locations - without
+ * any port probe. detectOne and the manager's Strata inventory share this
+ * one rule ('when purr knows a Strata binary').
+ */
+export function resolveInstalledBinary(
+  engine: EngineId,
+  opts: BinaryLookupOptions,
+): { installed: EngineStatus['installed']; version?: string; binary?: string; picked?: boolean } {
   const purr = findPurrInstall(engine, opts)
   let installed: EngineStatus['installed'] = 'none'
   let version: string | undefined
@@ -229,6 +246,21 @@ function detectOne(engine: EngineId, opts: DetectOptions, runningBaseUrl: string
       }
     }
   }
+  return { installed, ...(version ? { version } : {}), ...(binary ? { binary } : {}), ...(picked ? { picked } : {}) }
+}
+
+function detectOne(engine: EngineId, opts: DetectOptions, runningBaseUrl: string | null): EngineStatus {
+  const supportedByHw =
+    engine === 'strata' ? isStrataSupported(opts.hardware)
+    : engine === 'basalt' ? isBasaltSupported(opts.hardware)
+    : engine === 'vllm' ? isVllmSupported(opts.hardware)
+    : true // ollama, llamacpp: mereu suportate (plan §3)
+
+  const found = resolveInstalledBinary(engine, opts)
+  const installed = found.installed
+  const version = found.version
+  const binary = found.binary
+  const picked = found.picked === true
 
   const running = runningBaseUrl !== null
   return {

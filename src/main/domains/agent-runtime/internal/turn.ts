@@ -67,6 +67,9 @@ export function nativeCallText(call: NativeToolCall): string {
 export interface TurnTokens {
   evalCount?: number
   reasoningTokens?: number
+  /** row 87 item 5: thinking was on for the cut turn (reasoning tokens
+      reported, or the request's reasoning level not 'off') */
+  thinkingOn?: boolean
 }
 
 /** The plan §4 message, with the reported numbers; a number the server did
@@ -87,7 +90,20 @@ export function cutMessage(tokens: TurnTokens): string {
 export function cutOffMessage(tokens: TurnTokens): string {
   const n = typeof tokens.evalCount === 'number' && tokens.evalCount > 0 ? tokens.evalCount : undefined
   const head = n !== undefined ? `The reply was cut off at ${n} tokens while writing a file.` : 'The reply was cut off while writing a file.'
-  return `${head} Retry with smaller edits (edit_file in chunks), or raise "Agent turn tokens" for this model.`
+  // row 87 item 5: 'cut off' is said only for a turn the server ended
+  // 'length' (the decideTurn cut paths guarantee it); when thinking was on,
+  // the row's sentence about the reasoning tokens' room follows
+  const think = tokens.thinkingOn === true ? ' Thinking used most of the token limit; a lower reasoning level leaves more room for the file.' : ''
+  return `${head} Retry with smaller edits (edit_file in chunks), or raise "Agent turn tokens" for this model.${think}`
+}
+
+/** Row 87 item 5: the write attempt was incomplete but the server ended the
+    turn 'stop' - the model stopped by itself, it was NOT cut off (the row:
+    'cut off' is said only for finish_reason 'length'). */
+export function stoppedBeforeCompleteMessage(tokens: TurnTokens): string {
+  const n = typeof tokens.evalCount === 'number' && tokens.evalCount > 0 ? tokens.evalCount : undefined
+  const head = n !== undefined ? `The model stopped before the file was complete (${n} tokens).` : 'The model stopped before the file was complete.'
+  return `${head} Retry, or ask for the file in smaller parts.`
 }
 
 /** Row 48 part 5: an attempt to write a big file (write_file / edit_file)
@@ -160,8 +176,25 @@ export const MAX_ANNOUNCE_NUDGES = 2
 /** Row 52: a short reply that only announces what the model is about to do.
     Pure. English plus the common Romanian forms; "Let me know ..." and a
     reply that ends with a question are real answers, never announcements. */
+/** Owner 2026-12-17: a small model announced a step, then wrote the tool's
+    result itself ('⚠️ update_plan: Unknown tool. Available: ...', 'OBSERVATION
+    from ...') instead of sending the call; nothing ran. These lines are the
+    model's own invention: purr never writes them into an answer. */
+const FAKE_TOOL_RESULT_LINE = /^\s*(?:[\u26A0\uFE0F\s]*\S*\s*)?(?:[A-Za-z_][\w.-]*:\s*(?:unknown tool|no such tool|tool not found)\b.*|OBSERVATION from\b.*|TOOL ERROR:.*)$/i
+
+/** The reply with the tool results the model wrote itself taken out. */
+export function withoutFakeToolResults(text: string): { text: string; found: boolean } {
+  const lines = text.split(/\r?\n/)
+  const kept = lines.filter((l) => !FAKE_TOOL_RESULT_LINE.test(l))
+  return { text: kept.join('\n'), found: kept.length !== lines.length }
+}
+
+export const FAKE_RESULT_NUDGE =
+  'You wrote a tool result yourself, so nothing ran: tools run only when you reply with ONE JSON object {"tool": "<name>", "args": {...}} and nothing else. ' +
+  'Send that tool call now, or, if the task is complete, give the final answer.'
+
 export function isAnnouncement(text: string): boolean {
-  const t = text.trim()
+  const t = withoutFakeToolResults(text).text.trim()
   if (t.length === 0 || t.length > 300) return false
   if (t.includes('```') || t.endsWith('?')) return false
   if (/^let me know\b/i.test(t)) return false

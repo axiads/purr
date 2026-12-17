@@ -261,7 +261,11 @@ await check('wiring: purr-pdf is registered once, standard+secure only, and serv
 
 await check('wiring: the viewer iframe carries no sandbox attribute and only main-built URLs', () => {
   const ed = src('src/renderer/src/explorerEditor.ts')
-  const fn = ed.slice(ed.indexOf('function pdfFrame'), ed.indexOf('async function openTabInDefaultApp'))
+  // row 87 item 6 added htmlPreviewBody right after pdfFrame: its iframe IS
+  // sandboxed (allow-scripts, the row's own requirement), so the slice that
+  // pins "the PDF frame carries no sandbox" now ends at the HTML mode bar
+  // instead of at openTabInDefaultApp; the PDF frame itself is unchanged
+  const fn = ed.slice(ed.indexOf('function pdfFrame'), ed.indexOf('function htmlModeBar'))
   assert.match(fn, /frame\.src = tab\.viewUrl/)
   assert.doesNotMatch(fn, /setAttribute\('sandbox'|\.sandbox/)
   assert.match(src('src/main/domains/documents/internal/explorerIpc.ts'), /viewUrl: pdfViewUrl\(/)

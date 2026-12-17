@@ -19,6 +19,7 @@ import {
   resolveOpenDefault,
   saveExplorerFile,
   setExplorerProtectedProvider,
+  trashExplorerPath,
 } from './explorer'
 import { UnapprovedFolderError, loadState, protectedFolders } from '../../memory/index'
 import { requireApprovedFolder } from './approvalActions'
@@ -182,6 +183,28 @@ export function regExplorer(): void {
       return await openDefaultChecked(await checkOpenDefaultPath(path))
     } catch (e) {
       return { ok: false, path: null, error: e instanceof Error ? e.message : 'The file could not be opened.' }
+    }
+  })
+
+  // row 87 item 7: 'Delete' in the tree's context menu - a file or folder
+  // moved to the system Trash. The work folder comes from the persisted
+  // session (never a renderer path) and the rel passes the same containment
+  // as every explorer path plus trashExplorerPath's own rules (no absolute
+  // path, never the work folder itself). Hidden test mode trashes nothing:
+  // it answers the path it would trash (the explorer:reveal pattern).
+  ipcMain.handle('explorer:trash', async (_ev, req: unknown): Promise<{ ok: boolean; error: string | null; path: string | null }> => {
+    try {
+      const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
+      // row 47 part 1: the project view only browses; deletes belong to a session
+      if (parseProjectViewSessionId(r.sessionId) !== null) return { ok: false, error: 'Open a session to delete files.', path: null }
+      const workFolder = await workFolderForSession(r.sessionId)
+      if (workFolder === null) return { ok: false, error: 'This session has no work folder.', path: null }
+      return await trashExplorerPath(workFolder, str(r.rel), {
+        hidden: process.env['PURR_TEST_HIDDEN'] === '1',
+        trash: (abs: string) => shell.trashItem(abs),
+      })
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'The item could not be moved to the Trash.', path: null }
     }
   })
 

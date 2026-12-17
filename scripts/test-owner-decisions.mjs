@@ -221,13 +221,22 @@ await check('57/2: no demo seed on a first run; existing sessions still render t
   const main = src('src/renderer/src/main.ts')
   const elseBranch = main.slice(main.indexOf('row 57 part 2 (owner decision'), main.indexOf('renderReasonMenu()\n  renderEngine()'))
   assert.match(elseBranch, /const first = newSession\(\)\n\s*state\.currentId = first\.id/)
-  // the example link fills the composer and never sends
+  // row 87 item 3: the example link is gone - the empty chat offers nothing
   const msgs = src('src/renderer/src/domains/chat/internal/messages.ts')
-  const link = msgs.slice(msgs.indexOf('function tryExampleLink'), msgs.indexOf('// the shown session changes'))
-  assert.match(link, /a\.textContent = 'Try an example prompt'/)
-  assert.match(link, /input\.value = EXAMPLE_PROMPT/)
-  assert.ok(!/send\(|btnSend|\.click\(\)/.test(link), 'the example link must not send')
+  assert.ok(!/tryExampleLink|EXAMPLE_PROMPT|try-example/.test(msgs), 'the Try an example prompt link must be removed')
   assert.match(src('src/renderer/src/domains/chat/internal/legacyBlocks.ts'), /export const INVOICES/)
+})
+
+await check('87/3: the "Try an example prompt" link is gone from the empty chat (row 87 item 3)', () => {
+  // the row updates this file's old assertion (the link existed) into an
+  // absence assertion: the helper, its renderMessages call, EXAMPLE_PROMPT
+  // and the data-role the runtime used to select it are all gone
+  const msgs = src('src/renderer/src/domains/chat/internal/messages.ts')
+  assert.ok(!/tryExampleLink/.test(msgs), 'tryExampleLink is still there')
+  assert.ok(!/EXAMPLE_PROMPT/.test(msgs), 'EXAMPLE_PROMPT is still there')
+  assert.ok(!/try-example/.test(msgs), 'the try-example role is still there')
+  const main = src('src/renderer/src/main.ts')
+  assert.ok(!/tryExampleLink|EXAMPLE_PROMPT/.test(main), 'main.ts still imports or uses the example prompt')
 })
 
 /* ======================================================= 57/3 labels */

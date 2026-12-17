@@ -441,6 +441,19 @@ await check('loop: a native tool call runs at once (no preamble nudge); the hist
   assert.equal(requests[0].tools, undefined)
 })
 
+await check('owner 2026-12-17: the prompt names today (no time) and forbids stating what was not read; system_info gives the clock', async () => {
+  const p = await import('../src/main/domains/agent-runtime/internal/prompts.ts')
+  const { localTimeLine } = await import('../src/main/domains/agent-runtime/internal/tools/systemInfo.ts')
+  const fixed = new Date(2026, 11, 17, 18, 5, 9)
+  const text = systemPrompt({ workFolder: null, attachedFiles: [], now: fixed })
+  assert.match(text, /Today is Thursday, 17 December 2026/)
+  assert.doesNotMatch(text, /18:05/, 'no time of day: the prompt prefix stays the same all day')
+  assert.ok(text.includes(p.NEVER_INVENT_RULE))
+  // the same day later gives the same line (a local engine's reused prefix stays valid)
+  assert.equal(p.todayLine(fixed), p.todayLine(new Date(2026, 11, 17, 23, 59)))
+  assert.match(localTimeLine(fixed), /^Local time: Thursday, 17 December 2026(,| at) 18:05:09/)
+})
+
 rmSync(tmpRoot, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

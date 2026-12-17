@@ -21,11 +21,28 @@ import { closeSync, mkdirSync, openSync, readSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { EngineId } from '../../../../shared/contracts/setup'
 import { tryBind, waitUntilReady } from './portReady'
-import { endChildTree } from '../../../lib/osCommand'
+import { endChildTree as endOneChild } from '../../../lib/osCommand'
 export { LLAMACPP_PORT_START, OLLAMA_DEFAULT_PORT, findFreePort, generateApiKey, waitUntilReady } from './portReady'
 export type { FreePortOptions, ReadyOptions } from './portReady'
-export { basaltServeCommand, buildBasaltConfig, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataStopCommand, vllmServeCommand } from './engineCommands'
+export { basaltServeCommand, buildBasaltConfig, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataPythonEnv, strataServeCommand, strataStopCommand, vllmServeCommand } from './engineCommands'
 export type { BasaltConfigOptions } from './engineCommands'
+
+/** Owner 2026-12-17: an engine leads its own process group on Linux/macOS
+    (spawned detached), so a stop ends the whole group (the server and the
+    helpers it started); a child that is no group leader falls back to the
+    plain kill. Windows: endChildTree's taskkill /T as before. */
+function endChildTree(child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean }, signal: NodeJS.Signals = 'SIGTERM'): void {
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      /* not a group leader, or gone: the plain kill below */
+    }
+  }
+  endOneChild(child, signal)
+}
+
 
 /* ================= copilul motorului ================= */
 
@@ -259,6 +276,11 @@ export class EngineRunner {
           env: { ...process.env, ...spec.env },
           stdio: ['ignore', fd, fd],
           windowsHide: true,
+          // owner 2026-12-17: on Linux/macOS the engine leads its own process
+          // group, so a Ctrl+C in the terminal purr runs from (or closing
+          // that terminal) no longer kills it with purr: keepEnginesRunning
+          // holds whatever way purr quits. Windows keeps its console rules.
+          detached: process.platform !== 'win32',
           ...(spec.cwd ? { cwd: spec.cwd } : {}),
         })
       } finally {
@@ -270,6 +292,7 @@ export class EngineRunner {
       env: { ...process.env, ...spec.env },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: process.platform !== 'win32',
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
     })
   }

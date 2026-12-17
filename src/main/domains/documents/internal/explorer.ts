@@ -11,7 +11,7 @@
 import { promises as fs } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { basename, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { CODE_SKIP_FOLDERS, extLower, isBinaryBuffer, isBinaryExt } from './codeTools'
 import { noSymlinkBelow, realPathWithin, resolveContainedPath } from '../../safety/index'
 import { pruneUndo, RUN_ID_PATTERN, RunCheckpoint, undoDir } from '../../safety/index'
@@ -546,14 +546,16 @@ export async function readPdfForView(workFolder: string, rel: string): Promise<B
 
 /** Row 77 part 3: the only extensions 'Open in the default app' hands to
     the system (shell.openPath runs whatever the OS associates with a file,
-    so an executable, a script or a .desktop file must never get there). */
-export const OPEN_DEFAULT_EXTENSIONS: ReadonlySet<string> = new Set(['docx', 'xlsx'])
+    so an executable, a script or a .desktop file must never get there).
+    Row 87 item 6 added html/htm: the editor's html preview offers 'Open in
+    browser' through the same channel (the OS opens the page in its browser). */
+export const OPEN_DEFAULT_EXTENSIONS: ReadonlySet<string> = new Set(['docx', 'xlsx', 'html', 'htm'])
 
 /** Row 77 part 3: the absolute path 'Open in the default app' may open for
     an absolute `abs` the read gate already accepted (or one resolved inside
-    a work folder): a regular DOCX/XLSX file. Throws otherwise. */
+    a work folder): a regular DOCX/XLSX/HTML file. Throws otherwise. */
 export async function checkOpenDefaultPath(abs: string): Promise<string> {
-  if (!OPEN_DEFAULT_EXTENSIONS.has(extLower(basename(abs)))) throw new Error('Only DOCX and XLSX files open in the default app.')
+  if (!OPEN_DEFAULT_EXTENSIONS.has(extLower(basename(abs)))) throw new Error('Only DOCX, XLSX and HTML files open in the default app.')
   const st = await fs.lstat(abs)
   if (!st.isFile()) throw new Error('Path rejected: not a regular file')
   return abs
@@ -566,4 +568,48 @@ export async function resolveOpenDefault(workFolder: string, rel: string): Promi
   const abs = resolveExplorerPath(workFolder, rel)
   if (!(await realPathWithin(resolve(workFolder), abs))) throw new Error('Path rejected: outside the work folder')
   return checkOpenDefaultPath(abs)
+}
+
+/** Row 87 item 7: 'Delete' in the tree's context menu - a file or folder of
+    the work folder moved to the system Trash. The containment is the one
+    every explorer path already passes (resolveExplorerPath: inside the
+    folder, never .purr, never a protected folder, no symlink segment below
+    the folder) plus the real path still inside the folder's real path
+    (resolveOpenDefault's rule) and two rules of its own: an absolute path
+    is refused (the renderer only ever sends relative paths) and the work
+    folder itself is never a delete target. The trash itself is injected
+    (explorerIpc passes shell.trashItem, this module stays electron-free);
+    hidden test mode trashes nothing and answers the path it would trash
+    (the explorer:reveal pattern). Every refusal is a result object. */
+export async function trashExplorerPath(
+  workFolder: string,
+  rel: string,
+  deps: { hidden?: boolean; trash: (abs: string) => Promise<void> },
+): Promise<{ ok: boolean; error: string | null; path: string | null }> {
+  const trimmed = typeof rel === 'string' ? rel.trim() : ''
+  if (trimmed === '' || trimmed === '.') {
+    return { ok: false, error: 'The work folder itself cannot be deleted.', path: null }
+  }
+  if (isAbsolute(trimmed)) {
+    return { ok: false, error: 'Choose a file or folder inside the work folder.', path: null }
+  }
+  let abs: string
+  try {
+    abs = resolveExplorerPath(workFolder, trimmed)
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Path rejected.', path: null }
+  }
+  if (!(await realPathWithin(resolve(workFolder), abs))) {
+    return { ok: false, error: 'Path rejected: outside the work folder', path: null }
+  }
+  if (resolve(abs) === resolve(workFolder)) {
+    return { ok: false, error: 'The work folder itself cannot be deleted.', path: null }
+  }
+  if (deps.hidden === true) return { ok: true, error: null, path: abs }
+  try {
+    await deps.trash(abs)
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'The item could not be moved to the Trash.', path: abs }
+  }
+  return { ok: true, error: null, path: abs }
 }

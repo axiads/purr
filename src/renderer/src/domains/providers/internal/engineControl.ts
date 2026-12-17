@@ -8,7 +8,8 @@
      nothing saved and no finished setup.
    - The model pill names the managed engine's state in plain words
      (Running, Starting..., Loading model..., Stopped, Failed) and its
-     popover (#modelPop) carries the controls at the top (#engineCtl):
+     controls (owner 2026-12-17: no longer in the model popover, only on the
+     engine card of Settings > AI):
      Start / Stop / Restart, Show log (the engine's last lines, live,
      copyable), the model it serves, and on a failure the reason in plain
      words (shared/engineFailure.ts, computed in main) with Retry and
@@ -16,9 +17,9 @@
    Existing classes only (.pop-lab, .m-badge, .act, .codebox, .mono). */
 import type { EngineId, SetupProgress } from '../../../../../shared/contracts/types'
 import {
-  REMOTE_RETRY_DELAYS_MS, bootDecision, engineStartsOnOpen, statusFromStage, statusWords, type EngineCtlStatus,
+  REMOTE_RETRY_DELAYS_MS, bootDecision, engineStateApplies, engineStartsOnOpen, statusFromStage, statusWords, type EngineCtlStatus,
 } from '../../../../../shared/engineBoot'
-import { settings, $, esc } from '../../../shell'
+import { settings, $, esc, toast } from '../../../shell'
 import { ENGINE_LABELS } from '../../../setupPlan'
 import { setupApi } from '../../../backendSeams'
 import { engine, setupViewRef } from './state'
@@ -99,6 +100,8 @@ export function ctlPill(): { text: string; state: 'offline' | 'starting' } | nul
   if (st === 'unreachable') return { text: `Can't reach ${ctl.remoteName}`, state: 'offline' }
   const id = ctl.engine ?? managed()?.engine
   if (!id) return null
+  // another connection is selected: the pill shows that one, not this engine
+  if (!engineStateApplies(engine.selectedProvider, id)) return null
   const busy = st === 'starting' || st === 'loading'
   return { text: `${ENGINE_LABELS[id]} · ${statusWords(st)}`, state: busy ? 'starting' : 'offline' }
 }
@@ -143,7 +146,10 @@ export async function startManaged(id?: EngineId, modelId?: string | null): Prom
   const target = id ?? ctl.engine ?? m?.engine ?? null
   if (!target) return
   ctl.engine = target
-  ctl.modelId = modelId !== undefined ? modelId : (ctl.modelId ?? (m?.engine === target ? m.modelId : null))
+  // owner 2026-12-17: the engine's default model (its Settings page) wins
+  // over the last one started when no model is named
+  const chosen = settings.engineDefaultModel?.[target] ?? null
+  ctl.modelId = modelId !== undefined ? modelId : (chosen ?? ctl.modelId ?? (m?.engine === target ? m.modelId : null))
   ctl.status = 'starting'
   ctl.reason = ''
   ctl.remoteName = ''
@@ -163,24 +169,40 @@ export async function startManaged(id?: EngineId, modelId?: string | null): Prom
   }
 }
 
-export async function stopManaged(): Promise<void> {
+/** Row 87 item 1: the toast a false stop result shows. Strata by the row's
+    exact wording; any other engine by the pattern the AI section already
+    used for the same case. */
+export function foreignStopToast(id: EngineId | null): string {
+  if (id === 'strata') return 'Strata was not started by purr; stop it where it was started'
+  return `${id ? ENGINE_LABELS[id] : 'The engine'} was not started by purr`
+}
+
+/** Row 87 item 1: stops the managed engine through setup:stop and reports
+    the result - a false one (the engine was not started by purr: e.g. a
+    Strata an earlier purr session started and this one does not own) leaves
+    the state alone, and the callers toast foreignStopToast(id). */
+export async function stopManaged(): Promise<boolean> {
   const id = ctl.engine ?? managed()?.engine
-  if (!id) return
+  if (!id) return false
   ctl.engine = id
+  let stopped = true
   try {
-    await setupApi().stop({ engine: id })
-  } catch { /* the state below still says stopped */ }
-  ctl.status = 'stopped'
-  ctl.reason = ''
+    stopped = await setupApi().stop({ engine: id })
+  } catch { stopped = false }
+  if (stopped) {
+    ctl.status = 'stopped'
+    ctl.reason = ''
+  }
   await refreshEngineStatus()
+  return stopped
 }
 
 /** Row 83: the engine card's Off switch - the managed engine through the
-    server controls, any other engine purr started through setup:stop. */
+    server controls, any other engine purr started through setup:stop.
+    Row 87 item 1: the managed engine's result is stopManaged's own. */
 export async function stopEngine(id: EngineId): Promise<boolean> {
   if (ctlEngine() === id) {
-    await stopManaged()
-    return true
+    return stopManaged()
   }
   let stopped = false
   try {
@@ -358,7 +380,12 @@ function renderCtlBlock(host: HTMLElement, p: string, compact: boolean): void {
     <div style="margin-bottom:8px;">${btn('Copy', 'Copy log')}</div>` : ''}`
   on('Retry', () => void startManaged())
   on('Start', () => void startManaged())
-  on('Stop', () => void stopManaged())
+  // row 87 item 1: a false stop result toasts instead of setting stopped
+  on('Stop', () => {
+    void stopManaged().then((stopped) => {
+      if (!stopped) toast(foreignStopToast(ctlEngine()))
+    })
+  })
   on('Restart', () => void restartManaged())
   on('LogBtn', () => setLogOpen(p, !logOpenFor.has(p)))
   on('Setup', () => setupViewRef?.openManager())

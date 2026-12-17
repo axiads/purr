@@ -472,7 +472,17 @@ export async function collectSystemInfo(): Promise<string> {
     const homeDisk = diskLine(homedir())
     if (homeDisk !== null && homeDisk !== rootDisk) facts.diskLines.push(homeDisk)
   }
-  return formatSystemInfo(facts)
+  // owner 2026-12-17: the clock too, so a session without a shell can tell
+  // the time from a tool instead of inventing it
+  return `${localTimeLine(new Date())}\n${formatSystemInfo(facts)}`
+}
+
+/** 'Local time: Thursday, 17 December 2026, 18:02:11 (Europe/Bucharest)' */
+export function localTimeLine(now: Date): string {
+  let tz = ''
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone } catch { /* no zone */ }
+  const when = now.toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+  return `Local time: ${when}${tz ? ` (${tz})` : ''}`
 }
 
 /** The tool entry: read-only, no approval, never touches a session file. */

@@ -37,6 +37,10 @@ export function setRightView(mode: 'normal' | 'canvas' | 'editor'): void {
   if (!canvasViewOpen && canvasExpanded) setCanvasExpanded(false)
   for (const el of sections) el.style.display = viewId ? 'none' : ''
   canvasSec.style.display = mode === 'canvas' ? '' : 'none'
+  // owner 2026-12-17: while the canvas fills the panel the Explorer /
+  // Trajectory tab bar hides (it would push the canvas past the panel's
+  // height, a scrollbar), and the canvas shows whichever tab was on
+  $('#rightPanel').classList.toggle('canvas-on', mode === 'canvas')
   if (viewId && window.innerWidth <= 1150) $('#rightPanel').classList.add('open')
   // row 34 (A1): the canvas view fills the panel's remaining height; the
   // preview frame (row 58 part 3: always the panel width) refills the body

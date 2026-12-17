@@ -11,7 +11,7 @@ import { engine, renderEngine, markRequestResult } from '../../providers'
 import { buildHistoryContext } from '../../../../../shared/history'
 import { isTerminalAgentEvent, runIdsOfSession } from '../../../../../shared/runLifecycle'
 import { flushPersist, api, schedulePersist, toast, on } from '../../../shell'
-import { renderMessages } from './messages'
+import { renderMessages, rerenderOneMessage } from './messages'
 import { syncMessageArtifacts } from '../../canvas'
 import { setServerCtx, scheduleComposerMeter, historyWindow } from './meter'
 import { updateSendState } from './composer'
@@ -46,6 +46,12 @@ function syncRunMsgFromView(m: RunMsg, view: RunView): void {
   m.speed = view.speed
   m.tokens = view.tokens
   m.status = view.status === 'error' ? 'stopped' : view.status
+  // owner 2026-12-17: the run's span (the stage times add up to it) and the
+  // largest prompt the model read (the card's ctx figure)
+  if (m.startedAt === undefined) m.startedAt = Date.now()
+  if (m.status !== 'running' && m.endedAt === undefined) m.endedAt = Date.now()
+  const promptTokens = m.wait?.promptTokens
+  if (typeof promptTokens === 'number' && promptTokens > (m.ctxTokens ?? 0)) m.ctxTokens = promptTokens
   // row 10 (§4.4): the undo state; `undone` is NOT copied here - the message
   // owns it and undoRunChanges sets it after a successful undo
   m.canUndo = view.canUndo === true
@@ -62,6 +68,8 @@ function syncRunMsgFromView(m: RunMsg, view: RunView): void {
   m.calls = Array.isArray(view.calls) ? view.calls.map((c) => ({ ...c })) : []
   m.filesChanged = Array.isArray(view.filesChanged) ? view.filesChanged.map((f) => ({ ...f })) : []
   m.endedWithError = view.endedWithError === true
+  // row 87 item 9d: the step-limit run's answer is marked partial
+  m.partial = view.partial === true
   m.rawError = view.rawError
   m.confirmAnswer = view.confirmAnswer
   // row 80: the phase line and the engine of a run the model left unanswered
@@ -84,7 +92,9 @@ function renderRunNow(runId: string): void {
   if (!s) return
   const view = getView(runId)
   if (view) syncRunMsgFromView(run.msg, view)
-  if (state.currentId === s.id) renderMessages()
+  // owner 2026-12-17: only the run's own message, so the html previews of
+  // the other messages are not reloaded on every token
+  if (state.currentId === s.id) { if (!rerenderOneMessage(run.msg)) renderMessages() }
   else renderSessions()
 }
 let lastTokenRenderAt = 0

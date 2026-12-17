@@ -338,7 +338,10 @@ export function callFingerprint(name: string, args: Record<string, unknown>): st
   return createHash('sha1').update(name + '\n' + canonicalArgs(args)).digest('hex')
 }
 
-/** Trips on the third consecutive identical call (sha1 fingerprint). */
+/** Trips on the fourth consecutive identical call (sha1 fingerprint):
+    row 87 item 9c - IDENTICAL_CALL_LIMIT stays 3 (the three identical calls
+    are allowed, their observations go back to the model), the run ends at
+    the 4th one, with the loop's message naming the call. */
 export class IdenticalCallGuard {
   private last: string | null = null
   private count = 0
@@ -350,7 +353,7 @@ export class IdenticalCallGuard {
       this.last = fp
       this.count = 1
     }
-    return { tripped: this.count >= IDENTICAL_CALL_LIMIT, count: this.count }
+    return { tripped: this.count > IDENTICAL_CALL_LIMIT, count: this.count }
   }
 }
 

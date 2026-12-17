@@ -2,7 +2,7 @@
 import { api, toast, renderAll, $, schedulePersist } from '../../../shell'
 import { setProjects, state, setProjectViewId, newSession, projects, collapsedProjects } from './state'
 import type { Project } from '../../../../../shared/contracts/types'
-import { reusableEmptySession } from '../../../../../shared/uxFixes'
+import { reusableEmptySession, repointMovedSessions } from '../../../../../shared/uxFixes'
 import { switchSession, followActiveProjectToCurrent } from './sessions'
 /* ---------------- projects (row 02) ---------------- */
 
@@ -76,15 +76,13 @@ export async function removeProject(id: string): Promise<void> {
     toast(err instanceof Error ? err.message : 'Could not remove the project', '!')
     return
   }
+  // row 87 item 2: the root folder must be read BEFORE the project leaves
+  // the list - a moved session that still pointed at it loses the folder
+  const removed = projects.find((p) => p.id === id)
+  const rootFolder = typeof removed?.rootFolder === 'string' && removed.rootFolder !== '' ? removed.rootFolder : null
   setProjects(projects.filter((p) => p.id !== id))
   collapsedProjects.delete(id)
-  let moved = 0
-  for (const s of state.sessions) {
-    if (s.projectId === id) {
-      s.projectId = null
-      moved++
-    }
-  }
+  const moved = repointMovedSessions(state.sessions, id, rootFolder)
   void renderAll()
   toast(moved > 0 ? `Project removed; ${moved} session${moved === 1 ? '' : 's'} moved to General` : 'Project removed')
   schedulePersist()

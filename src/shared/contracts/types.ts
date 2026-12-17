@@ -310,9 +310,12 @@ export interface PurrApi {
     runChanges(req: { sessionId: string; runIds: string[]; marks?: boolean }): Promise<{ changes: GitChange[] }>
     /** row 47 part 6: open the work folder in the system file manager */
     reveal(req: { sessionId: string }): Promise<{ ok: boolean; path: string | null; error: string | null }>
-    /** row 77 part 3: open a DOCX/XLSX of the work folder in the system's
+    /** row 77 part 3: open a DOCX/XLSX/HTML of the work folder in the system's
         default app (hidden test mode answers the path, opens nothing) */
     openDefault(req: { sessionId: string; rel: string }): Promise<{ ok: boolean; path: string | null; error: string | null }>
+    /** row 87 item 7: move a file or folder of the work folder to the Trash
+        (hidden test mode trashes nothing and answers the path) */
+    trash(req: { sessionId: string; rel: string }): Promise<{ ok: boolean; error: string | null; path: string | null }>
     /** row 77, ONLY under PURR_TEST_HIDDEN=1: a purr-pdf: URL fetched
         through the real protocol (status, Content-Type, first 5 bytes) */
     testPdfFetch?(url: string): Promise<{ status: number; contentType: string | null; head: string }>
@@ -483,6 +486,11 @@ export interface PurrApi {
     stop(req: { engine: EngineId }): Promise<boolean>
     /** row 19 (§2.2): doar ce a instalat purr; false = nu e al lui purr */
     remove(req: { engine: EngineId } | { modelId: string }): Promise<boolean>
+    /** owner 2026-12-17: what deleting a model frees and what stays (shown
+        in the inline confirm before any file goes) */
+    deletePlan(req: { modelId: string }): Promise<ModelDeletePlan>
+    /** owner 2026-12-17: the telemetry panel's live figures (Strata/Basalt) */
+    liveStats(req: { providerId: string }): Promise<EngineLiveStats | null>
     /** row 19 (§2.2): anuleaza un task; false = inexistent/sfarsit */
     cancel(req: { taskId: string }): Promise<boolean>
     /** row 69: the last output lines of an engine purr started (newest last) */
@@ -501,4 +509,34 @@ export interface PurrApi {
        pentru un engine + model; intoarce preview-ul actualizat */
     tuningSet(req: { engine: EngineId; modelId: string; overrides: Record<string, string> | null }): Promise<EngineTuningPreview>
   },
+}
+
+/** Owner 2026-12-17: the confirm of a model delete - the files that go
+    (with sizes), the ones that stay because another model uses them, and
+    how the engine deletes it. */
+export interface ModelDeletePlan {
+  remove: Array<{ path: string; bytes: number; what: string }>
+  keep: Array<{ path: string; usedBy: string[] }>
+  bytes: number
+  /** one plain sentence: 'Ollama deletes the tag', 'Strata has no delete
+      command: purr deletes these files' ... */
+  how: string
+}
+
+/** Owner 2026-12-17: what a Strata or Basalt reports now, for the
+    telemetry panel (null fields: not reported). */
+export interface EngineLiveStats {
+  engine: 'strata' | 'basalt'
+  vramUsedBytes: number | null
+  vramTotalBytes: number | null
+  kvUsedTokens: number | null
+  kvCapacityTokens: number | null
+  decodeTokS: number | null
+  /** Strata: the KV format, the context tokens whose KV stays on the GPU,
+      the context, and the conversation cache in RAM */
+  kvFormat: string | null
+  kvResidentTokens: number | null
+  contextTokens: number | null
+  convCacheBytes: number | null
+  convCacheBudgetMib: number | null
 }

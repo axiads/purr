@@ -4,7 +4,7 @@
  * din src/shared/types.ts. sandbox = true in fereastra principala.
  */
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
-import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview } from '../shared/contracts/types'
+import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview, ModelDeletePlan, EngineLiveStats } from '../shared/contracts/types'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView } from '../shared/contracts/agent'
 import type { UpdateStatus } from '../shared/updateCheck'
 
@@ -235,9 +235,12 @@ const api: PurrApi = {
     // row 47 part 6: open the work folder in the system file manager
     reveal: (req: { sessionId: string }) =>
       ipcRenderer.invoke('explorer:reveal', req) as Promise<{ ok: boolean; path: string | null; error: string | null }>,
-    // row 77 part 3: a DOCX/XLSX of the work folder in the default app
+    // row 77 part 3: a DOCX/XLSX/HTML of the work folder in the default app
     openDefault: (req: { sessionId: string; rel: string }) =>
       ipcRenderer.invoke('explorer:open-default', req) as Promise<{ ok: boolean; path: string | null; error: string | null }>,
+    // row 87 item 7: a file or folder of the work folder to the Trash
+    trash: (req: { sessionId: string; rel: string }) =>
+      ipcRenderer.invoke('explorer:trash', req) as Promise<{ ok: boolean; error: string | null; path: string | null }>,
     // row 77 (test mode only, main registers the handlers under the same
     // flag): a purr-pdf: URL fetched through the real protocol, and the
     // window's frame tree (the viewer's frames)
@@ -323,6 +326,8 @@ const api: PurrApi = {
     start: (req: { engine: EngineId; modelId?: string }) => ipcRenderer.invoke('setup:start', req) as Promise<SetupTaskResult>,
     stop: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:stop', req) as Promise<boolean>,
     remove: (req: { engine: EngineId } | { modelId: string }) => ipcRenderer.invoke('setup:remove', req) as Promise<boolean>,
+    deletePlan: (req: { modelId: string }) => ipcRenderer.invoke('setup:deletePlan', req) as Promise<ModelDeletePlan>,
+    liveStats: (req: { providerId: string }) => ipcRenderer.invoke('setup:liveStats', req) as Promise<EngineLiveStats | null>,
     cancel: (req: { taskId: string }) => ipcRenderer.invoke('setup:cancel', req) as Promise<boolean>,
     // row 69: an engine's last output lines (Show log in the main window)
     engineLog: (req: { engine: EngineId }) => ipcRenderer.invoke('setup:engine-log', req) as Promise<string[]>,

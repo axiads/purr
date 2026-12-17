@@ -497,7 +497,8 @@ await check('80 fold: an error-ended done shows its message once (banner), never
 
 await check('80 source: the run card has the phase line + ticker, Retry and Restart engine on an error-ended run, no header Stop', () => {
   const s = src('src/renderer/src/domains/chat/internal/runCard.ts')
-  assert.ok(/className = 'run-detail run-wait'/.test(s))
+  // owner 2026-12-17: the one live line (.run-live) carries the phase text (.run-wait)
+  assert.ok(/text.className = 'run-wait'/.test(s) && /line.className = 'run-live'/.test(s))
   assert.ok(/setInterval\(tickRunWaits, 1000\)/.test(s))
   assert.ok(/m\.endedWithError === true && m\.status !== 'running'/.test(s))
   assert.ok(/'Restart engine'/.test(s) && /restartManaged\(\)/.test(s) && /m\.engine\?\.managed === true/.test(s))

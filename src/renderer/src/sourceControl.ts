@@ -57,6 +57,7 @@ function basename(rel: string): string {
 export function initSourceControl(h: ScmHooks): void {
   hooks = h
   $('#btnScmRefresh')?.addEventListener('click', () => { void refresh() })
+  wireScmResize()
   $('#btnScmPush')?.addEventListener('click', () => { askConfirm('push') })
   $('#btnScmPull')?.addEventListener('click', () => { askConfirm('pull') })
   $('#btnScmCommit')?.addEventListener('click', () => { void doCommit() })
@@ -151,6 +152,49 @@ export function gitMissingHint(platform: string): string {
 
 /* ---------------- rendering ---------------- */
 
+/** owner 2026-12-17: Push / Pull carry an icon; only their label changes */
+function setBtnLabel(btn: HTMLElement, text: string): void {
+  const label = btn.querySelector<HTMLElement>('.scm-btn-label')
+  if (label) label.textContent = text
+  else btn.textContent = text
+}
+
+/** owner 2026-12-17: the git panel's top edge resizes it (kept across runs) */
+const SCM_H_KEY = 'purr.scmHeight'
+function wireScmResize(): void {
+  const handle = document.querySelector<HTMLElement>('#scmResize')
+  const sec = document.querySelector<HTMLElement>('#scmSection')
+  if (!handle || !sec) return
+  const saved = Number(localStorage.getItem(SCM_H_KEY))
+  if (Number.isFinite(saved) && saved >= 120) sec.style.setProperty('--scm-h', `${saved}px`)
+  handle.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault()
+    const startY = ev.clientY
+    const startH = sec.getBoundingClientRect().height
+    handle.classList.add('dragging')
+    handle.setPointerCapture(ev.pointerId)
+    const move = (e: PointerEvent): void => {
+      const h = Math.max(120, Math.min(window.innerHeight * 0.85, startH + (startY - e.clientY)))
+      sec.style.setProperty('--scm-h', `${Math.round(h)}px`)
+    }
+    const up = (e: PointerEvent): void => {
+      handle.classList.remove('dragging')
+      handle.releasePointerCapture(e.pointerId)
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', up)
+      const h = parseInt(sec.style.getPropertyValue('--scm-h'), 10)
+      if (Number.isFinite(h)) localStorage.setItem(SCM_H_KEY, String(h))
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', up)
+  })
+  // double-click: back to fitting its content
+  handle.addEventListener('dblclick', () => {
+    sec.style.removeProperty('--scm-h')
+    localStorage.removeItem(SCM_H_KEY)
+  })
+}
+
 function render(): void {
   const branch = $('#scmBranch')
   const ab = $('#scmAheadBehind')
@@ -167,8 +211,8 @@ function render(): void {
     branch.textContent = missing ? 'git not found' : '-'
     branch.title = ''
     ab.textContent = missing ? gitMissingHint(navigator.platform) : ''
-    push.textContent = 'Push'
-    pull.textContent = 'Pull'
+    setBtnLabel(push, 'Push')
+    setBtnLabel(pull, 'Pull')
     push.disabled = true
     pull.disabled = true
     const changes = $('#scmChanges')
@@ -182,8 +226,8 @@ function render(): void {
   ab.textContent = status.upstream
     ? `${status.upstream.remote}/${status.upstream.branch}${ahead || behind ? ` - ahead ${ahead}, behind ${behind}` : ' - up to date'}`
     : 'No upstream branch configured'
-  push.textContent = ahead > 0 ? `Push (${ahead})` : 'Push'
-  pull.textContent = behind > 0 ? `Pull (${behind})` : 'Pull'
+  setBtnLabel(push, ahead > 0 ? `Push (${ahead})` : 'Push')
+  setBtnLabel(pull, behind > 0 ? `Pull (${behind})` : 'Pull')
   push.disabled = !status.upstream || busy
   pull.disabled = !status.upstream || busy
   renderChanges()

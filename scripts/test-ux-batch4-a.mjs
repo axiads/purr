@@ -78,7 +78,9 @@ await check('part 2: runMetaStats shows GB only for a local engine', () => {
 })
 
 await check('part 2: the card and its live update use the loopback rule (localVramGb), never vramUsedGb directly', () => {
-  assert.ok(/runMetaStats\(\{ speed: m\.speed, tokens: m\.tokens, vramGb: localVramGb\(\) \}\)/.test(runCard))
+  // owner 2026-12-17: the redesigned run card shows only tok/s (no VRAM);
+  // the copy-stats line keeps the loopback rule
+  assert.ok(!/vramGb/.test(runCard), 'the run card shows a VRAM figure again')
   assert.ok(/runMetaStats\(\{ speed: m\.speed, tokens: m\.tokens, vramGb: localVramGb\(\) \}\)/.test(runActions))
   assert.ok(!/vramUsedGb/.test(runCard) && !/vramUsedGb/.test(runActions), 'no unconditional VRAM figure left')
   const footer = src('src/renderer/src/domains/providers/internal/footer.ts')

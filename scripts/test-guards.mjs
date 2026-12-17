@@ -179,13 +179,14 @@ check('callFingerprint: sha1 hex, stable, distinct per name/args', () => {
   assert.notEqual(fp1, callFingerprint('list_files', { a: 2 }))
 })
 
-check('IdenticalCallGuard: two identical calls do not trip, the third does', () => {
+check('IdenticalCallGuard: three identical calls do not trip, the fourth does (row 87 item 9c)', () => {
   const g = new IdenticalCallGuard()
   assert.equal(g.observe('list_files', {}).tripped, false)
   assert.equal(g.observe('list_files', {}).tripped, false)
-  const third = g.observe('list_files', {})
-  assert.equal(third.tripped, true)
-  assert.equal(third.count, 3)
+  assert.equal(g.observe('list_files', {}).tripped, false)
+  const fourth = g.observe('list_files', {})
+  assert.equal(fourth.tripped, true)
+  assert.equal(fourth.count, 4)
 })
 
 check('IdenticalCallGuard: key order alone does not fake a repeat, a real difference resets (positive control)', () => {
@@ -462,7 +463,11 @@ check('row 02: loop.ts resolves the session project and reads the instructions o
 })
 
 check('row 02 (c): the renderer re-points sessions on remove and keeps the row toast text', () => {
-  assert.ok(/s\.projectId = null/.test(rendererSrc), 'the renderer does not re-point the sessions to General')
+  // row 87 item 2: the re-pointing loop moved into the pure
+  // repointMovedSessions helper (src/shared/uxFixes.ts); the renderer
+  // calls it on remove and the helper still sets s.projectId = null
+  assert.ok(/repointMovedSessions\(state\.sessions, id, rootFolder\)/.test(rendererSrc), 'the renderer does not re-point the sessions to General')
+  assert.ok(/s\.projectId = null/.test(readFileSync(new URL('../src/shared/uxFixes.ts', import.meta.url), 'utf8')), 'the helper does not move the sessions to General')
   assert.ok(/That folder is already a project/.test(rendererSrc), 'the duplicate-folder toast text is missing')
   // row 62: the sendReal instruction fetch is gone - the agent path resolves
   // the project instructions in loop.ts (the check above pins that)

@@ -109,6 +109,9 @@ export interface RunView {
       timeout, cut, repetition guard, step limit): the card keeps the steps
       after the failure neutral and shows the banner. */
   endedWithError: boolean
+  /** Row 87 item 9d: the done event marked a step-limit run that answered
+      with what it had: the card notes the answer is partial above it. */
+  partial?: boolean
   /** Row 48 part 5: the first 2000 chars of the failing model reply (fatal
       JSON error), kept on the run's activity area. */
   rawError?: string
@@ -180,6 +183,7 @@ export function createRunView(runId: string): RunView {
     status: 'running',
     error: null,
     endedWithError: false,
+    partial: false,
     filesChanged: [],
     confirm: null,
     speed: 0,
@@ -650,6 +654,9 @@ export function applyAgentEvent(runId: string, ev: AgentEvent): RunView {
       // row 48 part 3/9c: a run-ending error keeps its banner (the steps
       // after the failure stayed neutral in finalizeSteps)
       view.endedWithError = endedWithError
+      // row 87 item 9d: a step-limit run answered with what it had; the
+      // card notes the answer is partial above it
+      view.partial = ev.partial === true
       if (endedWithError && !view.error) view.error = ev.summary
       // row 48 part 9a: the changed files of the run, from the checkpoints
       view.filesChanged = foldFilesChanged(ev.filesChanged)

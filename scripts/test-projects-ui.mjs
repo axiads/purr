@@ -227,7 +227,7 @@ const surface = await evalJs(`(() => ({
   btnClass: document.querySelector('#btnNewProject')?.className ?? '',
 }))()`).catch((e) => ({ error: String(e) }));
 check('projects-ui: PurrApi.projects is fully exposed and #btnNewProject exists',
-  surface.keys === true && surface.btn === true && surface.btnClass.includes('new-btn'), JSON.stringify(surface).slice(0, 200));
+  surface.keys === true && surface.btn === true && (surface.btnClass.includes('new-btn') || surface.btnClass.includes('icon-btn')), JSON.stringify(surface).slice(0, 200));
 
 // 2. first boot: one General group, the first-run session under it, no
 // project groups (row 57 part 2: no demo sessions any more, a fresh profile

@@ -19,19 +19,20 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import type { EngineLiveStats } from '../../../../shared/contracts/types'
 import type { ApplyOptimizeResult, CatalogModel, EngineId, EngineStatus, HardwareReport, EngineTuningPreview, LocalModelInfo, ModelSource, OptimizeReport, SetupProbeResult, SetupProgress } from '../../../../shared/contracts/setup'
 import type { Settings } from '../../../../shared/settings'
 import { MAX_MODEL_CONFIGS, isValidContextWindow, modelKey } from '../../../../shared/modelConfig'
 import { applyProbePortOverride, probePortsFromEnv } from '../../../../shared/testProbePorts'
-import { ENGINE_IDS, defaultProbePort, defaultProbeStrataSignal, detectEngines } from './engines'
+import { ENGINE_IDS, defaultProbePort, defaultProbeStrataSignal, detectEngines, isExecutableFile, resolveInstalledBinary } from './engines'
 import { probeHardware } from './hardware'
 import { loadCatalog } from './catalog'
 import { isBasaltSupported, isVllmSupported, unsupportedReasonFor } from './recommend'
 import { resolveVllmBinary } from './uv'
 import { OLLAMA_DARWIN_MESSAGE, downloadHfModel, installBasalt, installLlamacpp, installOllama, installStrata, installVllm, listOllamaModels, pullOllamaModel, resolveHfFileSha } from './installers'
 import { RM_RETRY } from '../../../lib/fsRetry'
-import { ENGINE_QUIT_GRACE_MS, EngineRunner, OLLAMA_DEFAULT_PORT, killAfterGrace, basaltServeCommand, buildBasaltConfig, findFreePort, generateApiKey, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataStopCommand, streamLogs, vllmServeCommand, waitUntilReady, type EngineRunEvent } from './runner'
+import { ENGINE_QUIT_GRACE_MS, EngineRunner, OLLAMA_DEFAULT_PORT, killAfterGrace, basaltServeCommand, buildBasaltConfig, findFreePort, generateApiKey, llamacppServerCommand, ollamaServeCommand, strataLaunchCommand, strataPythonEnv, strataServeCommand, strataStopCommand, streamLogs, vllmServeCommand, waitUntilReady, type EngineRunEvent } from './runner'
 import { OLLAMA_TAG_PATTERN, type DownloadPayload, FILE_PATTERN, HF_FILE_ID, REPO_PATTERN, type RemovePayload, type ResolvedDownload, isPlainObject, parseStartPayload, readSidecarRepo, resolveDownloadTarget } from './managerPayloads'
 import { ProgressThrottler } from './progressThrottler'
 import { engineLineFields } from './engineProgress'
@@ -43,7 +44,11 @@ import { unapprovedModelsDirMessage } from './modelsDir'
 import { normalizeTuningOverrides, tuneBasalt, tuneLlamaCpp, tuneOllama, tuneStrata, tuningPreviewFor } from './tuning'
 import { saveTuningOverrides, tuningOverridesFor } from './tuningStore'
 import { type WarmUpOptions, warmUpSpeed } from './warmup'
-import { adoptEngineBinary, catalogIdForServed, ollamaPulledByPurr, ollamaTagKey, pickedEnginePaths, recordOllamaPull, recordStrataInstall, strataInstalledByPurr, strataServedId, type CheckResult } from './installed'
+import { ENGINE_CHECK_TIMEOUT_MS, adoptEngineBinary, catalogIdForServed, ollamaTagKey, pickedEnginePaths, recordOllamaPull, recordStrataInstall, strataInstalledByPurr, strataServedId, type CheckResult } from './installed'
+import { readBasaltOffload, readStrataOffload } from './offload'
+import { clearServedRecord, defaultStrataCmdline, readServedRecord, servedRecordIsOurs, stopServedStrataServe, strataBaseUrl, writeServedRecord, type StrataIdentityDeps, type StrataServedRecord } from './strataServedRecord'
+import { killTree } from '../../../lib/osCommand'
+import { readStrataRunConfig, runStrataInspect, runStrataModelsList, strataDeletePlan, strataRunConfigWithOverrides, type StrataComponent, strataSiblingBinaries, type StrataInventory, type StrataInventoryModel } from './strataInventory'
 export { parseCancelPayload, parseDownloadPayload, parseEnginePayload, parseRemovePayload, parseStartPayload, parseStopPayload, parseTuningPayload, parseTuningSetPayload, resolveDownloadTarget } from './managerPayloads'
 export type { DownloadPayload, InstallPayload, RemovePayload, ResolvedDownload, StartPayload, TuningPayload, TuningSetPayload } from './managerPayloads'
 export { PROGRESS_MIN_INTERVAL_MS, ProgressThrottler } from './progressThrottler'
@@ -71,6 +76,21 @@ const ENGINE_LOG_LINES = 200
  * orfan dupa fiecare rulare a testelor).
  */
 const STRATA_STOP_TIMEOUT_MS = 60 * 1000
+/** row 87 item 1: how long a cross-session Stop of a served.json record waits
+    for the `strata serve` port to close before the SIGKILL */
+const STRATA_KILL_WAIT_MS = 30 * 1000
+
+/** row 86 (review): an inventory answer or failure is reused this long at
+ *  most, so a model set up later, or a one-off timeout, shows within a minute
+ *  of the next refresh */
+export const STRATA_INVENTORY_TTL_MS = 60 * 1000
+
+/** row 86: the platform label for the process running purr. listModels has no
+ *  hardware report to read the platform from (detection uses
+ *  hardware.platform); the two agree on the machine purr runs on. */
+function currentPlatform(): 'linux' | 'win32' | 'darwin' {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
 
 /**
  * Row 70 (partea 3): note adaugate mesajului de done: notea de reincercare
@@ -181,6 +201,31 @@ export interface SetupManagerDeps {
   detectEnv?: Record<string, string | undefined>
   /** row 82: the timeout of a picked binary's version check; default 15 s */
   engineCheckTimeoutMs?: number
+  /** row 86: the timeout of `<strata> models list --installed`; default 15 s
+   *  (ENGINE_CHECK_TIMEOUT_MS, like the other engine checks) */
+  strataInventoryTimeoutMs?: number
+  /** how long an inventory answer (or failure) is reused; default 60 s */
+  strataInventoryTtlMs?: number
+  /** row 87 item 1: is a pid still alive; default: process.kill(pid, 0) */
+  strataPidAlive?: (pid: number) => boolean
+  /** row 87 item 1: the command line of a pid (the identity check); default:
+   *  /proc/<pid>/cmdline on Linux, `ps -o args= -p` on macOS, null on Windows */
+  strataCmdline?: (pid: number) => string | null
+  /** row 87 item 1: the port answers GET /health with "service": "strata";
+   *  default: probeStrataSignal ?? defaultProbeStrataSignal */
+  strataHealthIsStrata?: (baseUrl: string) => Promise<boolean>
+  /** row 87 item 1: ends the serve record's process; default: killTree(pid,
+   *  signal, { group: false }) from lib/osCommand */
+  strataKillTree?: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => boolean
+  /** row 87 item 1: how long a cross-session Stop waits for the serve port
+   *  to close before the SIGKILL; default 30 s */
+  strataKillWaitMs?: number
+  /** row 87 item 1: the platform the record checks run for;
+   *  default: process.platform */
+  strataPlatform?: () => string
+  /** row 87 item 1: how a launch record is stopped (`strata launch --stop`);
+   *  default: the manager's runStrataStop */
+  strataStopRunner?: (cmd: { binary: string; args: string[]; env?: Record<string, string> }) => Promise<boolean>
 }
 
 export interface SetupTaskResult {
@@ -209,6 +254,10 @@ export class SetupManager {
   /** row 82: the model each child purr started serves (llama.cpp, Basalt,
    *  vLLM), so the models list can mark it Running */
   private readonly loadedModel = new Map<EngineId, string>()
+  /** row 86: the Strata on-disk inventory, cached per binary path with the
+   *  mtime and time it was read at; an answer or a failure (null) is reused
+   *  for STRATA_INVENTORY_TTL_MS, never asked on every refresh */
+  private readonly strataInventoryCache = new Map<string, { mtimeMs: number; at: number; inventory: StrataInventory | null }>()
 
   constructor(deps: SetupManagerDeps) {
     this.deps = deps
@@ -443,7 +492,115 @@ export class SetupManager {
     // same way, row 20 / C2)
     const strata = statuses.find((s) => s.id === 'strata')
     if (strata && this.strataLaunchedByPurr === true) strata.startedByPurr = true
+    // row 87 item 1: a Strata an EARLIER purr session started (the
+    // served.json record) marks strata startedByPurr while the record is
+    // still that process, so the Stop button offers the cross-session stop
+    if (strata && this.strataLaunchedByPurr !== true && !this.runner.get('strata')) {
+      const rec = readServedRecord(this.deps.enginesDir)
+      if (rec) {
+        if (await servedRecordIsOurs(rec, this.strataIdentityDeps())) strata.startedByPurr = true
+        // owner 2026-12-17 (row 87 item 1, the launch-pid answer): when no
+        // Strata answers the recorded port any more, the record is stale -
+        // delete it here, so a Strata the user starts later on the same port
+        // is never taken for purr's (the stop path deletes it the same way)
+        else if (!(await this.strataIdentityDeps().healthIsStrata(strataBaseUrl(rec.port)).catch(() => false))) {
+          clearServedRecord(this.deps.enginesDir)
+        }
+      }
+    }
+    // row 86: once a Strata binary is known, the install_dirs[] of its
+    // inventory are other Strata installs; each <dir>/bin/strata that is an
+    // executable file counts as found, so a second install never needs
+    // picking by hand. Detection reads the inventory the manager already
+    // holds - listModels is the refresh that runs the command, detection
+    // never spawns it (a start path must not wait on an inventory answer).
+    // purr never reads ~/.config/strata/settings.json (its 'installs' field
+    // is undocumented and stale) and never scans the disk.
+    if (strata) {
+      const binary = this.strataBinaryWithSiblings(hardware.platform)
+      if (binary) {
+        if (strata.installed === 'none') {
+          // found through an install this manager already knows: not picked
+          // by the user, not purr's installer - a plain system install
+          strata.installed = 'system'
+          strata.binary = binary
+        } else if (strata.binary && !isExecutableFile(strata.binary, hardware.platform)) {
+          strata.binary = binary
+        }
+      }
+    }
     return statuses
+  }
+
+  /** row 86: the Strata lookup the binary resolution reads (the same rules
+   *  detection uses: purr's install, the picked path, PATH, the documented
+   *  locations). */
+  private strataLookup(platform: 'linux' | 'win32' | 'darwin') {
+    return {
+      platform,
+      enginesDir: this.deps.enginesDir,
+      ...(this.deps.pathEnv !== undefined ? { pathEnv: this.deps.pathEnv } : {}),
+      ...(this.deps.localAppData !== undefined ? { localAppData: this.deps.localAppData } : {}),
+      homeDir: this.deps.homeDir ?? homedir(),
+      pickedPaths: pickedEnginePaths(this.deps.enginesDir),
+      env: this.detectEnv(),
+    }
+  }
+
+  /** row 86: the Strata binary to ask for an inventory. Detection's answer
+   *  first; when nothing is found there (or its binary is gone), an install
+   *  whose inventory this manager already holds contributes its executable
+   *  <dir>/bin/strata siblings, so a second install never needs picking by
+   *  hand. Null when no binary is known: the inventory command is never run
+   *  without one. */
+  private strataBinaryWithSiblings(platform: 'linux' | 'win32' | 'darwin'): string | null {
+    const found = resolveInstalledBinary('strata', this.strataLookup(platform))
+    if (found.binary && isExecutableFile(found.binary, platform)) return found.binary
+    for (const entry of this.strataInventoryCache.values()) {
+      if (!entry.inventory) continue
+      const sibling = strataSiblingBinaries(entry.inventory, platform).find((b) => isExecutableFile(b, platform))
+      if (sibling) return sibling
+    }
+    return found.binary ?? null
+  }
+
+  /** row 86: the on-disk inventory of a Strata binary (`<strata> models list
+   *  --installed --output json`, read-only, no engine launch), cached per
+   *  binary path and its mtime and refreshed on the manager's existing
+   *  refreshes (probe, listModels), never polled. A non-zero exit, a timeout,
+   *  bad JSON, ok false or an unknown schema_version is no inventory: one
+   *  quiet note in the engine log, never an error dialog. A binary that is
+   *  gone falls back to the last inventory cached for its path (the files it
+   *  named may still be there). */
+  private async strataInventory(binary: string | null): Promise<StrataInventory | null> {
+    if (!binary) return null
+    let mtimeMs: number | null = null
+    try {
+      mtimeMs = statSync(binary).mtimeMs
+    } catch {
+      mtimeMs = null
+    }
+    const hit = this.strataInventoryCache.get(binary)
+    if (mtimeMs === null) return hit?.inventory ?? null
+    // a model set up after the last read (the binary does not change) and a
+    // one-off timeout must not stick until purr restarts: an answer, or a
+    // failure, is reused for STRATA_INVENTORY_TTL_MS at most
+    const now = Date.now()
+    if (hit && hit.mtimeMs === mtimeMs && now - hit.at < (this.deps.strataInventoryTtlMs ?? STRATA_INVENTORY_TTL_MS)) return hit.inventory
+    const inventory = await runStrataModelsList(binary, this.deps.strataInventoryTimeoutMs ?? ENGINE_CHECK_TIMEOUT_MS)
+    this.strataInventoryCache.set(binary, { mtimeMs, at: Date.now(), inventory })
+    if (!inventory) {
+      this.pushEngineLog('strata', "Strata: 'strata models list --installed' did not answer; on-disk models are not listed for now.")
+    }
+    return inventory
+  }
+
+  /** owner 2026-12-17: a model's run config values plus the user's changes */
+  private runConfigView(im: StrataInventoryModel) {
+    const rc = readStrataRunConfig(im.sourceConfig)
+    if (!rc) return null
+    const overrides = tuningOverridesFor(this.deps.enginesDir, 'strata', `strata:${im.id}`)
+    return Object.keys(overrides).length ? { ...rc, overrides } : rc
   }
 
   /** row 82: the environment the Strata location rule reads. The tests
@@ -1033,6 +1190,18 @@ export class SetupManager {
   }
 
   private async startStrata(rec: TaskRecord, modelId: string | undefined, hardware: HardwareReport): Promise<Partial<SetupProgress>> {
+    // owner 2026-12-17: a model Strata already set up (its on-disk
+    // inventory, row 86) starts by its own run config
+    if (modelId && modelId.startsWith('strata:')) {
+      const id = modelId.slice('strata:'.length)
+      const inventory = await this.strataInventory(this.strataBinaryWithSiblings(currentPlatform()))
+      const im = inventory?.models.find((x) => x.id === id)
+      if (!im || !im.sourceConfig) throw new Error(`Strata has no installed model '${id}' (strata models list --installed does not name it)`)
+      if (im.componentStatus !== 'present') {
+        throw new Error(`Strata reports ${id} incomplete${im.missing.length ? `: missing ${im.missing.join(', ')}` : ''}`)
+      }
+      return this.ensureStrataRunning(rec, null, null, id, modelId, hardware, im)
+    }
     let family: string | null = null
     let model: string | null = null
     let fallback: string | null = null
@@ -1062,6 +1231,7 @@ export class SetupManager {
     fallbackModel: string | null,
     catalogId: string | null = null,
     hardware?: HardwareReport,
+    installed: StrataInventoryModel | null = null,
   ): Promise<Partial<SetupProgress>> {
     const base = this.strataBase()
     const probe = this.deps.probePort ?? defaultProbePort
@@ -1085,7 +1255,7 @@ export class SetupManager {
       await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName)
       return { message: `Using the Strata server already running at ${base}` }
     }
-    if (!family || !model) {
+    if (!installed && (!family || !model)) {
       throw new Error('strata needs a model to launch; choose one (setup:start strata <modelId>)')
     }
     if (this.strataLaunching) {
@@ -1102,6 +1272,59 @@ export class SetupManager {
         throw new Error('strata is not installed; install it first (setup:install strata)')
       }
       const port = this.strataPort()
+      if (installed) {
+        // owner 2026-12-17: the install that set the model up serves it
+        // (its run config names that install's engine components)
+        const own = join(installed.installDir, 'bin', currentPlatform() === 'win32' ? 'strata.exe' : 'strata')
+        const binary = installed.installDir && isExecutableFile(own, currentPlatform()) ? own : status.binary
+        // owner 2026-12-17: the user's changes go into purr's own copy of the
+        // run config; Strata's file is never edited
+        const config = strataRunConfigWithOverrides(
+          installed.sourceConfig,
+          tuningOverridesFor(this.deps.enginesDir, 'strata', `strata:${installed.id}`),
+          join(this.deps.enginesDir, 'strata', 'run-configs'),
+          installed.id,
+        )
+        const cmd = this.deps.buildCommand
+          ? this.deps.buildCommand('strata', { binary, port, configPath: config })
+          : strataServeCommand(binary, { config, port })
+        this.emit(rec.taskId, rec.kind, logPhase, { message: `Starting Strata with ${installed.id}`, stage: 'Starting Strata', indeterminate: true })
+        // `strata serve` stays in the foreground: purr's runner owns it like
+        // llama-server - output to a log file (no pipe that kills it after
+        // purr quits), the whole process tree on Stop, a crash noticed
+        await this.runner.start({
+          engine: 'strata',
+          binary: cmd.binary,
+          args: cmd.args,
+          ...(cmd.env ? { env: cmd.env } : {}),
+          port,
+          readyUrl: `${base}/v1/models`,
+          timeoutMs: STRATA_LAUNCH_TIMEOUT_MS,
+          logFile: join(this.deps.enginesDir, 'logs', 'strata.log'),
+          signal: rec.controller.signal,
+          onLog: (line) => this.engineLine(rec, logPhase, line, 'Loading the model into memory'),
+        })
+        this.strataLaunchedByPurr = true
+        // row 87 item 1: record the Strata purr started (kind 'serve': the
+        // runner's child IS the server), so a later purr session can Stop it
+        const servePid = this.runner.get('strata')?.child.pid
+        if (typeof servePid === 'number' && servePid > 0) {
+          writeServedRecord(this.deps.enginesDir, {
+            kind: 'serve',
+            pid: servePid,
+            port,
+            config,
+            binary: cmd.binary,
+            startedAt: new Date().toISOString(),
+          })
+        }
+        const modelName = await this.openaiModelId(base, fallbackModel)
+        this.connecting(rec)
+        await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName, { engine: 'strata', modelId: catalogId })
+        const speed = await this.warmUpNote('strata', base, undefined, modelName)
+        return { message: `Strata is running at ${base}${doneNotes(null, speed)}` }
+      }
+      if (!family || !model) throw new Error('strata needs a model to launch')
       // Row 70 (partea 1): tuning pentru masina + model (flag-urile din
       // TERMINAL_LAUNCH.md, citate in engineCommands.ts). MTP (--set spec=N)
       // doar cand documentatia familiei o cere (Qwen); Inkling-2-Mini si
@@ -1135,6 +1358,20 @@ export class SetupManager {
         await this.launchStrataProcess(rec, buildCmd(useTuned), base, logPhase)
       }, 'Strata')
       this.strataLaunchedByPurr = true
+      // row 87 item 1: record the Strata purr launched (kind 'launch'; the
+      // CLI child exits by design once the server is ready, so the record's
+      // proof later is the health check, not the pid - QUESTIONS.md)
+      const launchPid = this.strataLaunchChild?.pid
+      if (typeof launchPid === 'number' && launchPid > 0) {
+        writeServedRecord(this.deps.enginesDir, {
+          kind: 'launch',
+          pid: launchPid,
+          port,
+          config: null,
+          binary: status.binary ?? null,
+          startedAt: new Date().toISOString(),
+        })
+      }
       const modelName = await this.openaiModelId(base, fallbackModel)
       this.connecting(rec)
       await this.registerEndpoint({ id: 'purr:strata', kind: 'openai', baseUrl: base, label: 'purr Strata' }, modelName, { engine: 'strata', modelId: catalogId })
@@ -1373,7 +1610,11 @@ export class SetupManager {
     const hardware = await this.hardware()
     const model = modelId ? this.catalogModelFor(modelId) : null
     const overrides = tuningOverridesFor(this.deps.enginesDir, engineInput, modelId ?? null)
-    return tuningPreviewFor(engineInput, hardware, model, overrides)
+    const preview = tuningPreviewFor(engineInput, hardware, model, overrides)
+    // owner 2026-12-17: the preview names the model it was asked for, also one
+    // outside the catalog (a custom GGUF): the engine card's inline launch
+    // settings match on it
+    return modelId ? { ...preview, modelId } : preview
   }
 
   /**
@@ -1522,13 +1763,23 @@ export class SetupManager {
       const run = this.runner.get(id)
       if (run && !run.stopping) managedInfo[id] = { catalogId: this.loadedModel.get(id) ?? null }
     }
-    if (managedInfo.basalt) managedInfo.basalt.basaltConfigPath = join(this.deps.enginesDir, 'run', 'basalt', 'basalt_config.json')
+    if (managedInfo.basalt) {
+      managedInfo.basalt.basaltConfigPath = join(this.deps.enginesDir, 'run', 'basalt', 'basalt_config.json')
+      // the saved launch settings of the served model: an offload finding's
+      // Apply saves them plus its change (offload.ts)
+      const id = managedInfo.basalt.catalogId
+      if (id) managedInfo.basalt.overrides = tuningOverridesFor(this.deps.enginesDir, 'basalt', id)
+    }
     if (managedEngine?.engine === 'strata') {
       const ov = tuningOverridesFor(this.deps.enginesDir, 'strata', managedEngine.modelId)
-      managedInfo.strata = { catalogId: managedEngine.modelId, draftingOff: ov['mtp'] === 'off' || ov['drafting'] === 'off' }
+      managedInfo.strata = { catalogId: managedEngine.modelId, draftingOff: ov['mtp'] === 'off' || ov['drafting'] === 'off', overrides: ov }
     }
     const installedIds = (await this.listModels().catch(() => [] as LocalModelInfo[])).filter((m) => m.downloaded && !m.custom).map((m) => m.id)
-    return buildOptimizeReport({ engines: probe.engines, hardware: probe.hardware, extraBaseUrls, managedInfo, installedIds })
+    // purr's own connection keys (purr:basalt carries the key purr started
+    // Basalt with), matched by address, for the metrics reads
+    const apiKeyFor = (baseUrl: string): string | undefined =>
+      settings.endpoints.find((ep) => ep.baseUrl.replace(/\/+$/, '') === baseUrl.replace(/\/+$/, '') && ep.apiKey)?.apiKey
+    return buildOptimizeReport({ engines: probe.engines, hardware: probe.hardware, extraBaseUrls, managedInfo, installedIds, apiKeyFor })
   }
 
   /** Row 76 part 3: 'Apply' on an engine purr manages. Row 70's tuning
@@ -1593,30 +1844,99 @@ export class SetupManager {
    * si nu e oprit niciodata. Copilul de launch (daca inca trage) se omorta si el.
    */
   private async stopStrata(): Promise<boolean> {
-    if (!this.strataLaunchedByPurr) return false
-    this.strataLaunchedByPurr = false
-    const child = this.strataLaunchChild
-    this.strataLaunchChild = null
-    if (child && child.exitCode === null && child.signalCode === null) child.kill()
-    // `strata launch --stop` pentru serverul detached (productie); cel mai bun efort
+    // owner 2026-12-17: a `strata serve` purr's runner owns ends with its
+    // whole process tree (no `strata launch --stop`: launch did not start it)
+    if (this.runner.get('strata')) {
+      this.strataLaunchedByPurr = false
+      const stopped = await this.runner.stop('strata')
+      // row 87 item 1: a successful stop also clears the cross-session record
+      if (stopped) clearServedRecord(this.deps.enginesDir)
+      return stopped
+    }
+    if (this.strataLaunchedByPurr) {
+      this.strataLaunchedByPurr = false
+      const child = this.strataLaunchChild
+      this.strataLaunchChild = null
+      if (child && child.exitCode === null && child.signalCode === null) child.kill()
+      // `strata launch --stop` pentru serverul detached (productie); cel mai bun efort
+      const statuses = await this.engineStatuses().catch(() => [] as EngineStatus[])
+      const binary = statuses.find((s) => s.id === 'strata')?.binary
+      let stopped = false
+      if (binary) {
+        const cmd = this.deps.buildCommand
+          ? this.deps.buildCommand('strata', { binary, port: this.strataPort(), stop: true })
+          : strataStopCommand(binary)
+        stopped = await this.runStrataStop(cmd)
+      }
+      // row 85 (F24): when the stop command failed (or there was no binary to
+      // run it) and the server purr started still answers, purr keeps its
+      // claim, so a later Stop or quit can try again (R04 still holds: only
+      // the server purr launched, never a foreign one, which was never claimed)
+      if (!stopped && !this.strataLaunching && !this.strataLaunchedByPurr) {
+        const probe = this.deps.probePort ?? defaultProbePort
+        if ((await probe(this.strataBase()).catch(() => null)) === 'openai') this.strataLaunchedByPurr = true
+      }
+      // row 87 item 1: a successful stop also clears the cross-session record
+      if (stopped) clearServedRecord(this.deps.enginesDir)
+      return true
+    }
+    // row 87 item 1: a Strata an EARLIER purr session started (the record
+    // <enginesDir>/strata/served.json, written on both start paths). No
+    // runner entry and the in-session flag off: the record decides, and only
+    // when it is still that process (servedRecordIsOurs); a stale or foreign
+    // record is deleted and never acted on.
+    const rec = readServedRecord(this.deps.enginesDir)
+    if (!rec) return false
+    return this.stopServedRecord(rec)
+  }
+
+  /** The process checks of a served.json record (row 87 item 1); every one
+      injectable (SetupManagerDeps), so tests need no real Strata. */
+  private strataIdentityDeps(): StrataIdentityDeps {
+    return {
+      platform: this.deps.strataPlatform ? this.deps.strataPlatform() : process.platform,
+      pidAlive: this.deps.strataPidAlive ?? ((pid: number) => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }),
+      cmdline: this.deps.strataCmdline ?? defaultStrataCmdline,
+      healthIsStrata: this.deps.strataHealthIsStrata ?? (this.deps.probeStrataSignal ?? defaultProbeStrataSignal),
+    }
+  }
+
+  /** Row 87 item 1: stops the Strata a served.json record names, after
+      servedRecordIsOurs said it is still that process. kind 'serve': SIGTERM
+      to the process, wait up to strataKillWaitMs for the port to close, then
+      SIGKILL. kind 'launch': `strata launch --stop` as the in-session path
+      runs it. The record is removed on a successful stop only; a failed one
+      keeps it so a later Stop can try again (the row 85 F24 rule). */
+  private async stopServedRecord(rec: StrataServedRecord): Promise<boolean> {
+    if (!(await servedRecordIsOurs(rec, this.strataIdentityDeps()))) {
+      clearServedRecord(this.deps.enginesDir)
+      return false
+    }
+    if (rec.kind === 'serve') {
+      const waitMs = this.deps.strataKillWaitMs ?? STRATA_KILL_WAIT_MS
+      const killTreeFn = this.deps.strataKillTree ?? ((pid: number, signal: 'SIGTERM' | 'SIGKILL') => killTree(pid, signal, { group: false }))
+      const portOpen = this.deps.portInUse ?? tcpPortInUse
+      const stopped = await stopServedStrataServe(rec, { killTree: killTreeFn, portOpen, waitMs })
+      if (stopped) clearServedRecord(this.deps.enginesDir)
+      return stopped
+    }
     const statuses = await this.engineStatuses().catch(() => [] as EngineStatus[])
-    const binary = statuses.find((s) => s.id === 'strata')?.binary
-    let stopped = false
-    if (binary) {
-      const cmd = this.deps.buildCommand
-        ? this.deps.buildCommand('strata', { binary, port: this.strataPort(), stop: true })
-        : strataStopCommand(binary)
-      stopped = await this.runStrataStop(cmd)
-    }
-    // row 85 (F24): when the stop command failed (or there was no binary to
-    // run it) and the server purr started still answers, purr keeps its
-    // claim, so a later Stop or quit can try again (R04 still holds: only
-    // the server purr launched, never a foreign one, which was never claimed)
-    if (!stopped && !this.strataLaunching && !this.strataLaunchedByPurr) {
-      const probe = this.deps.probePort ?? defaultProbePort
-      if ((await probe(this.strataBase()).catch(() => null)) === 'openai') this.strataLaunchedByPurr = true
-    }
-    return true
+    const binary = rec.binary ?? statuses.find((s) => s.id === 'strata')?.binary
+    if (!binary) return false
+    const cmd = this.deps.buildCommand
+      ? this.deps.buildCommand('strata', { binary, port: rec.port, stop: true })
+      : strataStopCommand(binary)
+    const runStop = this.deps.strataStopRunner ?? ((c: { binary: string; args: string[]; env?: Record<string, string> }) => this.runStrataStop(c))
+    const stopped = await runStop(cmd)
+    if (stopped) clearServedRecord(this.deps.enginesDir)
+    return stopped
   }
 
   /**
@@ -1650,6 +1970,23 @@ export class SetupManager {
   }
 
   async remove(payload: RemovePayload): Promise<boolean> {
+    const removed = await this.removeInner(payload)
+    // owner 2026-12-17: a deleted model is no longer any engine's default
+    // (Start would try it again)
+    if (removed && payload.modelId) {
+      const settings = this.deps.getSettings()
+      const defaults = settings.engineDefaultModel ?? {}
+      const keys = (Object.keys(defaults) as EngineId[]).filter((k) => defaults[k] === payload.modelId)
+      if (keys.length) {
+        const next = { ...defaults }
+        for (const k of keys) delete next[k]
+        await this.deps.setSettings({ ...settings, engineDefaultModel: next })
+      }
+    }
+    return removed
+  }
+
+  private async removeInner(payload: RemovePayload): Promise<boolean> {
     if (payload.engine !== undefined) {
       const engine = payload.engine
       if (!ENGINE_IDS.includes(engine)) throw new Error(`Invalid setup remove payload: unknown engine '${String(engine)}'`)
@@ -1673,10 +2010,20 @@ export class SetupManager {
       if (!OLLAMA_TAG_PATTERN.test(tag)) throw new Error(`Unknown model id '${modelId}'`)
       return this.removeOllamaTag(tag)
     }
-    if (modelId.startsWith('strata:')) return false
-    // row 82: a file without purr's sidecar (hf:local/<file>) was not
-    // downloaded by purr; purr never deletes a file it did not put there
-    if (modelId.startsWith('hf:local/')) return false
+    // owner 2026-12-17: every model on disk can be deleted (no longer only
+    // what purr put there); the inline confirm shows what goes first
+    if (modelId.startsWith('strata:')) return this.removeStrataModel(modelId.slice('strata:'.length))
+    // a GGUF someone put in purr's models folder (no sidecar): hf:local/<file>
+    if (modelId.startsWith('hf:local/')) {
+      const name = modelId.slice('hf:local/'.length)
+      if (!name || name.includes('/') || name.includes('\\') || name === '..' || !/\.gguf$/i.test(name) || !FILE_PATTERN.test(name)) return false
+      const file = join(this.deps.modelsDir(), name)
+      if (!existsSync(file)) return false
+      await this.stopIfServing('llamacpp', name)
+      await rm(file, { force: true, recursive: true, ...RM_RETRY })
+      await rm(`${file}.part`, { force: true, recursive: true, ...RM_RETRY })
+      return true
+    }
     // Row 21: un id `hf:<repo>/<fisier.gguf>` sterge fisierul din modelsDir
     // (cat si .part-ul si sidecar-ul lui); restul caii e ignorat.
     const customId = HF_FILE_ID.exec(modelId)
@@ -1687,11 +2034,12 @@ export class SetupManager {
       }
       const file = join(this.deps.modelsDir(), basename(filePath))
       if (!existsSync(file)) return false
-      if (readSidecarRepo(this.deps.modelsDir(), basename(filePath)) === null) return false
       await this.stopIfServing('llamacpp', basename(filePath))
-      await rm(file, { force: true })
-      await rm(`${file}.part`, { force: true })
-      await rm(`${file}.purr.json`, { force: true })
+      // recursive turns on Node's retries (EBUSY / EPERM on Windows while an
+      // antivirus or a closing engine still holds the file)
+      await rm(file, { force: true, recursive: true, ...RM_RETRY })
+      await rm(`${file}.part`, { force: true, recursive: true, ...RM_RETRY })
+      await rm(`${file}.purr.json`, { force: true, recursive: true, ...RM_RETRY })
       return true
     }
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
@@ -1701,6 +2049,11 @@ export class SetupManager {
     // documented DELETE /api/delete; one purr did not pull is never touched.
     // Strata documents no delete command for its packs: no Remove.
     if (model.source.kind === 'ollama') return this.removeOllamaTag(model.source.tag)
+    if (model.source.kind === 'strata') {
+      // a catalog pack Strata's inventory names (row 86)
+      const served = strataServedId(model)
+      return served ? this.removeStrataModel(served) : false
+    }
     if (model.source.kind !== 'hf') return false
     const base = basename(model.source.file)
     const file = join(this.deps.modelsDir(), base)
@@ -1708,8 +2061,124 @@ export class SetupManager {
     // row 82: the running model's engine is stopped first (the confirmation
     // says so)
     await this.stopIfServing(model.engine, base, model.id)
-    await rm(file, { force: true })
-    await rm(`${file}.part`, { force: true })
+    // a Basalt pack can be a folder; recursive also turns on the retries
+    await rm(file, { force: true, recursive: true, ...RM_RETRY })
+    await rm(`${file}.part`, { force: true, recursive: true, ...RM_RETRY })
+    return true
+  }
+
+  /** owner 2026-12-17: every model's inventory across the Strata installs
+   *  the CLI knows (`models list --installed --install-dir` and `models
+   *  inspect`, both read-only), keyed '<install>::<id>'. */
+  private async strataInspectAll(): Promise<{ all: Map<string, { sourceConfig: string; components: StrataComponent[] }>; binary: string | null; installDirs: string[]; installOf: Map<string, string> }> {
+    const binary = this.strataBinaryWithSiblings(currentPlatform())
+    const all = new Map<string, { sourceConfig: string; components: StrataComponent[] }>()
+    const installOf = new Map<string, string>()
+    if (!binary) return { all, binary, installDirs: [], installOf }
+    const env = strataPythonEnv(binary)
+    const here = await this.strataInventory(binary)
+    const installDirs = [...new Set([...(here?.installDirs ?? []), ...(here?.models ?? []).map((m) => m.installDir)].filter(Boolean))]
+    for (const dir of installDirs) {
+      const inv = await runStrataModelsList(binary, this.deps.strataInventoryTimeoutMs ?? ENGINE_CHECK_TIMEOUT_MS, undefined, dir)
+      for (const m of inv?.models ?? []) {
+        const key = `${m.installDir || dir}::${m.id}`
+        if (all.has(key)) continue
+        const insp = await runStrataInspect(binary, m.id, m.installDir || dir, env)
+        if (insp) {
+          all.set(key, insp)
+          if (!installOf.has(m.id) && (m.installDir || dir) === (here?.models.find((x) => x.id === m.id)?.installDir ?? '')) installOf.set(m.id, key)
+        }
+      }
+    }
+    return { all, binary, installDirs, installOf }
+  }
+
+  /** owner 2026-12-17 (the telemetry panel): the cards' memory, the KV in
+   *  use and the newest decode speed of the connection in use, when it is a
+   *  Strata or a Basalt (read-only GETs: Strata /v1/telemetry + /metrics,
+   *  Basalt /metrics + its Prometheus form); null for any other server. */
+  async liveStats(providerId: string): Promise<EngineLiveStats | null> {
+    const settings = this.deps.getSettings()
+    const ep = settings.endpoints.find((e) => e.id === providerId)
+    let base = ep?.baseUrl?.replace(/\/+$/, '') ?? ''
+    if (!base && providerId === 'purr:strata') base = this.strataBase()
+    if (!base) return null
+    const key = ep?.apiKey
+    const signal = this.deps.probeStrataSignal ?? defaultProbeStrataSignal
+    const isStrata = providerId === 'purr:strata' || (await signal(base).catch(() => false))
+    const snap = isStrata
+      ? await readStrataOffload(base, key).catch(() => null)
+      : await readBasaltOffload(base, key).catch(() => null)
+    if (!snap) return null
+    if (!isStrata && snap.version === null && snap.vram.totalBytes === null) return null
+    return {
+      engine: snap.engine,
+      vramUsedBytes: snap.vram.usedBytes,
+      vramTotalBytes: snap.vram.totalBytes,
+      kvUsedTokens: snap.kvUsedTokens,
+      kvCapacityTokens: snap.kv.capacityTokens,
+      decodeTokS: snap.decodeTokS,
+      kvFormat: snap.kvFormat,
+      kvResidentTokens: snap.kvResidentTokens,
+      contextTokens: snap.context,
+      convCacheBytes: snap.convCache.bytes,
+      convCacheBudgetMib: snap.convCache.budgetMib,
+    }
+  }
+
+  /** owner 2026-12-17: what deleting a model frees and what stays. */
+  async deletePlan(modelId: string): Promise<{ remove: Array<{ path: string; bytes: number; what: string }>; keep: Array<{ path: string; usedBy: string[] }>; bytes: number; how: string }> {
+    const strataId = this.strataIdOf(modelId)
+    if (strataId) {
+      const { all, installDirs, installOf } = await this.strataInspectAll()
+      const key = installOf.get(strataId)
+      if (!key) return { remove: [], keep: [], bytes: 0, how: 'Strata does not list this model any more.' }
+      const plan = strataDeletePlan(key, all, { home: this.deps.homeDir ?? homedir(), installDirs })
+      const keep = plan.keep.map((k) => ({ path: k.path, usedBy: k.usedBy.map((u) => u.replace(/^.*::/, '') + (u.split('::')[0] !== key.split('::')[0] ? ` (${basename(dirname(u.split('::')[0]))})` : '')) }))
+      if (plan.refused) return { remove: [], keep, bytes: 0, how: plan.refused }
+      return { ...plan, keep, how: 'Strata has no command that deletes a model it set up: purr deletes the files only this model uses, and its run config. Files Strata does not list for the model (an MTP layer, a drafter) stay.' }
+    }
+    if (modelId.startsWith('ollama:') || (this.catalogModelFor(modelId)?.source.kind === 'ollama')) {
+      return { remove: [], keep: [], bytes: 0, how: 'Ollama deletes the model (its layers no other model uses).' }
+    }
+    return { remove: [], keep: [], bytes: 0, how: 'purr deletes the model file from its models folder.' }
+  }
+
+  private strataIdOf(modelId: string): string | null {
+    if (modelId.startsWith('strata:')) return modelId.slice('strata:'.length)
+    const m = this.catalogModelFor(modelId)
+    return m && m.source.kind === 'strata' ? strataServedId(m) : null
+  }
+
+  /** owner 2026-12-17: deletes a model Strata set up, by the plan above,
+   *  computed again here (never trusted from the renderer). */
+  private async removeStrataModel(id: string): Promise<boolean> {
+    const { all, installDirs, installOf } = await this.strataInspectAll()
+    const key = installOf.get(id)
+    if (!key) return false
+    const plan = strataDeletePlan(key, all, { home: this.deps.homeDir ?? homedir(), installDirs })
+    if (plan.refused || plan.remove.length === 0) return false
+    // the model the server serves goes down first
+    const served = await this.strataServed().catch(() => null)
+    if (served && served.id === id) await this.stop('strata')
+    // the model files first, its run config last: a delete stopped half way
+    // leaves the model listed, and the error names what is still there
+    const left: string[] = []
+    for (const r of plan.remove) {
+      try {
+        await rm(r.path, { recursive: true, force: true, ...RM_RETRY })
+      } catch {
+        left.push(r.path)
+      }
+    }
+    if (left.length) {
+      this.strataInventoryCache.clear()
+      throw new Error(`purr could not delete ${left.length === 1 ? 'this file' : 'these files'} (in use, or no permission): ${left.join(', ')}. Stop what uses ${left.length === 1 ? 'it' : 'them'} and delete again.`)
+    }
+    // purr's own copy of the run config and its saved changes go too
+    await rm(join(this.deps.enginesDir, 'strata', 'run-configs', `strata-${id.replace(/[^A-Za-z0-9._-]/g, '_')}.json`), { force: true })
+    saveTuningOverrides(this.deps.enginesDir, 'strata', `strata:${id}`, null)
+    this.strataInventoryCache.clear()
     return true
   }
 
@@ -1740,7 +2209,8 @@ export class SetupManager {
    *  exist), only for a tag purr pulled. A loaded model is unloaded first
    *  (docs/api.md 'Unload a model': an empty request with keep_alive 0). */
   private async removeOllamaTag(tag: string): Promise<boolean> {
-    if (!ollamaPulledByPurr(this.deps.enginesDir).has(ollamaTagKey(tag))) return false
+    // owner 2026-12-17: any tag Ollama lists, not only the ones purr pulled
+    // (Ollama's own documented DELETE /api/delete)
     const base = await this.ollamaServer()
     if (!base) throw new Error('Ollama is not running: start it, then remove the model (Ollama deletes its models through its own server)')
     try {
@@ -1850,17 +2320,27 @@ export class SetupManager {
     const catalog = this.deps.catalog ? this.deps.catalog() : loadCatalog()
     const modelsDir = this.deps.modelsDir()
     const [ollama, strata] = await Promise.all([this.ollamaInventory(), this.strataServed()])
-    const pulled = ollamaPulledByPurr(this.deps.enginesDir)
+    // row 86: what the known Strata binary holds on disk while the engine is
+    // off (cached per path and mtime; the command never runs when no binary
+    // is known)
+    const invModels = (await this.strataInventory(this.strataBinaryWithSiblings(currentPlatform())))?.models ?? []
     const managed = this.deps.getSettings().managedEngine
     const ollamaTags = new Map((ollama?.tags ?? []).map((t) => [ollamaTagKey(t.name), t]))
     const strataCatalogId = strata ? catalogIdForServed('strata', strata.id, catalog) : null
+    // row 86: the catalog entry each inventory model stands for (null when
+    // the catalog does not name it)
+    const invCatalogOf = new Map<string, string | null>()
+    const invByCatalogId = new Map<string, StrataInventoryModel>()
+    for (const im of invModels) {
+      const catId = catalogIdForServed('strata', im.id, catalog)
+      invCatalogOf.set(im.id, catId)
+      if (catId && !invByCatalogId.has(catId)) invByCatalogId.set(catId, im)
+    }
     const servingFile = (engine: EngineId, id: string, fileBase: string): boolean => {
       const run = this.runner.get(engine)
       const loaded = this.loadedModel.get(engine)
       return !!run && !run.stopping && !!loaded && (loaded === id || loaded.endsWith(`/${fileBase}`))
     }
-    const STRATA_NOTE = 'Strata keeps its packs in its own folder and documents no command that deletes one; remove it with Strata'
-    const OLLAMA_NOTE = 'purr did not pull this model; Ollama keeps it (remove it with ollama rm)'
     const out: LocalModelInfo[] = []
     for (const m of catalog) {
       let downloaded = false
@@ -1869,6 +2349,9 @@ export class SetupManager {
       let removeNote: string | undefined
       let fileName: string | undefined
       let sizeBytes = m.sizeBytes
+      // row 86: Strata's inventory reports the pack's files incomplete
+      let incomplete = false
+      let missingComponents: string[] = []
       if (m.source.kind === 'hf') {
         fileName = basename(m.source.file)
         downloaded = existsSync(join(modelsDir, fileName))
@@ -1880,15 +2363,20 @@ export class SetupManager {
         downloaded = !!tag
         if (tag && tag.size > 0) sizeBytes = tag.size
         running = downloaded && !!ollama?.loaded.has(ollamaTagKey(m.source.tag))
-        removable = downloaded && pulled.has(ollamaTagKey(m.source.tag))
-        if (downloaded && !removable) removeNote = OLLAMA_NOTE
+        removable = downloaded
       } else {
         fileName = strataServedId(m) ?? m.id
         const served = strataCatalogId === m.id
-        // a pack purr launched (managedEngine) is on disk too
-        downloaded = served || (managed?.engine === 'strata' && managed.modelId === m.id)
+        const invModel = invByCatalogId.get(m.id)
+        // a pack purr launched (managedEngine) is on disk too; row 86: so is
+        // one the install's inventory lists
+        downloaded = served || (managed?.engine === 'strata' && managed.modelId === m.id) || !!invModel
         running = served && strata?.loaded === true
-        if (downloaded) removeNote = STRATA_NOTE
+        removable = !!invModel
+        if (invModel && invModel.componentStatus !== 'present') {
+          incomplete = true
+          missingComponents = invModel.missing
+        }
       }
       out.push({
         id: m.id, engine: m.engine, label: m.label, sizeBytes, downloaded, custom: false,
@@ -1896,6 +2384,7 @@ export class SetupManager {
         ...(removable ? { removable: true } : {}),
         ...(removeNote ? { removeNote } : {}),
         ...(fileName ? { fileName } : {}),
+        ...(incomplete ? { incomplete: true, ...(missingComponents.length ? { missingComponents } : {}) } : {}),
       })
     }
     // the Ollama tags outside the catalog
@@ -1903,20 +2392,46 @@ export class SetupManager {
     for (const t of ollama?.tags ?? []) {
       const key = ollamaTagKey(t.name)
       if (catalogTags.has(key) || !OLLAMA_TAG_PATTERN.test(t.name)) continue
-      const removable = pulled.has(key)
       out.push({
         id: `ollama:${t.name}`, engine: 'ollama', label: t.name, sizeBytes: t.size, downloaded: true, custom: true,
         fileName: t.name,
         ...(ollama?.loaded.has(key) ? { running: true } : {}),
-        ...(removable ? { removable: true } : { removeNote: OLLAMA_NOTE }),
+        removable: true,
       })
     }
     // a Strata pack the server serves that the catalog does not name
     if (strata && !strataCatalogId) {
+      const invModel = invModels.find((x) => x.id === strata.id)
+      const servedRunConfig = invModel ? this.runConfigView(invModel) : null
       out.push({
         id: `strata:${strata.id}`, engine: 'strata', label: strata.id, sizeBytes: 0, downloaded: true, custom: true,
-        fileName: strata.id, removeNote: STRATA_NOTE,
+        fileName: strata.id,
+        ...(invModel ? { removable: true, installedByStrata: true } : {}),
+        ...(servedRunConfig ? { runConfig: servedRunConfig } : {}),
         ...(strata.loaded ? { running: true } : {}),
+        ...(invModel && invModel.componentStatus !== 'present'
+          ? { incomplete: true, ...(invModel.missing.length ? { missingComponents: invModel.missing } : {}) }
+          : {}),
+      })
+    }
+    // row 86: the rest of the install's on-disk inventory - packs the catalog
+    // does not name appear as extra rows with the id as their label (the
+    // served one is listed above). Remove stays unavailable (the existing
+    // STRATA_NOTE); running stays with the server's id only. A pack Strata
+    // reports incomplete is flagged so the row shows 'Incomplete' and offers
+    // no start.
+    const servedNonCatalogId = strata && !strataCatalogId ? strata.id : null
+    for (const im of invModels) {
+      if (invCatalogOf.get(im.id)) continue
+      if (im.id === servedNonCatalogId) continue
+      const runConfig = this.runConfigView(im)
+      out.push({
+        id: `strata:${im.id}`, engine: 'strata', label: im.id, sizeBytes: 0, downloaded: true, custom: true,
+        fileName: im.id, removable: true, installedByStrata: true,
+        ...(runConfig ? { runConfig } : {}),
+        ...(im.componentStatus !== 'present'
+          ? { incomplete: true, ...(im.missing.length ? { missingComponents: im.missing } : {}) }
+          : {}),
       })
     }
     let entries: string[] = []
@@ -1950,7 +2465,7 @@ export class SetupManager {
         fileName: f,
         ...(servingFile('llamacpp', id, f) ? { running: true } : {}),
         // row 82: only a file purr downloaded (its sidecar names the repo)
-        ...(repo ? { removable: true } : { removeNote: 'purr did not download this file; it stays where it is' }),
+        removable: true,
       })
     }
     return out

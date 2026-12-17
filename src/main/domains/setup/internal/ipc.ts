@@ -138,6 +138,18 @@ export function regSetup(): void {
     const payload = parseRemovePayload(req)
     return manager.remove(payload)
   })
+  // owner 2026-12-17: the telemetry panel's live figures for a Strata/Basalt
+  ipcMain.handle('setup:liveStats', async (_ev, req: unknown) => {
+    const providerId = req && typeof req === 'object' && typeof (req as { providerId?: unknown }).providerId === 'string' ? (req as { providerId: string }).providerId : ''
+    if (!providerId || providerId.length > 300) return null
+    return manager.liveStats(providerId)
+  })
+  // owner 2026-12-17: the confirm of a model delete
+  ipcMain.handle('setup:deletePlan', async (_ev, req: unknown) => {
+    const modelId = req && typeof req === 'object' && typeof (req as { modelId?: unknown }).modelId === 'string' ? (req as { modelId: string }).modelId : ''
+    if (!modelId || modelId.length > 300) throw new Error('Invalid setup delete plan payload')
+    return manager.deletePlan(modelId)
+  })
   // row 69 (server controls): the engine's last output lines for Show log
   ipcMain.handle('setup:engine-log', (_ev, req: unknown): string[] => {
     const { engine } = parseEnginePayload(req, 'setup:engine-log')

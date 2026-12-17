@@ -37,7 +37,6 @@ import {
 import { buildAllModelsHead, buildModelSearch, buildPickCards, liveIdsOf, refocusModelSearch } from './modelPickCards'
 import { createDropdown, type DropdownRoot } from './dropdown'
 import { on, LOGO_SVG } from './shell'
-import { ctlEngine, renderCtlInto } from './domains/providers'
 import { providerLogo } from './providerLogos'
 import { initAiSection, onOpen as aiOnOpen, render as aiRender, showMain as aiShowMain, syncAiPages } from './aiSection'
 
@@ -149,9 +148,6 @@ function renderAll(): void {
   renderConnections()
   $<HTMLInputElement>('#setReserve').value = String(settings.contextReserveTokens)
   $<HTMLInputElement>('#setDivisor').value = String(settings.speedDivisor)
-  // row 49 part 6d: ONE 'Max agent steps' field, bound to maxStepsCode (the
-  // budget every run uses after row 48); the old #setMaxSteps input is gone
-  $<HTMLInputElement>('#setMaxStepsCode').value = String(settings.maxStepsCode)
   // row 58 part 2: the global permission mode, the same choice as the composer
   renderPermModeChoice()
   // row 06: the fetch_url web-access toggle (row 11: it covers web_search too)
@@ -312,8 +308,6 @@ let endpointStatusTimer: number | null = null
     an "Online - N models" status. The open-refresh timer below also re-renders
     when this signature changes, so the lists follow the same refresh cadence. */
 let lastModelSig = ''
-/** the cards whose models list is expanded (UI state only) */
-const connModelsOpen = new Set<string>()
 /** the endpoint the wizard edits right now (null: add mode) */
 let connEditId: string | null = null
 
@@ -387,50 +381,79 @@ function restoreConnDrafts(box: HTMLElement, drafts: ConnDrafts): void {
   }
 }
 
-function renderConnections(opts: { keepDrafts?: boolean } = {}): void {
-  const box = $('#settingsEndpoints')
-  // the re-render after a save replaces every input: remember which editor
-  // field had the focus and give it back after the render (row 15 pattern)
-  const active = document.activeElement as HTMLElement | null
-  const focusField = active && box.contains(active) ? active.getAttribute('data-field') : null
-  // row 47 part 7: the status refresh (no save) keeps the typed values too
-  const drafts = opts.keepDrafts ? captureConnDrafts(box) : null
-  // row 51 part 5: the OpenRouter search re-renders on every keystroke; the
-  // caret comes back to the search box
-  const activeBefore = document.activeElement as HTMLElement | null
-  const searchWasFocused =
-    !!activeBefore && box.contains(activeBefore) && activeBefore.getAttribute('data-role') === 'conn-model-search'
-  box.innerHTML = ''
-  const { providers, models } = getEngine()
-  const manualIds = new Set(settings.endpoints.map((e) => e.id))
-  // the auto-detected providers of the last probe that no manual endpoint
-  // covers - by id, and (row 82 part 1) by server: an auto-detected address
-  // that a saved or purr-managed connection names is that connection
-  const autoProviders = providers.filter((p) => !manualIds.has(p.id) && !autoCoveredBySaved(p.baseUrl, settings.endpoints))
-  for (const ep of settings.endpoints) box.appendChild(buildConnCard(ep, models, false))
-  for (const p of autoProviders) box.appendChild(buildConnCard(p, models, true))
-  if (settings.endpoints.length === 0 && autoProviders.length === 0) {
-    const hint = document.createElement('div')
-    hint.className = 'empty-hint'
-    hint.style.fontSize = '11px'
-    hint.textContent = 'No connections yet. Auto-detected servers are always probed; add one with + Add connection.'
-    box.appendChild(hint)
+/** The hosts of the models panels right now: the Edit page of a connection
+    (#connEditModels) and the Settings page of an engine purr runs
+    (#aiEngineModels, data-conn="purr:<engine>"). */
+function modelPanelHosts(): Array<{ box: HTMLElement; providerId: string }> {
+  const out: Array<{ box: HTMLElement; providerId: string }> = []
+  const edit = document.querySelector<HTMLElement>('#connEditModels')
+  const wrap = document.querySelector<HTMLElement>('#connEditModelsWrap')
+  if (edit && wrap) {
+    const show = connEditId !== null && wizardOpenNow()
+    wrap.style.display = show ? '' : 'none'
+    if (show && connEditId !== null) out.push({ box: edit, providerId: connEditId })
+    else edit.innerHTML = ''
   }
-  renderModelAbsentBox()
-  if (drafts !== null) {
+  return out
+}
+
+/** Owner 2026-12-17: the settings of one model, open under its row on an
+    engine card (data-conn = purr:<engine>, data-name = the served name). */
+function renderEngineModelEditors(): void {
+  for (const box of document.querySelectorAll<HTMLElement>('[data-role="engine-model-editor"]')) {
+    const providerId = box.getAttribute('data-conn') ?? ''
+    const name = box.getAttribute('data-name') ?? ''
+    if (!providerId || !name) continue
+    const active = document.activeElement as HTMLElement | null
+    const focusField = active && box.contains(active) ? active.getAttribute('data-field') : null
+    const drafts = captureConnDrafts(box)
+    const meta = getEngine().models.find((m) => m.providerId === providerId && m.name === name) ?? { name, providerId, sizeBytes: 0 }
+    box.innerHTML = ''
+    box.appendChild(buildModelEditor(meta, modelKey(providerId, name)))
     restoreConnDrafts(box, drafts)
-  } else if (focusField && expandedModelKey) {
-    const sel = `[data-role="model-editor"] [data-field="${focusField}"]`
-    box.querySelector<HTMLElement>(sel)?.focus()
+    if (focusField && drafts.focusKey === null) box.querySelector<HTMLElement>(`[data-field="${focusField}"]`)?.focus()
   }
-  if (searchWasFocused) {
-    const si = box.querySelector<HTMLInputElement>('[data-role="conn-model-search"]')
-    if (si) {
-      si.focus()
-      const v = si.value
-      si.setSelectionRange(v.length, v.length)
+}
+
+function renderConnections(opts: { keepDrafts?: boolean } = {}): void {
+  renderEngineModelEditors()
+  const { providers, models } = getEngine()
+  for (const { box, providerId } of modelPanelHosts()) {
+    // the re-render after a save replaces every input: remember which editor
+    // field had the focus and give it back after the render (row 15 pattern)
+    const active = document.activeElement as HTMLElement | null
+    const focusField = active && box.contains(active) ? active.getAttribute('data-field') : null
+    // row 47 part 7: the status refresh (no save) keeps the typed values too
+    const drafts = opts.keepDrafts ? captureConnDrafts(box) : null
+    // row 51 part 5: the OpenRouter search re-renders on every keystroke
+    const searchWasFocused = !!active && box.contains(active) && active.getAttribute('data-role') === 'conn-model-search'
+    box.innerHTML = ''
+    const provider = settings.endpoints.find((e) => e.id === providerId) ?? providers.find((p) => p.id === providerId)
+    if (!provider) continue
+    const saved = settings.endpoints.some((e) => e.id === providerId)
+    const online = saved && !/^purr:/.test(providerId)
+      ? endpointStatus[providerId]?.online === true
+      : providers.some((p) => p.id === providerId && p.online !== false)
+    box.appendChild(buildModelsPanel(provider, models.filter((m) => m.providerId === providerId), online))
+    renderModelAbsentInto(box, providerId)
+    if (drafts !== null) {
+      restoreConnDrafts(box, drafts)
+    } else if (focusField && expandedModelKey) {
+      box.querySelector<HTMLElement>(`[data-role="model-editor"] [data-field="${focusField}"]`)?.focus()
+    }
+    if (searchWasFocused) {
+      const si = box.querySelector<HTMLInputElement>('[data-role="conn-model-search"]')
+      if (si) {
+        si.focus()
+        si.setSelectionRange(si.value.length, si.value.length)
+      }
     }
   }
+}
+
+/** Fills the model settings open on an engine card (aiSection). */
+export function renderEngineModelsPanel(): void {
+  renderConnections({ keepDrafts: true })
 }
 
 /** 262144 -> '262k' (the row's '262k context' format). Row 51 part 8: a
@@ -460,200 +483,42 @@ function modelsLabel(ownModels: ModelMeta[], fallbackCount?: number): string {
   return `${n} model${n === 1 ? '' : 's'}`
 }
 
-/** The muted status line of a card (row 49 part 5). */
-function connStatusText(provider: ProviderInfo, ownModels: ModelMeta[], isAuto: boolean): string {
-  if (isAuto) {
-    return provider.online ? `Online - ${modelsLabel(ownModels)}` : 'Offline'
-  }
-  const st = endpointStatus[provider.id]
-  if (st === undefined) return 'Checking...'
-  if (st.online) return `Online - ${modelsLabel(ownModels, st.modelCount)}`
-  return `Offline - ${st.reason ?? 'unreachable'}`
-}
-
-/** Row 49 part 5: one clean card per connection - status dot + name (the
-    click on the card expands the models list with the per-model editor), one
-    muted status line, and for a manual connection two icon buttons on the
-    right only: pencil (Edit, the wizard) and trash (Delete, confirmation
-    modal - part 4). No URL row, no badges, no Copy, no Models button. */
-function buildConnCard(provider: ProviderInfo, models: ModelMeta[], isAuto: boolean): HTMLElement {
-  const card = document.createElement('div')
-  card.setAttribute('data-conn-id', provider.id)
-  const ownModels = models.filter((m) => m.providerId === provider.id)
-  const online = isAuto ? provider.online : endpointStatus[provider.id]?.online === true
-  const row = document.createElement('div')
-  row.className = 'ep-row'
-  row.setAttribute('data-role', 'conn-head')
-  row.style.cursor = 'pointer'
-  const dot = document.createElement('span')
-  dot.className = 'ep-dot' + (online ? ' on' : '')
-  const name = document.createElement('span')
-  name.className = 'ep-name'
-  name.textContent = provider.label
-  name.title = provider.label
-  // the click on the card (anywhere but the two buttons) toggles the models
-  row.addEventListener('click', (ev) => {
-    if ((ev.target as HTMLElement).closest('button')) return
-    if (connModelsOpen.has(provider.id)) connModelsOpen.delete(provider.id)
-    else connModelsOpen.add(provider.id)
-    renderConnections()
-  })
-  // row 56 part 9: the same mark as the wizard tile of this connection
-  const tile = cardTile(provider)
-  const mark = document.createElement('span')
-  mark.setAttribute('data-role', 'conn-logo')
-  mark.setAttribute('aria-hidden', 'true')
-  mark.style.cssText = 'display:flex;flex:none;width:16px;height:16px;color:var(--text-2);'
-  const markLogo = providerLogo(tile.id)
-  mark.setAttribute('data-logo', markLogo ? 'official' : 'glyph')
-  mark.innerHTML = markLogo ?? tile.ico
-  const markSvg = mark.querySelector('svg')
-  if (markSvg) markSvg.style.cssText += 'width:16px;height:16px;'
-  row.append(dot, mark, name)
-  if (!isAuto) {
-    const edit = document.createElement('button')
-    edit.className = 'icon-btn'
-    edit.style.width = '24px'
-    edit.style.height = '24px'
-    edit.setAttribute('data-role', 'conn-edit')
-    edit.setAttribute('aria-label', `Edit ${provider.label}`)
-    edit.title = 'Edit'
-    edit.innerHTML = PENCIL_SVG
-    edit.addEventListener('click', (ev) => {
-      ev.stopPropagation()
-      openConnWizard(provider.id)
+/** The models of one connection with the per-model editor (sampling,
+    thinking, context). Owner 2026-12-17: it lives on the connection's Edit
+    page and, for an engine purr runs, on that engine's Settings page - no
+    longer in Settings > AI > Advanced. */
+function buildModelsPanel(provider: ProviderInfo, ownModels: ModelMeta[], online: boolean): HTMLElement {
+  const panel = document.createElement('div')
+  panel.setAttribute('data-role', 'conn-models-panel')
+  panel.setAttribute('data-conn-id', provider.id)
+  if (ownModels.length === 0) {
+    const hint = document.createElement('div')
+    hint.className = 'empty-hint'
+    hint.style.fontSize = '12px'
+    hint.textContent = online ? 'No models listed.' : 'Not answering right now; its models appear when it answers.'
+    panel.appendChild(hint)
+  } else if (provider.preset === 'openrouter') {
+    // row 51 part 5: the search box filters id + name as you type; no
+    // request per keystroke (the list is cached per app session in main)
+    const search = document.createElement('input')
+    search.className = 'set-input'
+    search.setAttribute('data-role', 'conn-model-search')
+    search.setAttribute('aria-label', 'Search models')
+    search.placeholder = 'Search models'
+    search.value = connSearchQueries.get(provider.id) ?? ''
+    search.style.cssText = 'margin-bottom:4px;'
+    search.addEventListener('input', () => {
+      connSearchQueries.set(provider.id, search.value)
+      renderConnections({ keepDrafts: true })
     })
-    const del = buildTrashButton(
-      'conn-remove',
-      `Delete ${provider.label}`,
-      {
-        title: 'Delete connection',
-        // the row's exact sentence
-        text: `Delete connection "${provider.label}"? Its per-model settings are kept and come back if you add it again.`,
-        okLabel: 'Delete',
-      },
-      () => {
-        void persist(
-          { ...settings, endpoints: settings.endpoints.filter((x) => x.id !== provider.id) },
-          `Connection deleted: ${provider.label}`,
-        ).then(() => {
-          connModelsOpen.delete(provider.id)
-          renderConnections()
-          void refreshEndpointStatuses()
-        })
-      },
-    )
-    row.append(edit, del)
+    panel.appendChild(search)
   }
-  card.appendChild(row)
-  // the one muted status line, with the Retry of an offline manual endpoint
-  const statusLine = document.createElement('div')
-  statusLine.setAttribute('data-role', 'conn-status-line')
-  statusLine.style.cssText = 'display:flex;align-items:center;gap:6px;padding:0 2px 4px 24px;font-size:10.5px;color:var(--text-3);'
-  const status = document.createElement('span')
-  status.setAttribute('data-role', 'conn-status')
-  status.style.cssText = 'flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-  status.textContent = connStatusText(provider, ownModels, isAuto)
-  statusLine.appendChild(status)
-  if (!isAuto && !online && endpointStatus[provider.id] !== undefined) {
-    const retry = document.createElement('button')
-    retry.className = 'act'
-    retry.setAttribute('data-role', 'conn-retry')
-    retry.style.cssText = 'padding:1px 8px;font-size:10px;flex:none;'
-    retry.textContent = 'Retry'
-    retry.addEventListener('click', (ev) => {
-      ev.stopPropagation()
-      void refreshEndpointStatuses().then(() => renderConnections())
-    })
-    statusLine.appendChild(retry)
+  for (const m of panelModels(provider, ownModels)) {
+    const key = modelKey(m.providerId, m.name)
+    panel.appendChild(buildModelRow(m, provider, key))
+    if (expandedModelKey === key) panel.appendChild(buildModelEditor(m, key))
   }
-  card.appendChild(statusLine)
-  // row 82: the server controls on the card of the engine purr manages (the
-  // same block as the model popover: one implementation); any other
-  // connection gets Test, since purr cannot start or stop it
-  const managedId = ctlEngine()
-  if (managedId && provider.id === `purr:${managedId}`) {
-    const ctlHost = document.createElement('div')
-    ctlHost.setAttribute('data-role', 'conn-server-ctl')
-    ctlHost.style.cssText = 'padding:0 2px 4px 24px;'
-    card.appendChild(ctlHost)
-    renderCtlInto(ctlHost, 'connCtl')
-  } else {
-    const test = document.createElement('button')
-    test.className = 'act'
-    test.setAttribute('data-role', 'conn-test')
-    test.style.cssText = 'padding:1px 8px;font-size:10px;flex:none;'
-    test.textContent = 'Test'
-    test.title = 'Check this connection now'
-    test.addEventListener('click', (ev) => {
-      ev.stopPropagation()
-      test.disabled = true
-      status.textContent = 'Testing...'
-      void window.purr.engine.testEndpoint({
-        baseUrl: provider.baseUrl,
-        providerId: provider.id,
-        ...(provider.preset ? { preset: provider.preset } : {}),
-      }).then((r) => {
-        status.textContent = r.online
-          ? `Test: connected - ${r.models.length} model${r.models.length === 1 ? '' : 's'}`
-          : `Test: ${r.reason ?? 'unreachable'}`
-        status.setAttribute('data-test', r.online ? 'ok' : 'failed')
-      }).catch(() => {
-        status.textContent = 'Test: the check failed'
-        status.setAttribute('data-test', 'failed')
-      }).finally(() => { test.disabled = false })
-    })
-    statusLine.appendChild(test)
-  }
-  // the models of this provider, expandable inline with the per-model editor
-  if (connModelsOpen.has(provider.id)) {
-    const panel = document.createElement('div')
-    panel.setAttribute('data-role', 'conn-models-panel')
-    panel.setAttribute('data-conn-id', provider.id)
-    panel.style.cssText = 'padding:2px 2px 6px 20px;'
-    if (ownModels.length === 0) {
-      const hint = document.createElement('div')
-      hint.className = 'empty-hint'
-      hint.style.fontSize = '10.5px'
-      hint.textContent = online ? 'No models listed.' : 'The endpoint is offline; its models appear when it answers.'
-      panel.appendChild(hint)
-    } else if (provider.preset === 'openrouter') {
-      // row 51 part 5: the search box filters id + name as you type; no
-      // request per keystroke (the list is cached per app session in main)
-      const search = document.createElement('input')
-      search.className = 'set-input'
-      search.setAttribute('data-role', 'conn-model-search')
-      search.setAttribute('aria-label', 'Search models')
-      search.placeholder = 'Search models'
-      search.value = connSearchQueries.get(provider.id) ?? ''
-      search.style.cssText = 'margin-bottom:4px;'
-      search.addEventListener('input', () => {
-        connSearchQueries.set(provider.id, search.value)
-        renderConnections({ keepDrafts: true })
-      })
-      panel.appendChild(search)
-    }
-    const shownModels = panelModels(provider, ownModels)
-    for (const m of shownModels) {
-      const key = modelKey(m.providerId, m.name)
-      panel.appendChild(buildModelRow(m, provider, key))
-      if (expandedModelKey === key) panel.appendChild(buildModelEditor(m, key))
-    }
-    card.appendChild(panel)
-  }
-  return card
-}
-
-/** Row 56 part 9: the wizard tile a connection card shows the mark of -
-    the same rule the wizard's Edit uses: the preset's tile, else the tile
-    whose usual address matches, else Ollama by kind, else 'Other'. The
-    auto-detected OpenAI-compatible engine is matched by its address too. */
-function cardTile(provider: ProviderInfo): WizardTile {
-  const byPreset = provider.preset ? ALL_WIZARD_TILES.find((t) => t.preset === provider.preset) : undefined
-  const norm = (u: string): string => stripTrailingV1(u).replace(/\/+$/, '')
-  const byAddr = WIZARD_TILES.find((t) => t.address !== '' && norm(t.address) === norm(provider.baseUrl))
-  const byKind = provider.kind === 'ollama' ? WIZARD_TILES.find((t) => t.id === 'ollama') : undefined
-  return byPreset ?? byAddr ?? byKind ?? WIZARD_TILES.find((t) => t.id === 'other') ?? WIZARD_TILES[0]
+  return panel
 }
 
 /** Row 51 part 5: the search queries of the OpenRouter model lists, per
@@ -829,6 +694,7 @@ export function openConnWizard(editId: string | null): void {
   // of the previous Edit/Add session, and the re-render must not read them
   renderConnWizard(false)
   syncAiPages()
+  renderConnections()
   $('#settingsMain').scrollTo({ top: 0 })
 }
 
@@ -847,6 +713,7 @@ function closeConnWizard(): void {
   wizardTileId = 'ollama'
   wizardRemoveAsk = false
   syncAiPages()
+  renderConnections()
 }
 
 /** One labelled field of the page (label above, the control below). */
@@ -1138,7 +1005,6 @@ function renderConnWizard(preserveDraft = true): void {
         const label = ep.label
         closeConnWizard()
         void persist({ ...settings, endpoints: settings.endpoints.filter((x) => x.id !== id) }, `Connection deleted: ${label}`).then(() => {
-          connModelsOpen.delete(id)
           renderConnections()
           void refreshEndpointStatuses()
           aiRender()
@@ -1567,7 +1433,7 @@ function renderMemory(): void {
     row.setAttribute('data-fact', f.id)
     const name = document.createElement('span')
     name.className = 'ep-name'
-    name.style.cssText = 'flex:1 1 280px;min-width:0;font-size:13.5px;color:var(--text);white-space:normal;'
+    name.style.cssText = 'flex:1 1 280px;min-width:0;font-size:12.5px;line-height:1.45;color:var(--text);white-space:normal;'
     name.textContent = f.fact
     const scope = document.createElement('span')
     const global = f.scope === 'global'
@@ -2527,8 +2393,6 @@ async function addMcpServer(): Promise<void> {
 let getEngine: () => { providers: ProviderInfo[]; models: ModelMeta[] } = () => ({ providers: [], models: [] })
 /** the model whose editor is expanded right now (null: none); UI state only */
 let expandedModelKey: string | null = null
-/** row 46 part 2: the 'Advanced' disclosure of the sampling fields is open */
-let mcAdvancedOpen = false
 /** row 46 part 2: the short 'Saved' mark in the editor header (1.5 s) */
 let savedMarkKey: string | null = null
 let savedMarkUntil = 0
@@ -2742,18 +2606,35 @@ function buildModelRow(m: ModelMeta, provider: ProviderInfo, key: string): HTMLE
     ctx.textContent = `${ctxK(eff.tokens)} context (${eff.source})`
     ctxBadges.push(ctx)
   }
-  const badge = document.createElement('span')
-  badge.className = 'm-badge'
-  badge.textContent = provider.label
+  // owner 2026-12-17: the row sits on its connection's page, so no
+  // connection badge; open, the Edit button becomes a close (X)
+  const open = expandedModelKey === key
+  const saved = document.createElement('span')
+  saved.setAttribute('data-role', 'mc-saved')
+  saved.style.cssText = 'font-size:11px;color:var(--text-3);flex:none;'
+  saved.textContent = 'Saved'
+  saved.style.display = open && savedMarkKey === key && Date.now() < savedMarkUntil ? '' : 'none'
   const edit = document.createElement('button')
-  edit.className = 'act'
+  edit.className = open ? 'icon-btn' : 'st-btn sm'
   edit.setAttribute('data-role', 'model-edit')
-  edit.setAttribute('aria-expanded', expandedModelKey === key ? 'true' : 'false')
-  edit.textContent = 'Edit'
+  edit.setAttribute('aria-expanded', open ? 'true' : 'false')
+  if (open) {
+    edit.setAttribute('aria-label', `Close the settings of ${m.name}`)
+    edit.title = 'Close'
+    edit.style.cssText = 'width:26px;height:26px;flex:none;'
+    edit.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+  } else {
+    edit.textContent = 'Edit'
+  }
+  // the whole row opens and closes the settings (the note says: click a model)
+  row.style.cursor = 'pointer'
+  row.addEventListener('click', (ev) => {
+    if ((ev.target as HTMLElement).closest('button')) return
+    edit.click()
+  })
   edit.addEventListener('click', () => {
     if (expandedModelKey === key) {
       expandedModelKey = null
-      mcAdvancedOpen = false
       renderConnections()
       return
     }
@@ -2766,39 +2647,39 @@ function buildModelRow(m: ModelMeta, provider: ProviderInfo, key: string): HTMLE
     expandedModelKey = key
     renderConnections()
   })
-  row.append(name, badge, ...ctxBadges, edit)
+  row.append(name, ...ctxBadges, saved, edit)
   return row
 }
 
 /** configs of models the last probe did not list (plan sec. 5/7): the config
-    survives the model's absence; the row here carries Reset only */
-function renderModelAbsentBox(): void {
-  const absentBox = $('#settingsModelsAbsent')
-  const absentLab = $('#settingsModelsAbsentLab')
-  absentBox.innerHTML = ''
+    survives the model's absence; the row carries Reset only. Shown under
+    the models of their own connection. */
+function renderModelAbsentInto(box: HTMLElement, providerId: string): void {
   const { models } = getEngine()
   const probed = new Set(models.map((m) => modelKey(m.providerId, m.name)))
-  const orphans = (settings.modelConfigs ?? []).filter((c) => !probed.has(c.key))
-  absentLab.style.display = orphans.length === 0 ? 'none' : ''
+  const orphans = (settings.modelConfigs ?? []).filter((c) => !probed.has(c.key) && c.key.startsWith(`${providerId}::`))
+  if (orphans.length === 0) return
+  const lab = document.createElement('div')
+  lab.className = 'pop-lab'
+  lab.setAttribute('data-role', 'models-absent-lab')
+  lab.innerHTML = '<span>not detected</span>'
+  box.appendChild(lab)
   for (const c of orphans) {
     const row = document.createElement('div')
     row.className = 'ep-row'
     row.setAttribute('data-model-key', c.key)
+    row.setAttribute('data-role', 'model-absent')
     const name = document.createElement('span')
     name.className = 'ep-name'
     name.textContent = mcModelName(c.key)
     name.title = c.key
-    const idx = c.key.indexOf('::')
-    const badge = document.createElement('span')
-    badge.className = 'm-badge'
-    badge.textContent = mcProviderLabel(idx >= 0 ? c.key.slice(0, idx) : c.key)
     const reset = document.createElement('button')
     reset.className = 'act'
     reset.setAttribute('data-role', 'model-reset')
     reset.textContent = 'Reset'
     reset.addEventListener('click', () => resetModelConfig(c.key))
-    row.append(name, badge, reset)
-    absentBox.appendChild(row)
+    row.append(name, reset)
+    box.appendChild(row)
   }
 }
 
@@ -2826,34 +2707,17 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
 
   const labelSpan = (text: string): HTMLElement => {
     const lab = document.createElement('span')
-    lab.style.cssText = 'font-size:10px;color:var(--text-3);width:112px;flex:none;'
+    lab.style.cssText = 'font-size:12.5px;color:var(--st-text-2);width:140px;flex:none;'
     lab.textContent = text
     return lab
   }
 
-  // header: the model name + the endpoint it belongs to
-  const head = document.createElement('div')
-  head.className = 'ep-row'
-  head.setAttribute('data-role', 'mc-head')
-  const headName = document.createElement('span')
-  headName.className = 'ep-name'
-  headName.textContent = m.name
-  headName.title = m.name
-  const headEp = document.createElement('span')
-  headEp.className = 'm-badge'
-  headEp.textContent = mcProviderLabel(m.providerId)
-  headEp.title = mcProviderLabel(m.providerId)
-  const saved = document.createElement('span')
-  saved.setAttribute('data-role', 'mc-saved')
-  saved.style.cssText = 'font-size:10px;color:var(--text-3);margin-left:auto;flex:none;'
-  saved.textContent = 'Saved'
-  saved.style.display = savedMarkKey === key && Date.now() < savedMarkUntil ? '' : 'none'
-  head.append(headName, headEp, saved)
-  wrap.appendChild(head)
+  // owner 2026-12-17: no header here - the model row right above names the
+  // model and carries the Saved mark and the close (X) button
 
   const groupLabel = (text: string): HTMLElement => {
     const g = document.createElement('div')
-    g.style.cssText = 'font-size:10px;color:var(--text-3);margin-top:4px;'
+    g.style.cssText = 'font-size:12.5px;font-weight:600;color:var(--text);margin-top:12px;'
     g.textContent = text
     return g
   }
@@ -2866,7 +2730,7 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
     // type text, not number: see the section comment for the row 15 decision
     input.type = 'text'
     input.inputMode = 'decimal'
-    input.className = 'set-input'
+    input.className = 'st-input'
     input.setAttribute('data-field', spec.field)
     input.setAttribute('aria-label', `${spec.label} for ${m.name}`)
     input.placeholder = placeholder
@@ -2922,7 +2786,7 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
     const note = document.createElement('div')
     note.className = 'set-row'
     note.setAttribute('data-role', 'mc-sampling-note')
-    note.style.cssText = 'font-size:10px;color:var(--text-3);'
+    note.style.cssText = 'font-size:12px;color:var(--st-text-2);'
     note.textContent = ANTHROPIC_SAMPLING_NOTE
     wrap.appendChild(note)
   } else {
@@ -2932,7 +2796,7 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
     const customActive = cfg?.sampling !== undefined && Object.keys(cfg.sampling ?? {}).length > 0 && activePreset === undefined
     for (const preset of SAMPLING_PRESETS) {
       const chip = document.createElement('button')
-      chip.className = 'act' + (activePreset === preset ? ' primary' : '')
+      chip.className = 'st-chip sm' + (activePreset === preset ? ' on' : '')
       chip.setAttribute('data-preset', preset.id)
       chip.setAttribute('aria-pressed', activePreset === preset ? 'true' : 'false')
       chip.textContent = preset.label
@@ -2940,68 +2804,51 @@ function buildModelEditor(m: ModelMeta, key: string): HTMLElement {
       chipRow.appendChild(chip)
     }
     const customChip = document.createElement('button')
-    customChip.className = 'act' + (customActive ? ' primary' : '')
+    customChip.className = 'st-chip sm' + (customActive ? ' on' : '')
     customChip.setAttribute('data-preset', 'custom')
     customChip.setAttribute('aria-pressed', customActive ? 'true' : 'false')
     customChip.textContent = 'Custom'
-    customChip.title = 'The sampling values match no preset'
+    customChip.title = 'Set your own values in the fields below'
+    // owner 2026-12-17: Custom did nothing on click. It lights up by itself
+    // when the values match no preset; a click takes you to the first field
+    // to type your own (it saves like any field edit)
+    customChip.addEventListener('click', () => {
+      const first = wrap.querySelector<HTMLInputElement>('input[data-field="temperature"]')
+      if (!first) return
+      first.scrollIntoView({ block: 'nearest' })
+      first.focus()
+      first.select()
+    })
     chipRow.appendChild(customChip)
     wrap.appendChild(chipRow)
 
-    // the seven sampling fields live under the 'Advanced' disclosure
-    const advRow = document.createElement('div')
-    advRow.className = 'set-row'
-    const advBtn = document.createElement('button')
-    advBtn.className = 'act'
-    advBtn.setAttribute('data-role', 'mc-advanced')
-    advBtn.setAttribute('aria-expanded', mcAdvancedOpen ? 'true' : 'false')
-    advBtn.textContent = 'Advanced'
-    advBtn.addEventListener('click', () => {
-      mcAdvancedOpen = !mcAdvancedOpen
-      renderConnections()
-    })
-    advRow.appendChild(advBtn)
-    wrap.appendChild(advRow)
-    if (mcAdvancedOpen) {
-      for (const spec of MC_SAMPLING_FIELDS) wrap.appendChild(numRow(spec, 'server default'))
-    }
+    // owner 2026-12-17: the seven sampling fields show directly, no 'Advanced' button
+    for (const spec of MC_SAMPLING_FIELDS) wrap.appendChild(numRow(spec, 'server default'))
   }
 
-  // Reset: only meaningful while the model actually has a config
-  if (cfg) {
-    const resetRow = document.createElement('div')
-    resetRow.className = 'set-row'
-    const reset = document.createElement('button')
-    reset.className = 'act'
-    reset.setAttribute('data-role', 'model-reset')
-    reset.textContent = 'Reset to server defaults'
-    reset.addEventListener('click', () => resetModelConfig(key))
-    resetRow.appendChild(reset)
-    wrap.appendChild(resetRow)
-  }
+  // owner 2026-12-17: no 'Reset to server defaults' here - the Server
+  // default chip above covers sampling; the other fields clear by hand
   return wrap
 }
 
 /* ---------------- row 49 part 6b/6c: the agent presets + Advanced ----------------
    The presets on top of the Agent section. The mapping is on the existing
-   settings, in the row's own words: Recommended = confirmDestructive on,
-   maxStepsCode 40, fetchUrls on; Careful = on, 20, off; Fast = off (new
-   sessions default to Auto-accept edits), 60, on (decis de Claude, de
+   settings: Recommended = ask, web on; Careful = ask, web off; Fast =
+   Auto-accept edits, web on (owner 2026-12-17: no step count any more) (decis de Claude, de
    confirmat - QUESTIONS.md). The active one is highlighted; 'Custom' when the
    three fields match no preset. The technical fields (reserve, divisor) live
    under the 'Advanced' disclosure, collapsed by default (6c). */
 
 const AGENT_PRESETS = [
-  { btnId: 'Recommended', label: 'Recommended', permMode: 'ask', maxStepsCode: 40, fetchUrls: true },
-  { btnId: 'Careful', label: 'Careful', permMode: 'ask', maxStepsCode: 20, fetchUrls: false },
-  { btnId: 'Fast', label: 'Fast and autonomous', permMode: 'auto-accept', maxStepsCode: 60, fetchUrls: true },
+  { btnId: 'Recommended', label: 'Recommended', permMode: 'ask', fetchUrls: true },
+  { btnId: 'Careful', label: 'Careful', permMode: 'ask', fetchUrls: false },
+  { btnId: 'Fast', label: 'Fast and autonomous', permMode: 'auto-accept', fetchUrls: true },
 ] as const
 
 
 function activeAgentPreset(): (typeof AGENT_PRESETS)[number] | null {
   return AGENT_PRESETS.find((p) =>
     p.permMode === settings.permMode &&
-    p.maxStepsCode === settings.maxStepsCode &&
     p.fetchUrls === settings.fetchUrls,
   ) ?? null
 }
@@ -3044,7 +2891,6 @@ function readNumberInput(sel: string, min: number, max: number, fallback: number
 
 function wireForm(): void {
   // row 49 part 5: '+ Add connection' opens the wizard modal
-  $('#btnAddConnection').addEventListener('click', () => openConnWizard(null))
 
   const commitNumbers = (message = 'Settings saved'): void => {
     void persist(
@@ -3052,17 +2898,13 @@ function wireForm(): void {
         ...settings,
         contextReserveTokens: readNumberInput('#setReserve', 0, 65536, settings.contextReserveTokens),
         speedDivisor: readNumberInput('#setDivisor', 1, 64, settings.speedDivisor),
-        // row 49 part 6d: the single 'Max agent steps' field IS maxStepsCode
-        // (the budget every run uses after row 48); maxSteps stays in the
-        // Settings type unused
-        maxStepsCode: readNumberInput('#setMaxStepsCode', 1, 100, settings.maxStepsCode),
       },
       message,
       // row 49 part 6: the saved values flow back into the fields and the
       // preset indicator (an edited step count makes it 'Custom')
     ).then(() => renderAll())
   }
-  for (const sel of ['#setReserve', '#setDivisor', '#setMaxStepsCode']) {
+  for (const sel of ['#setReserve', '#setDivisor']) {
     $<HTMLInputElement>(sel).addEventListener('change', () => commitNumbers())
   }
 
@@ -3071,7 +2913,7 @@ function wireForm(): void {
     const btn = document.getElementById(`presetAgent${p.btnId}`)
     btn?.addEventListener('click', () => {
       void persist(
-        { ...settings, permMode: p.permMode, maxStepsCode: p.maxStepsCode, fetchUrls: p.fetchUrls },
+        { ...settings, permMode: p.permMode, fetchUrls: p.fetchUrls },
         `Preset applied: ${p.label}`,
       ).then(() => renderAll())
     })
@@ -3385,6 +3227,7 @@ export function initSettingsView(opts: {
     getSettings: () => settings,
     persist: (patch, message) => persist({ ...settings, ...patch }, message),
     openProvider: (id) => openConnWizard(id),
+    renderEngineModels: () => renderEngineModelsPanel(),
     isOpen,
   })
   void window.purr.settings.get().then((s) => {

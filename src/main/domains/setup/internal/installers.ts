@@ -32,7 +32,7 @@ import { binaryNames } from './engines'
 import { download } from './download'
 import { fetchLatestRelease, fetchLlamacppNightlyRelease, pickAsset } from './releases'
 import { extractArchive } from './archive'
-import { type InstallOptions, type InstallResult, LLAMACPP_RELEASE_BASE, OLLAMA_DARWIN_MESSAGE, OLLAMA_OWNER, OLLAMA_REPO, downloadAsset, findBinaryRel, moveTreeContents, normalizeInstallLayout, safeTag } from './installCommon'
+import { type InstallOptions, type InstallResult, LLAMACPP_RELEASE_BASE, OLLAMA_DARWIN_MESSAGE, OLLAMA_OWNER, OLLAMA_REPO, downloadAsset, findBinaryRel, mergeTreeOver, moveTreeContents, normalizeInstallLayout, safeTag } from './installCommon'
 export { BASALT_OWNER, BASALT_RELEASE_BASE, BASALT_REPO, LLAMACPP_RELEASE_BASE, OLLAMA_DARWIN_MESSAGE, OLLAMA_OWNER, OLLAMA_REPO, STRATA_OWNER, STRATA_RELEASE_BASE, STRATA_REPO, findBinaryRel, normalizeInstallLayout, safeTag } from './installCommon'
 export type { InstallOptions, InstallProgressFn, InstallResult } from './installCommon'
 export { assertHfSource, downloadHfModel, resolveHfFileSha } from './hfDownload'
@@ -57,7 +57,6 @@ export async function installOllama(opts: InstallOptions): Promise<InstallResult
     ...(opts.testOrigin !== undefined ? { testOrigin: opts.testOrigin } : {}),
   })
   const picked = pickAsset(release.assets, opts.hardware, 'ollama')
-  const asset = picked.assets[0]
   const tag = safeTag(release.tag_name)
   const targetDir = join(opts.enginesDir, 'ollama', tag)
   const names = binaryNames('ollama', platform)
@@ -71,14 +70,27 @@ export async function installOllama(opts: InstallOptions): Promise<InstallResult
   // purr si nu e o instalare: se curata, altfel extractArchive refuza tinta
   // existenta la fiecare Retry
   await rm(targetDir, { recursive: true, force: true, ...RM_RETRY })
-  opts.onProgress('download', `Downloading ${asset.name} (${picked.description})`)
   let rel: string
   try {
-    const archive = await downloadAsset(asset, `https://github.com/${OLLAMA_OWNER}/${OLLAMA_REPO}/releases/download`, tag, stageDir, opts)
-    opts.onProgress('extract', `Extracting into engines/ollama/${tag}`)
-    await extractArchive(archive, targetDir)
+    // the base archive (the ollama binary), then any add-on (AMD: the ROCm
+    // package, which holds no binary) extracted over it in the same folder
+    for (let i = 0; i < picked.assets.length; i++) {
+      const a = picked.assets[i]
+      opts.onProgress('download', `Downloading ${a.name} (${picked.description})`)
+      const archive = await downloadAsset(a, `https://github.com/${OLLAMA_OWNER}/${OLLAMA_REPO}/releases/download`, tag, stageDir, opts)
+      opts.onProgress('extract', `Extracting ${a.name} into engines/ollama/${tag}`)
+      if (i === 0) {
+        await extractArchive(archive, targetDir)
+      } else {
+        const mergeDir = `${targetDir}.merge-${i}`
+        await rm(mergeDir, { recursive: true, force: true, ...RM_RETRY })
+        await extractArchive(archive, mergeDir)
+        mergeTreeOver(mergeDir, targetDir)
+        await rm(mergeDir, { recursive: true, force: true, ...RM_RETRY })
+      }
+      await rm(archive, { force: true })
+    }
     rel = normalizeInstallLayout(targetDir, 'ollama', platform)
-    await rm(archive, { force: true })
   } catch (e) {
     // §8: un install esuat nu lasa o jumatate de motor in engines/
     await rm(targetDir, { recursive: true, force: true, ...RM_RETRY }).catch(() => undefined)

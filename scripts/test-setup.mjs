@@ -1095,14 +1095,16 @@ await check('S5: ollama prinde assetul exact pentru fiecare platforma/GPU', () =
   assert.deepEqual(pickedNames(r), ['ollama-linux-amd64.tar.zst'])
   assert.equal(r.description, 'linux-amd64')
   r = pickAsset(OLLAMA_ASSETS, HW_AMD, 'ollama')
-  assert.deepEqual(pickedNames(r), ['ollama-linux-amd64-rocm.tar.zst'])
+  // the ROCm archive is an add-on over the base one (docs.ollama.com/linux)
+  assert.deepEqual(pickedNames(r), ['ollama-linux-amd64.tar.zst', 'ollama-linux-amd64-rocm.tar.zst'])
   assert.match(r.description, /AMD ROCm/)
   r = pickAsset(OLLAMA_ASSETS, HW_LINUX_ARM, 'ollama')
   assert.deepEqual(pickedNames(r), ['ollama-linux-arm64.tar.zst'])
   r = pickAsset(OLLAMA_ASSETS, HW_WIN_X64, 'ollama')
   assert.deepEqual(pickedNames(r), ['ollama-windows-amd64.zip'])
   r = pickAsset(OLLAMA_ASSETS, HW_WIN_X64_AMD, 'ollama')
-  assert.deepEqual(pickedNames(r), ['ollama-windows-amd64-rocm.zip'])
+  // the same on Windows: 'extract additional packages into the same directory'
+  assert.deepEqual(pickedNames(r), ['ollama-windows-amd64.zip', 'ollama-windows-amd64-rocm.zip'])
   r = pickAsset(OLLAMA_ASSETS, HW_WIN_ARM64, 'ollama')
   assert.deepEqual(pickedNames(r), ['ollama-windows-arm64.zip'])
   r = pickAsset(OLLAMA_ASSETS, HW_APPLE16, 'ollama')
@@ -3026,6 +3028,46 @@ await check('row 19: un copil care moare inainte de ready esueaza la start, cu u
   }
 })
 
+await check('owner 2026-12-17: an engine leads its own process group (a Ctrl+C in the terminal does not reach it); stop ends its helpers too', async () => {
+  if (process.platform === 'win32') return
+  const { execFileSync } = await import('node:child_process')
+  const dir = mkdtempSync(join(tmpdir(), 'purr-grp-'))
+  const helperPidFile = join(dir, 'helper.pid')
+  const fake = join(dir, 'engine.mjs')
+  writeFileSync(fake, `
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const h = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+writeFileSync(${JSON.stringify(helperPidFile)}, String(h.pid))
+createServer((q, r) => r.end('ok')).listen(Number(process.argv[2]), '127.0.0.1')
+`)
+  const port = await freePort()
+  const runner = new EngineRunner()
+  const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+  try {
+    const rec = await runner.start({
+      engine: 'strata', binary: process.execPath, args: [fake, String(port)], port,
+      readyUrl: `http://127.0.0.1:${port}/`, intervalMs: 15, logFile: join(dir, 'engine.log'),
+    })
+    const pid = rec.child?.pid ?? rec.pid
+    assert.ok(Number.isInteger(pid), `no pid on the running record: ${Object.keys(rec)}`)
+    const pgid = Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)]).toString().trim())
+    assert.equal(pgid, pid, 'the engine is not the leader of its own process group')
+    const ourPgid = Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)]).toString().trim())
+    assert.notEqual(pgid, ourPgid, 'the engine shares purr\'s process group')
+    let helper = 0
+    for (let i = 0; i < 100 && !helper; i++) { await sleep(20); try { helper = Number(readFileSync(helperPidFile, 'utf8')) } catch {} }
+    assert.ok(helper > 0 && alive(helper), 'the fake engine did not start its helper')
+    assert.equal(await runner.stop('strata'), true)
+    for (let i = 0; i < 100 && alive(helper); i++) await sleep(20)
+    assert.equal(alive(helper), false, 'the helper outlived the stop')
+  } finally {
+    runner.killAllNow()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 /* ---- instalatoare: release fake + arhive fixture, prin PURR_SETUP_TEST_ORIGIN ---- */
 
 function tarFileMode(name, content, mode) {
@@ -3927,7 +3969,27 @@ await check('row 19: cancel-ul unui download pastreaza .part si raporteaza cance
   }
 })
 
-await check('row 19: remove sterge doar ce a instalat purr (§8); modele Ollama nu se ating', async () => {
+await check('Ollama AMD: the ROCm add-on merges over the base install (folders merged, the binary kept)', async () => {
+  const { mergeTreeOver } = await import('../src/main/domains/setup/internal/installCommon.ts')
+  const root = mkdtempSync(join(tmpdir(), 'purr-merge-'))
+  const target = join(root, 'target')
+  const addon = join(root, 'addon')
+  mkdirSync(join(target, 'bin'), { recursive: true })
+  mkdirSync(join(target, 'lib', 'ollama', 'cuda'), { recursive: true })
+  writeFileSync(join(target, 'bin', 'ollama'), 'binary')
+  writeFileSync(join(target, 'lib', 'ollama', 'shared.so'), 'old')
+  mkdirSync(join(addon, 'lib', 'ollama', 'rocm'), { recursive: true })
+  writeFileSync(join(addon, 'lib', 'ollama', 'rocm', 'libggml-hip.so'), 'rocm')
+  writeFileSync(join(addon, 'lib', 'ollama', 'shared.so'), 'new')
+  mergeTreeOver(addon, target)
+  assert.equal(readFileSync(join(target, 'bin', 'ollama'), 'utf8'), 'binary', 'the base binary stays')
+  assert.equal(readFileSync(join(target, 'lib', 'ollama', 'rocm', 'libggml-hip.so'), 'utf8'), 'rocm')
+  assert.ok(existsSync(join(target, 'lib', 'ollama', 'cuda')), 'the base folders stay')
+  assert.equal(readFileSync(join(target, 'lib', 'ollama', 'shared.so'), 'utf8'), 'new', 'a file in both: the add-on wins, like tar x')
+  rmSync(root, { recursive: true, force: true })
+})
+
+await check('row 19: remove sterge doar ce a instalat purr (§8); un model Ollama trece prin serverul Ollama (owner 2026-12-17)', async () => {
   const enginesDir = mkdtempSync(join(tempRoot, 'mgr-rm-'))
   const modelsDir = mkdtempSync(join(tempRoot, 'mgr-rm-models-'))
   mkdirSync(join(enginesDir, 'llamacpp', 'b1'), { recursive: true })
@@ -3942,8 +4004,9 @@ await check('row 19: remove sterge doar ce a instalat purr (§8); modele Ollama 
     // model hf de catalog: fisierul din modelsDir dispare
     assert.equal(await mgr.remove({ modelId: 'fx-gguf' }), true)
     assert.equal(existsSync(join(modelsDir, 'm.gguf')), false)
-    // model ollama: depozitul partajat Ollama nu e atins de purr (decizia 1.2)
-    assert.equal(await mgr.remove({ modelId: 'fx-ollama' }), false)
+    // owner 2026-12-17: any Ollama model can be deleted, through Ollama's own
+    // server; with Ollama off purr says so instead of touching any file
+    await assert.rejects(mgr.remove({ modelId: 'fx-ollama' }), /Ollama is not running/)
     // model necunoscut: refuz, niciodata ghicit
     await assert.rejects(mgr.remove({ modelId: 'nu-exista' }), /Unknown model id/)
   } finally {

@@ -17,6 +17,7 @@ import { engine, ctlProgress, startManaged, selectModel } from '../../providers'
 import { ENGINE_LABELS } from '../../../setupPlan'
 import { providerLogo } from '../../../providerLogos'
 import type { EngineId } from '../../../../../shared/contracts/types'
+import { engineStateApplies } from '../../../../../shared/engineBoot'
 import { state } from '../../workspace'
 import type { Session } from '../../workspace'
 
@@ -38,8 +39,7 @@ export function chatEngineView(): View {
   const p = ctlProgress()
   if (!p.engine) return { kind: 'none' }
   // only when the chat would use that engine (selected, or nothing selected)
-  const pid = engine.selectedProvider
-  if (pid !== null && pid !== `purr:${p.engine}`) return { kind: 'none' }
+  if (!engineStateApplies(engine.selectedProvider, p.engine)) return { kind: 'none' }
   const model = modelName(p.modelId, p.engine)
   if (p.status === 'starting' || p.status === 'loading') {
     return { kind: 'booting', engine: p.engine, model, pct: p.pct, stage: p.stage, startedAt: p.startedAt }

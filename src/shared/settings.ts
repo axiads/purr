@@ -155,6 +155,11 @@ export interface Settings {
       engine id). Absent = on (the default); false = the boot decision
       (shared/engineBoot.ts) leaves that engine stopped at launch. */
   engineStartOnOpen: Partial<Record<EngineId, boolean>>
+  /** owner 2026-12-17: the model an engine starts with (its switch, the
+      launch at open), per engine (key = engine id, value = the model id of
+      the engine's models list). Absent = the last model started, else the
+      first one on disk. */
+  engineDefaultModel: Partial<Record<EngineId, string>>
   /** row 83: Settings > Memory > 'Remember things automatically' (default
       on); off, main extracts no fact by itself (an explicit 'remember ...'
       and remember_fact still save) */
@@ -325,6 +330,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openAtLogin: false,
   // row 84: every engine starts with purr unless switched off
   engineStartOnOpen: {},
+  engineDefaultModel: {},
   memoryAuto: true,
 }
 
@@ -705,6 +711,7 @@ export function normalizeSettings(raw: unknown): Settings {
     // openAtLogin cade pe false (inchis), orice valoare care nu e boolean tot pe false
     openAtLogin: typeof src.openAtLogin === 'boolean' ? src.openAtLogin : false,
     engineStartOnOpen: normalizeEngineStartOnOpen(src.engineStartOnOpen),
+    engineDefaultModel: normalizeEngineDefaultModel(src.engineDefaultModel),
     memoryAuto: typeof src.memoryAuto === 'boolean' ? src.memoryAuto : true,
   }
 }
@@ -877,6 +884,17 @@ export function normalizeEngineStartOnOpen(v: unknown): Partial<Record<EngineId,
   if (!v || typeof v !== 'object' || Array.isArray(v)) return out
   for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
     if (MANAGED_ENGINE_IDS.includes(k) && typeof val === 'boolean') out[k as EngineId] = val
+  }
+  return out
+}
+
+/** Owner 2026-12-17: the per-engine default model; known engine ids and
+ *  non-empty model ids only (at most 300 characters, like managedEngine). */
+export function normalizeEngineDefaultModel(v: unknown): Partial<Record<EngineId, string>> {
+  const out: Partial<Record<EngineId, string>> = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (MANAGED_ENGINE_IDS.includes(k) && typeof val === 'string' && val.trim()) out[k as EngineId] = val.trim().slice(0, 300)
   }
   return out
 }
