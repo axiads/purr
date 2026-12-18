@@ -3044,10 +3044,10 @@ if (existsSync(APP_BIN)) {
   check('V17: the prior turn is the seeded question and the run answer with its files line',
     v17Msgs[1]?.content === 'v17 first question about the folder'
       && v17Msgs[2]?.content === 'v17 prior run answer: the folder holds two files\n[files written by this run: notes.md]'
-      // the protected prompt starts with the request; the session's earlier
-      // requests follow it verbatim (continuity, src/shared/checkpoint.ts)
+      // the protected prompt starts with the request; an earlier request the
+      // history already carries is not repeated in it (loop.ts promptInstructions)
       && (v17Msgs[3]?.content ?? '').startsWith('agent-ok v17 follow-up please')
-      && (v17Msgs[3]?.content ?? '').includes('v17 first question about the folder'),
+      && !(v17Msgs[3]?.content ?? '').includes('v17 first question about the folder'),
     JSON.stringify({ m1: v17Msgs[1]?.content, m2: v17Msgs[2]?.content, m3: v17Msgs[3]?.content }).slice(0, 240));
   check('V17: no raw observation from an earlier run enters the request',
     !v17Msgs.some((m) => String(m.content ?? '').includes('OBSERVATION from')));

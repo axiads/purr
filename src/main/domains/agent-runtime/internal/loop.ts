@@ -402,7 +402,13 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     if (instructions.at(-1)?.text !== req.prompt) instructions.push({ id: randomUUID(), text: req.prompt, source: 'user' })
     st.recovery = { version: 1, runId, workFolder: workRoot, modelKey: modelKey(provider.id, model), coveredThrough: '', instructions,
       working: recovered?.working ?? emptyWorkingState(), summary: recovered?.summary ?? null, recent: recoveredRecent(recovered), status: 'running' }
-    const instructionText = instructions.length === 1 && instructions[0].text === req.prompt ? '' : userInstructionsBlock(instructions, Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR))
+    // The block carries only what the model would not otherwise see verbatim:
+    // a user request already in the sent history (or the current prompt
+    // itself) is not repeated; a summarized or trimmed one, and every
+    // steering note, is. The full list stays in st.recovery.instructions.
+    const promptInstructions = (list: UserInstruction[]): UserInstruction[] => list.filter((item) => item.source !== 'user'
+      || (item.text !== req.prompt.trim() && !history.some((m) => m.role === 'user' && m.content.includes(item.text))))
+    const instructionText = userInstructionsBlock(promptInstructions(instructions), Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR))
     // a run that ended 'done' left its answer in the session history: its
     // checkpoint (which quotes that answer, artifact sources included) is not
     // repeated in the prompt; an interrupted run's checkpoint is
@@ -542,7 +548,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           st.recovery.instructions.push(instruction)
           await st.continuity.append('user_instruction', instruction)
         }
-        notesState.protectedPrompt = sessionPrefix + [rawPrompt, userInstructionsBlock(st.recovery.instructions, Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR)), recoveryText].filter(Boolean).join('\n\n')
+        notesState.protectedPrompt = sessionPrefix + [rawPrompt, userInstructionsBlock(promptInstructions(st.recovery.instructions), Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR)), recoveryText].filter(Boolean).join('\n\n')
         // the folded tool results behind the run checkpoint are gone: it stays
         messages[protectedHead] = { role: 'user', content: promptWithCheckpoint(notesState.protectedPrompt, notesState.notes) }
         await saveContinuity(st)
