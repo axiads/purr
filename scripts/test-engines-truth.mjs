@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 82 (engines-manager-truth) unit tests: the manager and the connections
  * show what is really installed.
@@ -40,6 +41,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'purr-r82-'))
 const userDataDir = join(tmpRoot, 'userdata')
 mkdirSync(userDataDir, { recursive: true })
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

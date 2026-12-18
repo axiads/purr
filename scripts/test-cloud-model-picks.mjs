@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 75 (cloud-model-picks): the unit gate of the recommended picks.
  *
@@ -28,6 +29,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'purr-r75-'))
 const userDataDir = join(tmpRoot, 'userdata')
 mkdirSync(userDataDir, { recursive: true })
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

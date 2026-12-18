@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Audit 55, zone 3 (storage: parsers, memory, state corruption): one
  * regression check per confirmed finding of
@@ -23,6 +24,7 @@ import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => globalThis.__purrUserData ?? '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -352,7 +354,7 @@ await check('F14c a failed store write leaves no temp file behind (and the calle
 })
 await check('F14b the store write goes through the fsync + rename helper', () => {
   const src = readFileSync(join(root, 'src/main/domains/memory/internal/store.ts'), 'utf8')
-  assert.match(src, /writeFileAtomic\(file, body\)/)
+  assert.match(src, /writeFileAtomic\(file, body, 0o600\)/)
   const mem = readFileSync(join(root, 'src/main/domains/memory/internal/memory.ts'), 'utf8')
   assert.match(mem, /writeFileAtomic\(file_, body\)/)
   const helper = readFileSync(join(root, 'src/main/lib/atomicWrite.ts'), 'utf8')

@@ -360,6 +360,8 @@ export class IdenticalCallGuard {
 }
 
 export interface ContainmentContext {
+  /** Cancels foreground tools owned by this invocation. */
+  signal?: AbortSignal
   workFolder: string | null
   attachedFiles: string[]
   /** row 48 part 6: the run's session id, passed by loop.ts. start_process

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 86 (strata-local-inventory) unit tests: Strata's installed models are
  * shown while the engine is off, and more Strata installs are found by
@@ -48,6 +49,7 @@ mkdirSync(userDataDir, { recursive: true })
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const FAKE_CLI = join(repoRoot, 'scripts', 'fake-strata-cli.mjs')
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

@@ -6,7 +6,7 @@ import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import type { SessionCompactResult } from '../../../../shared/contracts/types'
 import { lockWebRtc } from '../../documents/ipc'
 import { isLoopbackUrl, processRegistry, toProcessView } from './processes'
-import { compactSession } from './sessionCompact'
+import { cancelOwnedCompactions, cancelSessionCompaction, compactSession } from './sessionCompact'
 
 /** set by regProcesses: the app's checked external open (index.ts) */
 let openExternalChecked: (raw: unknown) => boolean = () => false
@@ -145,5 +145,17 @@ export function regSession(): void {
   // same pattern as memory:extract (plan 2.6 item 7): validation lives next to
   // the decision (sessionCompact.ts), a wrong IPC payload is a skip, never a
   // throw; main never writes the session itself (the renderer owns it)
-  ipcMain.handle('session:compact', (_ev, req: unknown): Promise<SessionCompactResult> => compactSession(req))
+  const watched = new WeakSet<Electron.WebContents>()
+  ipcMain.handle('session:compact', (ev, req: unknown): Promise<SessionCompactResult> => {
+    const sender = ev?.sender
+    if (sender && !watched.has(sender)) {
+      watched.add(sender)
+      sender.once?.('destroyed', () => cancelOwnedCompactions(sender.id))
+      sender.on?.('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) cancelOwnedCompactions(sender.id)
+      })
+    }
+    return compactSession(req, sender?.id ?? 0)
+  })
+  ipcMain.handle('session:cancel-compact', (ev, requestId: unknown) => cancelSessionCompaction(requestId, ev?.sender?.id ?? 0))
 }

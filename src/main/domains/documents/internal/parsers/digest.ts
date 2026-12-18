@@ -20,8 +20,11 @@ const DIGEST_MAX_LINES = 8
 export function buildDocDigest(text: string): string {
   if (typeof text !== 'string') return ''
   const lines: string[] = []
-  for (const raw of text.split('\n')) {
-    const line = raw.trim().replace(/\s+/g, ' ')
+  // Consume only the prefix we need, without allocating every document line.
+  const nonEmptyLines = /[^\n]+/g
+  let match: RegExpExecArray | null
+  while ((match = nonEmptyLines.exec(text)) !== null) {
+    const line = match[0].trim().replace(/\s+/g, ' ')
     if (!line) continue
     lines.push(line)
     if (lines.length >= DIGEST_MAX_LINES) break

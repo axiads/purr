@@ -15,10 +15,40 @@ import { renderMessages, rerenderOneMessage } from './messages'
 import { syncMessageArtifacts } from '../../canvas'
 import { setServerCtx, scheduleComposerMeter, historyWindow } from './meter'
 import { updateSendState } from './composer'
-import { autoCompactSession, coveredCount, activeSummary } from './summary'
+import { autoCompactSession, coveredCount, activeSummary, stopManualCompaction } from './summary'
 /* ---------------- real agent runs (M3) ---------------- */
 
 const agentRuns = new Map<string, { sessionId: string; msg: RunMsg }>()
+const pendingStarts = new Map<string, { msg: RunMsg; controller: AbortController; requestId: string }>()
+
+export function hasPendingAgentStart(): boolean { return pendingStarts.has(cur()?.id ?? '') }
+
+export function stopPendingAgentStart(): boolean {
+  const pending = pendingStarts.get(cur()?.id ?? '')
+  if (!pending) return false
+  pending.controller.abort()
+  void api.session.cancelCompact(pending.requestId).catch(() => undefined)
+  return true
+}
+
+
+
+function finishPendingStart(s: Session, m: RunMsg): void {
+  pendingStarts.delete(s.id)
+  pendingAgentEvents = null
+  m.status = 'stopped'
+  // the card's own text, like a run's 'Stopped by user.' done summary; the
+  // notes list is the user's steering lines (rendered 'You: ...')
+  m.answer = 'Stopped by user before generation.'
+  engine.running = false
+  toast('Run stopped')
+  if (state.currentId === s.id) renderMessages()
+  else renderSessions()
+  renderEngine()
+  updateSendState()
+  schedulePersist()
+}
+
 // events can overtake the agent:start invoke response; buffer them until the runId is known
 let pendingAgentEvents: AgentEvent[] | null = null
 
@@ -128,6 +158,8 @@ export function toHistorySource(m: Msg): HistorySource {
   if (m.kind === 'run') {
     return {
       kind: 'run',
+      userInstructions: m.userInstructions,
+      workingContext: m.workingContext,
       status: m.status,
       answer: m.answer,
       error: m.error ?? null,
@@ -172,6 +204,8 @@ export async function startAgentRun(s: Session, text: string, upTo: number, imag
     // resends this exact request
     retryText: text,
   }
+  const pending = { msg: m, controller: new AbortController(), requestId: nid('compact') }
+  pendingStarts.set(s.id, pending)
   s.messages.push(m)
   engine.running = true
   engine.ttftMs = 0
@@ -184,7 +218,8 @@ export async function startAgentRun(s: Session, text: string, upTo: number, imag
   // row 29 (plan 2.6 item 7): the automatic session-summary check runs before
   // the history is built; the run card above is already on screen, so the run
   // reads as started without an await gap. A skip or a failure starts it as today.
-  await autoCompactSession(s, upTo)
+  await autoCompactSession(s, upTo, { requestId: pending.requestId, signal: pending.controller.signal })
+  if (pending.controller.signal.aborted) { finishPendingStart(s, m); return }
   // row 29 (plan 2.6 item 2): the messages the session summary covers are not
   // sent again; the history caps apply only to what follows coveredCount
   const covered = coveredCount(s)
@@ -199,14 +234,16 @@ export async function startAgentRun(s: Session, text: string, upTo: number, imag
   // a flush failure is best-effort, the debounced persist retries it
   void flushPersist()
     .catch(() => undefined)
-    .then(() => api.agent.start({ sessionId: s.id, prompt: text, filePaths: s.files, history, ...(hc.artifacts.length > 0 ? { artifacts: hc.artifacts } : {}), ...(summary ? { summary: summary.text } : {}), ...(images.length > 0 ? { images } : {}) }))
+    .then(() => pending.controller.signal.aborted ? null : api.agent.start({ sessionId: s.id, prompt: text, filePaths: s.files, history, ...(hc.artifacts.length > 0 ? { artifacts: hc.artifacts } : {}), ...(summary ? { summary: summary.text } : {}), ...(images.length > 0 ? { images } : {}) }))
     .then((runId) => {
+      if (runId === null) { finishPendingStart(s, m); return }
+      pendingStarts.delete(s.id)
       m.agentRunId = runId
       agentRuns.set(runId, { sessionId: s.id, msg: m })
       // row 55 (audit zone 4, F2): the session was deleted while the start
       // was in flight; its run stops at once (the done that follows resets
       // the engine through the gone-session branch of handleAgentEvent)
-      if (!state.sessions.some((x) => x.id === s.id)) void api.agent.stop(runId)
+      if (pending.controller.signal.aborted || !state.sessions.some((x) => x.id === s.id)) void api.agent.stop(runId)
       // row 48 part 10: the composer turns Steer/Stop AT REGISTRATION, not
       // only when the first event arrives - a run that only streams an answer
       // emits no events until the end, and the old call site (before
@@ -220,6 +257,7 @@ export async function startAgentRun(s: Session, text: string, upTo: number, imag
       schedulePersist()
     })
     .catch((err: unknown) => {
+      pendingStarts.delete(s.id)
       pendingAgentEvents = null
       m.status = 'stopped'
       m.error = `Could not start the agent run: ${err instanceof Error ? err.message : String(err)}`
@@ -260,6 +298,7 @@ function handleAgentEvent(ev: AgentEvent): void {
   applyAgentEvent(ev.runId, ev)
   switch (ev.kind) {
     case 'done': {
+      if (ev.workingContext) run.msg.workingContext = ev.workingContext
       const wasStopped = ev.summary.startsWith('Stopped')
       if (ev.stats.tokPerSec > 0) engine.speed = ev.stats.tokPerSec
       // row 62: every send goes through the agent now, so the footer's TTFT
@@ -269,8 +308,8 @@ function handleAgentEvent(ev: AgentEvent): void {
       if (ev.stats.ttftMs > 0) engine.ttftMs = ev.stats.ttftMs
       // row 23: the agent's last model call may report prompt tokens too;
       // the meter shows the real value while the draft stays empty
-      if (typeof ev.stats.promptTokens === 'number' && Number.isFinite(ev.stats.promptTokens) && ev.stats.promptTokens >= 0) {
-        setServerCtx({ sessionId: s.id, tokens: ev.stats.promptTokens })
+      if (!ev.endedWithError && !wasStopped && typeof ev.stats.promptTokens === 'number' && Number.isFinite(ev.stats.promptTokens) && ev.stats.promptTokens >= 0) {
+        setServerCtx({ sessionId: s.id, tokens: ev.stats.promptTokens }, s)
         // row 62: the meter must show the server correction when it arrives -
         // the draft debounce alone fires on its own clock, and a slow turn
         // would leave the ring on the estimate until the next keystroke
@@ -311,8 +350,11 @@ function handleAgentEvent(ev: AgentEvent): void {
         agentRuns.delete(ev.runId)
         dropView(ev.runId)
         if (s.workFolder) { void explorerAfterRun(s.id, ev.runId, s.workFolder); void scmSyncSection() }
+        toast(ev.message, '!')
       }
-      toast(ev.message, '!')
+      // owner 2026-12-18: a recoverable tool error (an edit that found no
+      // match, a command that exited non-zero) no longer pops a corner toast;
+      // the run goes on and the step already shows the failure
       break
     default:
       break
@@ -327,4 +369,10 @@ function handleAgentEvent(ev: AgentEvent): void {
    event lands in the gone-session branch of handleAgentEvent. */
 on('session:deleted', ({ id }) => {
   for (const runId of runIdsOfSession(agentRuns, id)) void api.agent.stop(runId)
+  const pending = pendingStarts.get(id)
+  if (pending) {
+    pending.controller.abort()
+    void api.session.cancelCompact(pending.requestId).catch(() => undefined)
+  }
+  stopManualCompaction(id)
 })

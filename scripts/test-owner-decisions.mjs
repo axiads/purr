@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 57 (owner decisions of 2026-12-16 on the overnight report, section 4).
  * Regression tests of the code parts:
@@ -47,6 +48,7 @@ const SEEDED_KEY = 'purr-row57-seeded-key-7f3a91'
 const NEW_KEY = 'purr-row57-new-key-c0ffee'
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

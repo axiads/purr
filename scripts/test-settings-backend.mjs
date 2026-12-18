@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 84 (settings-backend: login item and model search, main side only) unit
  * tests. Two halves, both with injected platform / loopback fakes:
@@ -47,6 +48,7 @@ mkdirSync(join(userDataDir, 'models'), { recursive: true })
 // the electron stub records the IPC handlers (the row 60 pattern), so the
 // real settings and setup handlers run against a temporary userData
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

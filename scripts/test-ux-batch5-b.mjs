@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 58, track B (parts 2 and 4). Regression tests of the code parts:
  *
@@ -34,6 +35,7 @@ mkdirSync(userDataDir, { recursive: true })
 process.env.PURR_TEST_HIDDEN = '1'
 process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -267,7 +269,7 @@ await check('58/2 source: Settings > Agent has the same three-way choice, no che
   assert.ok(/presetAgent/.test('<button id="presetAgentFast"></button>'), 'positive control: the pattern must match a preset sample')
   // row 83: the segmented choice; Bypass on takes the .st-tab.on.warn style
   assert.ok(/btn\.classList\.toggle\('warn', on && bypass\)/.test(sv), 'Bypass is not in the warning colour in Settings')
-  assert.ok(/\.st-tab\.on\.warn\{border-color:var\(--warn\);background:var\(--warn-soft\);color:var\(--warn\);\}/.test(html))
+  assert.ok(/\.st-tab\.on\.warn\{background:var\(--warn-soft\);color:var\(--warn\);\}/.test(html))
   const main = src('src/renderer/src/main.ts')
   assert.ok(/onChange: \(s\) => \{ setSettings\(s\); scheduleComposerMeter\(\); syncPermUI\(\) \}/.test(main), 'Settings does not move the pill')
 })

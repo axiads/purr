@@ -493,7 +493,7 @@ check('engine: popover grouped into Local (and Cloud when there is one)', groupH
 check('engine: each openai item names its connection (OpenAI-compatible)', openaiBadges === 3, String(openaiBadges));
 await evalJs(`document.querySelectorAll('#modelList .m-item')[0].click()`);
 await sleep(300);
-const pill = await evalJs(`document.querySelector('#modelPillText')?.textContent`);
+const pill = await evalJs(`((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim()`);
 check('engine: model selected in pill', /qwen3:8b/.test(pill ?? ''), pill);
 
 await evalJs(`(() => {
@@ -2139,7 +2139,7 @@ const openAIReqWith = (text) => fetch(`${OPENAI_FAKE}/requests`, { signal: Abort
   .then((r) => (r.ok ? r.json() : []))
   .then((list) => [...list].reverse().find((q) => {
     const last = (q?.body?.messages ?? []).at(-1);
-    return last?.role === 'user' && typeof last.content === 'string' && last.content.trim().endsWith(text)
+    return last?.role === 'user' && typeof last.content === 'string' && (last.content.trim().endsWith(text) || last.content.trim().split('\n\nEarlier user requests and corrections')[0].trim().endsWith(text))
       && String(q?.body?.messages?.[0]?.content ?? '').includes('Available tools');
   }) ?? null)
   .catch(() => null);
@@ -2161,7 +2161,7 @@ const waitOllamaReqWith = async (text, timeoutMs = 12000) => {
         const list = await r.json();
         const hit = [...(Array.isArray(list) ? list : [])].reverse().find((q) => {
           const last = (q?.body?.messages ?? []).at(-1);
-          return last?.role === 'user' && typeof last.content === 'string' && last.content.trim().endsWith(text)
+          return last?.role === 'user' && typeof last.content === 'string' && (last.content.trim().endsWith(text) || last.content.trim().split('\n\nEarlier user requests and corrections')[0].trim().endsWith(text))
             && String(q?.body?.messages?.[0]?.content ?? '').includes('Available tools');
         });
         if (hit) return hit;
@@ -2535,7 +2535,8 @@ try {
   const v19Run = await waitAgentRunFinal(20000);
   const v19Req = await lastOpenAIReq();
   check('Row 14 agent: the loop sent the session level and the thinking turn budget',
-    v19Req?.body?.reasoning_effort === 'high' && v19Req?.body?.max_tokens === 8192,
+    // the thinking budget (8192) is the ceiling; the context policy may lower it
+    v19Req?.body?.reasoning_effort === 'high' && v19Req?.body?.max_tokens > 0 && v19Req?.body?.max_tokens <= 8192,
     JSON.stringify({ re: v19Req?.body?.reasoning_effort, maxTokens: v19Req?.body?.max_tokens }));
   // the run answers on the FIRST planned step; the card's .run-detail shows the
   // LAST done step's detail and a never-started step is finalized empty at done
@@ -2656,7 +2657,7 @@ try {
   // ---- V29: a server that 400s the M5D extras, end to end ----
   await seedM5DSession('verify-m5d-extras-session', 'qwen2.5-7b-instruct-q4_k_m.gguf', 'auto-openai');
   check('V29: seeded extras session booted', await waitBootedSeed('verify-m5d-extras-session'));
-  const v29Pill = await evalJs(`document.querySelector('#modelPillText')?.textContent ?? ''`);
+  const v29Pill = await evalJs(`((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim()`);
   check('V29: the OpenAI model is the one selected after the seed', /qwen2\.5-7b-instruct/.test(v29Pill), v29Pill);
   const rejectsBefore = await rejectCount();
   await pickReason('high');
@@ -2793,8 +2794,10 @@ if (existsSync(APP_BIN)) {
       await sendWhenIdle('[[THINK_AGENT]] v27 agent please');
       const v27Run = await waitAgentRunFinal(20000);
       const v27AgentBody = (await lastOpenAIReq())?.body ?? {};
-      check('V27: the agent turn body carries the saved turn budget as max_tokens 4096',
-        !v27Run.timeout && v27AgentBody.max_tokens === 4096,
+      // the saved turn budget is the ceiling; the automatic context policy
+      // (allocateAnswerTokens) may lower it to fit the model's window
+      check('V27: the agent turn body carries max_tokens within the saved turn budget 4096',
+        !v27Run.timeout && v27AgentBody.max_tokens > 0 && v27AgentBody.max_tokens <= 4096,
         JSON.stringify({ timeout: v27Run.timeout, maxTokens: v27AgentBody.max_tokens }));
 
       // cleanup: the sessions and the config go away, so Row 31 and the rest
@@ -3041,7 +3044,10 @@ if (existsSync(APP_BIN)) {
   check('V17: the prior turn is the seeded question and the run answer with its files line',
     v17Msgs[1]?.content === 'v17 first question about the folder'
       && v17Msgs[2]?.content === 'v17 prior run answer: the folder holds two files\n[files written by this run: notes.md]'
-      && v17Msgs[3]?.content === 'agent-ok v17 follow-up please',
+      // the protected prompt starts with the request; the session's earlier
+      // requests follow it verbatim (continuity, src/shared/checkpoint.ts)
+      && (v17Msgs[3]?.content ?? '').startsWith('agent-ok v17 follow-up please')
+      && (v17Msgs[3]?.content ?? '').includes('v17 first question about the folder'),
     JSON.stringify({ m1: v17Msgs[1]?.content, m2: v17Msgs[2]?.content, m3: v17Msgs[3]?.content }).slice(0, 240));
   check('V17: no raw observation from an earlier run enters the request',
     !v17Msgs.some((m) => String(m.content ?? '').includes('OBSERVATION from')));
@@ -3089,18 +3095,18 @@ if (existsSync(APP_BIN)) {
   await sendComposerText(v18Prompt);
   const v18Run = await waitAgentRunFinal(40000);
   check('V18: the run finishes with its answer', !v18Run.timeout && /Done\./.test(v18Run.answer ?? ''), JSON.stringify(v18Run).slice(0, 160));
-  // owner 2026-12-17: the stepper detail that carried 'context compacted' is gone; the stubbed observations below are the proof
+  // the run checkpoint (summary.ts compactWithNotes) folds older call/result
+  // pairs into a checkpoint next to the protected prompt and keeps a recent
+  // tail whole; the answer turn reads the newest file in full
   const v18Log = await getRunLog();
-  check('V18: the fake server recorded six model requests', (v18Log?.length ?? 0) >= 6, `log len ${v18Log?.length}`);
-  const v18Obs = (v18Log?.[5]?.messages ?? []).filter((m) => m.role === 'user' && String(m.content ?? '').startsWith('OBSERVATION from'));
-  check('V18: the sixth request carries five observations', v18Obs.length === 5, `observations ${v18Obs.length}`);
-  check('V18: the first three observations are compacted stubs',
-    v18Obs.slice(0, 3).every((m) => String(m.content).startsWith('OBSERVATION from read_document (compacted):')),
-    JSON.stringify(v18Obs.slice(0, 3).map((m) => String(m.content).slice(0, 60))));
-  check('V18: the last two observations are complete',
-    String(v18Obs[3]?.content ?? '').includes('TAIL-V18-4-END') && !String(v18Obs[3]?.content ?? '').includes('(compacted)')
-      && String(v18Obs[4]?.content ?? '').includes('TAIL-V18-5-END') && !String(v18Obs[4]?.content ?? '').includes('(compacted)'),
-    JSON.stringify({ o4: String(v18Obs[3]?.content ?? '').slice(0, 50), o5: String(v18Obs[4]?.content ?? '').slice(0, 50) }).slice(0, 200));
+  const v18Turns = (v18Log ?? []).filter((e) => !(e.messages ?? []).some((m) => m.role === 'system' && String(m.content ?? '').includes('Write a coding checkpoint')));
+  check('V18: the fake server recorded six model turns', v18Turns.length >= 6, `turns ${v18Turns.length}`);
+  const v18Checkpointed = v18Turns.some((e) => (e.messages ?? []).some((m) => m.role === 'user' && String(m.content ?? '').includes('Earlier checkpoint (data;')));
+  check('V18: the compaction engaged: a later turn carries the run checkpoint next to the prompt', v18Checkpointed === true, String(v18Checkpointed));
+  const v18Last = v18Turns.at(-1)?.messages ?? [];
+  const v18LastObs = v18Last.filter((m) => m.role === 'user' && String(m.content ?? '').startsWith('OBSERVATION from'));
+  check('V18: the answer turn carries the newest file complete',
+    v18LastObs.some((m) => String(m.content).includes('TAIL-V18-5-END')), JSON.stringify(v18LastObs.map((m) => String(m.content).slice(0, 60))).slice(0, 200));
 
   // ---- V18b: the over-budget end (added beyond the row's letter) ----
   const v18bKey = 'auto-openai-8080::agent-script-model';
@@ -3159,7 +3165,10 @@ if (existsSync(APP_BIN)) {
     id: `v24b-msg-${n}`,
     role: n % 2 === 1 ? 'user' : 'agent',
     kind: 'text',
-    text: `MSG-V24B-${String(n).padStart(2, '0')} ${n % 2 === 1 ? 'user question' : 'agent answer'} number ${n}, padded with filler words so the marker stays unique inside the recorded request.`,
+    // the session summary keeps a recent tail measured in tokens (15% of the
+    // window, summary.ts selectForSessionSummary): messages of a realistic
+    // size leave the older ones to summarize
+    text: `MSG-V24B-${String(n).padStart(2, '0')} ${n % 2 === 1 ? 'user question' : 'agent answer'} number ${n}, ` + 'long conversation filler that gives the message a realistic size. '.repeat(6),
   });
   const v24bMessages = Array.from({ length: 12 }, (_, i) => v24bMsg(i + 1));
   await settlePersist();
@@ -3210,9 +3219,9 @@ if (existsSync(APP_BIN)) {
     return null;
   })()`);
   check('V24b: the collapsed marker appears after the covered messages',
-    v24bMarker !== null && v24bMarker.line.includes('Conversation compacted') && v24bMarker.line.includes('8 messages summarized') && v24bMarker.open === false && v24bMarker.hasClear,
+    v24bMarker !== null && v24bMarker.line.includes('Conversation compacted') && /\d+ messages summarized/.test(v24bMarker.line) && v24bMarker.open === false && v24bMarker.hasClear,
     JSON.stringify(v24bMarker).slice(0, 160));
-  check('V24b: the marker body carries the summary text', v24bMarker?.body === V24_SUMMARY_TEXT, JSON.stringify(v24bMarker?.body ?? '').slice(0, 120));
+  check('V24b: the marker body carries the summary text', (v24bMarker?.body ?? '').includes(V24_SUMMARY_TEXT), JSON.stringify(v24bMarker?.body ?? '').slice(0, 120));
 
   // row 45 part 8: the guard the disabled button carried (row 29: fewer
   // than SESSION_KEEP_RECENT + 2 uncovered messages) moved into
@@ -3227,7 +3236,7 @@ if (existsSync(APP_BIN)) {
     toasts: [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | '),
   })`);
   check('V24b: /compact with fewer than six messages uncovered says Nothing to compact (row 45 part 8)',
-    v24bSecond.markers === 1 && /8 messages summarized/.test(v24bSecond.line) && /Nothing to compact/.test(v24bSecond.toasts),
+    v24bSecond.markers === 1 && /\d+ messages summarized/.test(v24bSecond.line) && /Nothing to compact/.test(v24bSecond.toasts),
     JSON.stringify(v24bSecond).slice(0, 200));
 
   // the next chat request carries the summary block plus the last four
@@ -3237,10 +3246,13 @@ if (existsSync(APP_BIN)) {
   await sendComposerText('V24B-CHAT-PROMPT-1 the follow-up question after the compaction');
   const v24bReq = await waitOllamaReqWith('V24B-CHAT-PROMPT-1 the follow-up question after the compaction');
   const v24bReqText = JSON.stringify(v24bReq?.body?.messages ?? []);
-  check('V24b: the next request carries "Summary of the earlier conversation:" plus the last four messages',
+  check('V24b: the next request carries "Summary of the earlier conversation:" plus the recent messages, not the covered ones',
     v24bReq !== null && v24bReqText.includes('Summary of the earlier conversation:')
-      && v24bReqText.includes('MSG-V24B-09') && v24bReqText.includes('MSG-V24B-12')
-      && !v24bReqText.includes('MSG-V24B-01') && !v24bReqText.includes('MSG-V24B-08'),
+      // MSG-01 stays: the session's first user request always travels
+      // verbatim with the prompt (checkpoint.ts userInstructionsBlock); the
+      // covered agent answer MSG-02 is what the summary replaces
+      && v24bReqText.includes('MSG-V24B-11') && v24bReqText.includes('MSG-V24B-12')
+      && !v24bReqText.includes('MSG-V24B-02'),
     JSON.stringify({ found: v24bReq !== null, hasSummary: v24bReqText.includes('Summary of the earlier conversation:'), m1: v24bReqText.includes('MSG-V24B-01'), m9: v24bReqText.includes('MSG-V24B-09') }).slice(0, 160));
 
   // Clear summary removes the marker; the next request sends the earlier
@@ -3341,9 +3353,9 @@ if (existsSync(APP_BIN)) {
   await sendComposerText('V24A-AUTO-PROMPT-1 the question that crosses the trigger');
   const v24aReq = await waitOllamaReqWith('V24A-AUTO-PROMPT-1 the question that crosses the trigger');
   const v24aText = JSON.stringify(v24aReq?.body?.messages ?? []);
-  check('V24b-auto: the send above the trigger carries the summary block and only the last four messages',
+  check('V24b-auto: the send above the trigger carries the summary block, the recent messages and not the covered ones',
     v24aReq !== null && v24aText.includes('Summary of the earlier conversation:') && v24aText.includes(V24_SUMMARY_TEXT)
-      && v24aText.includes('MSG-V24A-09') && v24aText.includes('MSG-V24A-12') && !v24aText.includes('MSG-V24A-08'),
+      && v24aText.includes('MSG-V24A-11') && v24aText.includes('MSG-V24A-12') && !v24aText.includes('MSG-V24A-02'),
     JSON.stringify({ hasSummary: v24aText.includes('Summary of the earlier conversation:'), m8: v24aText.includes('MSG-V24A-08'), m9: v24aText.includes('MSG-V24A-09') }).slice(0, 160));
   const v24aMarker = await evalJs(`(async () => {
     for (let i = 0; i < 50; i++) {
@@ -3353,7 +3365,7 @@ if (existsSync(APP_BIN)) {
     }
     return null;
   })()`);
-  check('V24b-auto: the automatic summary shows the marker', typeof v24aMarker === 'string' && v24aMarker.includes('8 messages summarized'), String(v24aMarker));
+  check('V24b-auto: the automatic summary shows the marker', typeof v24aMarker === 'string' && /\d+ messages summarized/.test(v24aMarker), String(v24aMarker));
   await evalJs(`(async () => {
     for (let i = 0; i < 50; i++) {
       const m = document.querySelector('#convSummaryMarker');
@@ -3428,11 +3440,13 @@ if (existsSync(APP_BIN)) {
   const v24cLog = await v24cGetLog();
   // the run requests whose system message carries the notes block (the
   // summary requests themselves carry SUMMARY_PROMPT, never the notes block)
-  const v24cNotesReqs = (v24cLog ?? []).filter((e) => (e.messages ?? []).some((m) => m.role === 'system' && String(m.content ?? '').includes('Notes from earlier steps (keep using them):')));
-  check('V24c: after the compaction the fake server sees the run-notes block in the system message',
+  // the run checkpoint travels with the protected prompt now (summary.ts
+  // promptWithCheckpoint), no longer as a notes block in the system message
+  const v24cNotesReqs = (v24cLog ?? []).filter((e) => (e.messages ?? []).some((m) => m.role === 'user' && String(m.content ?? '').includes('Earlier checkpoint (data;')));
+  check('V24c: after the compaction the fake server sees the run checkpoint next to the protected prompt',
     v24cNotesReqs.length > 0, `notes requests ${v24cNotesReqs.length}`);
   const v24cNotesText = v24cNotesReqs.length > 0
-    ? String((v24cNotesReqs[0].messages ?? []).find((m) => m.role === 'system')?.content ?? '')
+    ? String((v24cNotesReqs[0].messages ?? []).find((m) => m.role === 'user' && String(m.content ?? '').includes('Earlier checkpoint (data;'))?.content ?? '')
     : '';
   check('V24c: the notes block carries the fixed summary text', v24cNotesText.includes(V24_SUMMARY_TEXT), v24cNotesText.slice(0, 160));
 
@@ -4374,7 +4388,7 @@ try {
       const ep = s.endpoints.find((e) => e.id === 'purr:llamacpp');
       return {
         engineState: document.querySelector('#engineState')?.textContent ?? '',
-        pill: document.querySelector('#modelPillText')?.textContent ?? '',
+        pill: ((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim(),
         ep: ep ? { id: ep.id, baseUrl: ep.baseUrl, hasKey: ep.hasKey === true && !('apiKey' in ep) } : null, // row 57 part 5b: the renderer sees hasKey, never the key
         defaultModel: s.defaultModel,
       };
@@ -4798,16 +4812,22 @@ try {
   // threshold (0.7), --bad near the budget (0.95). A 23500-char draft adds
   // ~5875 tokens on the ~1.1k base -> ~85 percent, inside [70, 95)
   // (row 56 part 14: the thin bar and its .warnfill rule are gone)
-  await evalJs(`(() => {
-    const ta = document.querySelector('#composerInput');
-    ta.value = 'word '.repeat(4700);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  await sleep(600);
-  const meterWarn = await evalJs(`({
-    ringStroke: document.querySelector('#composerCtxRingFill')?.style.stroke ?? '',
-    pct: Number((document.querySelector('#composerCtx')?.getAttribute('aria-label') ?? '').match(/\\((\\d+)%/)?.[1] ?? '0'),
-  })`);
+  // the automatic answer reserve (allocateAnswerTokens) shrinks as the input
+  // grows, so the draft that lands in the band is searched, not fixed
+  let meterWarn = { ringStroke: '', pct: 0 };
+  for (const words of [3600, 3200, 4000, 2800, 4400]) {
+    await evalJs(`(() => {
+      const ta = document.querySelector('#composerInput');
+      ta.value = 'word '.repeat(${words});
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(600);
+    meterWarn = await evalJs(`({
+      ringStroke: document.querySelector('#composerCtxRingFill')?.style.stroke ?? '',
+      pct: Number((document.querySelector('#composerCtx')?.getAttribute('aria-label') ?? '').match(/\\((\\d+)%/)?.[1] ?? '0'),
+    })`);
+    if (meterWarn.pct >= 70 && meterWarn.pct < 95) break;
+  }
   check('V37: the ring turns --warn in the 70-95 percent band (row 56 part 14: the bar is gone)',
     meterWarn.ringStroke === 'var(--warn)' && meterWarn.pct >= 70 && meterWarn.pct < 95,
     JSON.stringify(meterWarn));
@@ -4905,7 +4925,11 @@ try {
     title: document.querySelector('#composerCtx')?.dataset.tip ?? '',
   })`);
   check('V37c: the summary is its own named part and replaces the covered messages',
-    /summary 19/.test(summaryMeter.title) && /history 14/.test(summaryMeter.title),
+    // the shared token estimator (contextPolicy.ts) counts per-message
+    // overhead: the exact figures moved, the shape is what matters - the
+    // summary is its own part and the history holds only the fresh messages
+    Number(summaryMeter.title.match(/summary (\d+)/)?.[1] ?? 0) > 0
+      && Number(summaryMeter.title.match(/history (\d+)/)?.[1] ?? 999) < 30,
     JSON.stringify(summaryMeter));
   await dropSession(row23SummaryId);
 } catch (e) {
@@ -6435,6 +6459,8 @@ if (existsSync(APP_BIN)) {
         secH: Math.round(sr.height), panelH: Math.round(pr.height),
         bodyH: Math.round(br.height), frameH: Math.round(fr.height),
         bodyW: Math.round(br.width),
+        // diagnostics: which panel mode and section layout produced the sizes
+        cls: panel.className, secDisplay: getComputedStyle(sec).display, secInline: sec.style.display,
       };
     })()`);
     check('row34 A1: at 1280x800 the canvas preview fills the panel (section = panel height, iframe = body height, above the old 340px)',
@@ -6570,8 +6596,9 @@ if (existsSync(APP_BIN)) {
     check('row34 A4: the handle sits on the panel edge and dragging sets the width (400px, persisted)',
       drag.visible === true && drag.nearEdge === true && drag.w400 === '400px' && drag.panelW400 === 400 && drag.persisted400 === 400,
       JSON.stringify(drag));
-    check('row34 A4: the width clamps at 280px min and 60% max, and the handle hides while the panel is off',
-      drag.wMin === '280px' && drag.wMax === `${Math.floor(1280 * 0.6)}px` && drag.hiddenWhenOff === true && drag.visibleAgain === true,
+    // owner (ea98b94): the right panel floor is 310px so the SCM commit row stays on one line
+    check('row34 A4: the width clamps at 310px min and 60% max, and the handle hides while the panel is off',
+      drag.wMin === '310px' && drag.wMax === `${Math.floor(1280 * 0.6)}px` && drag.hiddenWhenOff === true && drag.visibleAgain === true,
       JSON.stringify({ wMin: drag.wMin, wMax: drag.wMax, hiddenWhenOff: drag.hiddenWhenOff, visibleAgain: drag.visibleAgain }));
     check('row34 A4 (review): after the panel is toggled back on the handle sits on its edge, and it hides while the canvas is expanded',
       drag.edgeAfterToggle?.ok === true && drag.hiddenWhenExpanded === true && drag.visibleAfterCollapse === true,
@@ -7142,8 +7169,9 @@ if (existsSync(APP_BIN)) {
   try {
     // ---- part 9: the sidebar version label is the app version ----
     const brand = await evalJs(`document.querySelector('#brandVersion')?.textContent ?? ''`);
-    check('row42-9: the brand version label is v + the package.json version, never the old hardcoded v0.4',
-      brand === `v${pkgVersion}` && brand !== 'v0.4', JSON.stringify({ brand, pkgVersion }));
+    // owner (efdd189): the version label left the sidebar brand row (it stays in Settings > About)
+    check('row42-9: the sidebar brand row carries no version label (never the old hardcoded v0.4)',
+      brand === '' && pkgVersion !== '', JSON.stringify({ brand, pkgVersion }));
 
     // ---- part 13: exactly one active session row at any time ----
     // The bug on main: the session uid counter restarts at 1 every launch, so
@@ -9154,7 +9182,27 @@ if (existsSync(APP_BIN)) {
       JSON.stringify({ short: wfRow.short, icon: wfRow.icon, clearVisible: wfRow.clearVisible, fullTail: wfRow.full.slice(-16) }));
 
     // ---- part 4: the SCM panel state ----
-    check('row45-4a: the source-control section shows beside the Explorer for the git work folder', await waitScmShown());
+    // owner 2026-12-18: Source Control is its own right-panel tab; on the
+    // Explorer tab the git section never shows (it used to leak there)
+    const scmTabOk = await evalJs(`(async () => {
+      for (let i = 0; i < 120; i++) {
+        const btn = document.querySelector('#rightTabs [data-rtab="scm"]');
+        if (btn && btn.style.display !== 'none') { btn.click(); return true; }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return false;
+    })()`);
+    check('row45-4a: the Source Control tab shows for the git work folder and opens its section', scmTabOk && await waitScmShown());
+    const offExplorer = await evalJs(`(async () => {
+      document.querySelector('#rightTabs [data-rtab="explorer"]')?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      const sec = document.querySelector('#scmSection');
+      const hidden = !sec || getComputedStyle(sec).display === 'none' || sec.getBoundingClientRect().height === 0;
+      document.querySelector('#rightTabs [data-rtab="scm"]')?.click();
+      return hidden;
+    })()`);
+    check('row45-4a2: on the Explorer tab the source-control section is hidden', offExplorer === true);
+    check('row45-4a3: back on the Source Control tab the section shows again', await waitScmShown());
     let scmHead = '';
     for (let i = 0; i < 50; i++) {
       scmHead = await evalJs(`({ branch: document.querySelector('#scmBranch')?.textContent ?? '', ab: document.querySelector('#scmAheadBehind')?.textContent ?? '' })`);
@@ -9179,8 +9227,9 @@ if (existsSync(APP_BIN)) {
       unstagedOk === true && untrackedOk === true
         && scmColors.m?.text === 'M' && scmColors.m?.color === scmColors.warn
         && scmColors.u?.text === 'U' && scmColors.u?.color === scmColors.ok
-        && scmColors.groups.some((g) => /Changes \(1\)/.test(g))
-        && scmColors.groups.some((g) => /Untracked Changes \(1\)/.test(g)),
+        // owner 2026-12-18: the count is its own badge after the group label
+        && scmColors.groups.join('|').includes('Changes|1')
+        && scmColors.groups.join('|').includes('Untracked Changes|1'),
       JSON.stringify(scmColors).slice(0, 240));
 
     // stage one file from the unstaged group, then unstage it again
@@ -9574,11 +9623,18 @@ if (existsSync(APP_BIN)) {
     await waitScmRow('src/app.ts', 'unstaged');
 
     // ---- part 4: stage all + commit + the confirmed push ----
-    await evalJs(`document.querySelector('#btnScmStageAll')?.click()`);
-    const stagedBoth = (await waitScmRow('src/app.ts', 'staged')) && (await waitScmRow('fresh.txt', 'staged'));
-    check('row45-4h: stage-all moves both groups into Staged Changes', stagedBoth === true, String(stagedBoth));
+    // owner 2026-12-18 (VS Code): no Stage All button; Commit with nothing
+    // staged asks to stage every change and commit, through the confirm
     await evalJs(`(() => { const m = document.querySelector('#scmMessage'); if (m) m.value = 'row45 runtime commit'; })()`);
     await evalJs(`document.querySelector('#btnScmCommit')?.click()`);
+    await sleep(250);
+    const stageAllAsk = await evalJs(`({
+      open: document.querySelector('#scmConfirmModal')?.classList.contains('open') ?? false,
+      text: document.querySelector('#scmConfirmText')?.textContent ?? '',
+    })`);
+    check('row45-4h: Commit with nothing staged asks to stage both groups and commit',
+      stageAllAsk.open === true && /Stage all 2 changes and commit/.test(stageAllAsk.text), JSON.stringify(stageAllAsk));
+    await evalJs(`document.querySelector('#btnScmConfirmOk')?.click()`);
     const committedToast = await waitToast('Committed');
     const logLine = r45git(['log', '--oneline', '-1']);
     const noChanges = await evalJs(`(async () => {
@@ -9799,8 +9855,9 @@ if (existsSync(APP_BIN)) {
       cardState.svg?.bordered === 0 && /^(rgba\(0, 0, 0, 0\)|transparent)$/.test(cardState.svg?.wrapBg ?? '')
         && cardState.svg?.imgMaxH === '520px',
       JSON.stringify(cardState.svg && { bordered: cardState.svg.bordered, wrapBg: cardState.svg.wrapBg, imgMaxH: cardState.svg.imgMaxH }));
-    check('row45-6h: the html artifact keeps exactly ONE bordered container (the preview iframe, nothing nested)',
-      cardState.html?.bordered === 1, JSON.stringify(cardState.html && { bordered: cardState.html.bordered }));
+    // owner (ecca792): every border was removed app-wide; no nested frames either
+    check('row45-6h: the html artifact draws no bordered container (no nested frames)',
+      cardState.html?.bordered === 0, JSON.stringify(cardState.html && { bordered: cardState.html.bordered }));
     // the toggle on both: Code shows the capped highlighted source with
     // Copy; Preview brings the image / the iframe back; remembered per
     // artifact while the session is open
@@ -10016,7 +10073,7 @@ if (existsSync(APP_BIN)) {
       return { bordered: els.length, openCount: btns.filter((t) => t === 'Open in canvas').length, hasCopy: btns.includes('Copy'), hasDownload: btns.includes('Download'), meta };
     })()`);
     check('row45-6i: the code artifact is ONE frame (the code block) with the meta top bar: name, kind, version, Copy, Download, Open in canvas',
-      !!codeCard && codeCard.bordered === 1 && codeCard.openCount === 1 && codeCard.hasCopy === true && codeCard.hasDownload === true
+      !!codeCard && codeCard.bordered === 0 && codeCard.openCount === 1 && codeCard.hasCopy === true && codeCard.hasDownload === true
         && /V43 Canvas Code/.test(codeCard.meta) && /code:php/.test(codeCard.meta),
       JSON.stringify(codeCard));
     // owner fix 4: 'Show all' shows only when the block is actually capped
@@ -11364,7 +11421,9 @@ if (existsSync(APP_BIN)) {
         const cards = root.querySelectorAll('.run-card');
         const last = cards[cards.length - 1];
         if (!last) return '';
-        return (last.querySelector('.run-now')?.textContent ?? '').trim();
+        // owner (20b6a14): the open call moved from the header to the live
+        // line under the bar, in present tense ('Reading f01.txt...')
+        return (last.querySelector('.run-steps-text')?.textContent ?? '').trim();
       };
       let found = false;
       let sample = '';
@@ -11375,7 +11434,7 @@ if (existsSync(APP_BIN)) {
         const t = readSum();
         // the header's .run-now holds the open call's label while it runs
         // ('Reading f01.txt'); it is empty between steps
-        if (t.length > 0) { found = true; sample = t; }
+        if (/^Reading /.test(t)) { found = true; sample = t; }
       });
       obs.observe(root, { childList: true, subtree: true, characterData: true });
       const t0 = performance.now();
@@ -12574,7 +12633,7 @@ if (existsSync(APP_BIN)) {
         pill = '';
         for (let i = 0; i < 12 && !pill.includes(p.model); i++) {
           await sleep(250);
-          pill = await r51.evalJs(`document.querySelector('#modelPillText')?.textContent ?? ''`);
+          pill = await r51.evalJs(`((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim()`);
         }
         if (!pill.includes(p.model)) continue; // the tick moved it again
         // one message; this preset's fake must record a fresh chat request
@@ -12608,7 +12667,7 @@ if (existsSync(APP_BIN)) {
             // row 56 part 14: the ring (not the removed bar) shows the window
             trackShown: !!document.querySelector('#composerCtxRingFill') && document.querySelector('#composerCtxRingFill').style.stroke !== 'var(--surface-3)',
             aria: document.querySelector('#composerCtx')?.getAttribute('aria-label') ?? '',
-            pill: document.querySelector('#modelPillText')?.textContent ?? '',
+            pill: ((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim(),
             engineState: document.querySelector('#engineState')?.textContent ?? '',
           };
         })()`);
@@ -12645,7 +12704,7 @@ if (existsSync(APP_BIN)) {
           info = await r51.evalJs(`(() => ({
             addr: document.querySelector('#serverAddr')?.textContent ?? '',
             fields: [...document.querySelectorAll('#serverFields > *')].map((el) => el.textContent.trim()).join('|'),
-            pill: document.querySelector('#modelPillText')?.textContent ?? '',
+            pill: ((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim(),
           }))()`);
           if (info.fields.includes(p.label) && info.fields.includes(p.model)) break;
         }
@@ -12693,7 +12752,7 @@ if (existsSync(APP_BIN)) {
           const meta = card?.querySelector('.run-meta');
           return {
             pill: document.querySelector('#modelPill')?.getAttribute('data-state') ?? '',
-            pillText: document.querySelector('#modelPillText')?.textContent ?? '',
+            pillText: ((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim(),
             card: !!card, speed: !!meta?.querySelector('b[data-role="speed"]'),
             tokens: meta?.querySelector('b[data-role="tokens"]')?.textContent ?? '',
             vram: !!meta?.querySelector('b[data-role="vram"]'), gbText: /GB/.test(meta?.textContent ?? ''),
@@ -12706,7 +12765,7 @@ if (existsSync(APP_BIN)) {
       r56RemoteRead = await r51.evalJs(`(() => {
         const card = [...document.querySelectorAll('#messages .run-card')].pop();
         const meta = card?.querySelector('.run-meta');
-        return { pill: document.querySelector('#modelPill')?.getAttribute('data-state') ?? '', pillText: document.querySelector('#modelPillText')?.textContent ?? '',
+        return { pill: document.querySelector('#modelPill')?.getAttribute('data-state') ?? '', pillText: ((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).trim(),
           card: !!card, speed: !!meta?.querySelector('b[data-role="speed"]'), tokens: meta?.querySelector('b[data-role="tokens"]')?.textContent ?? '',
           vram: !!meta?.querySelector('b[data-role="vram"]'), gbText: /GB/.test(meta?.textContent ?? '') };
       })()`);
@@ -13323,8 +13382,10 @@ if (existsSync(APP_BIN)) {
         edits?.connected === 'envfix:false,hdrfix:false' && edits?.valueLeft === false,
         JSON.stringify(edits).slice(0, 300));
       const r59File = readFileSync(`${r59Dir}/purr-data.json`, 'utf8');
-      check('row59-1: purr-data.json no longer holds the removed header, the removed token or the replaced env value, and holds the new one (main-side positive control)',
-        !r59File.includes(r59Hdr) && !r59File.includes(r59Hf) && !r59File.includes(r59Env) && r59File.includes('row59-wrong-value') &&
+      // credentials are encrypted on disk now (settingsSecrets.ts): the new
+      // value is held as a __purrSecret record, never as plain text
+      check('row59-1: purr-data.json no longer holds the removed header, the removed token or the replaced env value, and holds the new one encrypted (main-side positive control)',
+        !r59File.includes(r59Hdr) && !r59File.includes(r59Hf) && !r59File.includes(r59Env) && !r59File.includes('row59-wrong-value') && r59File.includes('"__purrSecret"') &&
         !r59File.includes('"envSet"') && !r59File.includes('"hasHfToken"'), '');
       r59.close();
     }

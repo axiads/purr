@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit tests for row 06 (fetch-url): the fetch_url tool through executeTool,
  * exactly as the loop calls it, plus the pure cleanHtmlToText helper. tools.ts
@@ -23,6 +24,7 @@ const scriptDir = fileURLToPath(new URL('.', import.meta.url))
 /* electron stub: only for the tools.ts -> files.ts module-level import
    (dialog / BrowserWindow); the tests never call them. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

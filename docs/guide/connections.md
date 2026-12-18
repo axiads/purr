@@ -98,8 +98,10 @@ model opens its own options (context window, answer length, thinking, sampling);
 ## API keys: where they live
 
 - Keys are kept by purr's background process in its data file, `purr-data.json`, in purr's data
-  folder (see [FAQ](faq.md#where-does-purr-keep-my-data)). They are **not encrypted** there, so
-  anyone who can open your user account's files can read them. Keep your user account protected.
+  folder (see [FAQ](faq.md#where-does-purr-keep-my-data)). They are encrypted using your system's
+  credential storage. Unlock your keyring before saving keys; purr refuses unprotected storage.
+  Older plain text keys are encrypted on the next successful save. See
+  [privacy and security](privacy-and-security.md) for account access and backup limitations.
 - After you save a key, purr never shows it again: the field says **Key set**, with **Replace**
   and **Remove**.
 - A key is only sent to the address of its own connection. Keys never appear in logs, error

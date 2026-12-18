@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 62 (agent-everywhere) unit gate. What it covers, by the row's parts:
  *
@@ -48,6 +49,7 @@ const userDataDir = join(tmpRoot, 'userdata')
 mkdirSync(userDataDir, { recursive: true })
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const BrowserWindow = { getAllWindows: () => [], fromWebContents: () => null }
 export const dialog = {}

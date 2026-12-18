@@ -1,7 +1,7 @@
 {
   "name": "purr",
   "productName": "purr",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "purr - local-first AI agent desktop app for Linux, Windows and macOS",
   "homepage": "https://purr.axiads.com/",
   "repository": {
@@ -22,7 +22,14 @@
     "test:runtime": "electron-vite build && electron-builder --linux dir && node scripts/verify-runtime.mjs",
     "dist:linux": "electron-vite build && electron-builder --linux --publish never",
     "dist:win": "electron-vite build && electron-builder --win --publish never",
-    "dist:mac": "electron-vite build && electron-builder --mac --publish never"
+    "dist:mac": "electron-vite build && electron-builder --mac --publish never",
+    "test:unit": "node scripts/run-unit-gates.mjs --skip-ui",
+    "test:ui": "node scripts/run-unit-gates.mjs",
+    "check": "npm run typecheck && npm test && npm run build && npm run test:history && npm run test:long-coding:ui && npm run test:unit && node scripts/check-doc-links.mjs",
+    "bench:performance": "npm run build && node scripts/benchmark-performance.mjs",
+    "test:history": "node scripts/test-message-history.mjs",
+    "test:long-coding": "node scripts/test-long-coding.mjs",
+    "test:long-coding:ui": "node scripts/test-long-coding.mjs --ui"
   },
   "build": {
     "appId": "ro.axiads.purr",

@@ -55,8 +55,11 @@ export function clearServedArtifacts(): void {
 export async function renderHtmlCanvasPreview(body: HTMLElement, a: Artifact, v: ArtifactVersion): Promise<void> {
   const frame = document.createElement('iframe')
   frame.setAttribute('sandbox', 'allow-scripts')
-  frame.title = `Artifact preview: ${a.title}`
-  frame.style.border = '1px solid var(--border-2)'
+  // owner 2026-12-18: aria-label, not title: the title attribute popped a
+  // browser tooltip over the canvas on hover
+  frame.setAttribute('aria-label', `Artifact preview: ${a.title}`)
+  // owner 2026-12-18: the preview iframe keeps no frame line
+  frame.style.border = 'none'
   frame.style.borderRadius = '8px'
   // row 45 part 6: the preview frame's scrollbars follow the app theme
   frame.dataset.artifactFrame = '1'

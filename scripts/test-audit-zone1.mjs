@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 55 (audit fixes, zone 1: security, containment, guards, undo).
  * Regression tests for the confirmed findings of AUDIT-1-security.md:
@@ -26,6 +27,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

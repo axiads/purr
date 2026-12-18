@@ -10,8 +10,8 @@ import { fileIconSvg, fileIcon } from '../../../fileIcons'
 import { openEditorFile, openRunDiff } from '../../workspace'
 import { undoRunChanges } from './runActions'
 import { restartManaged } from '../../providers'
-import { toolWaitLabel } from '../../../../../shared/runWait'
-import { retryRun, markRunInactive } from './runActivity'
+import { ACTIVITY_ICONS, retryRun, markRunInactive } from './runActivity'
+import { currentStepText, openStepCall, stepKind } from './runSteps'
 import { computeStages, fmtStageTime } from './runStages'
 import { renderMessages } from './messages'
 import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
@@ -54,8 +54,9 @@ export function renderRun(m: RunMsg): HTMLElement {
   const running = m.status === 'running'
   let mid: string
   if (running) {
-    const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
-    mid = `<span class="run-status" data-msg-id="${esc(m.id)}"><span class="run-mood">${esc(MOODS[0])}</span><span class="run-now">${esc(open ? toolWaitLabel(open.label) : '')}</span></span>`
+    // owner 2026-12-18: the open call lives on the live line under the bar,
+    // not in the header; the header keeps the rotating mood
+    mid = `<span class="run-status" data-msg-id="${esc(m.id)}"><span class="run-mood">${esc(MOODS[0])}</span></span>`
   } else {
     // RunMsg.status is running | done | stopped; an ended-with-error run
     // keeps 'done' and carries endedWithError, so the word comes from both
@@ -83,6 +84,17 @@ export function renderRun(m: RunMsg): HTMLElement {
   }
   bar.appendChild(fill)
   card.appendChild(bar)
+  // owner 2026-12-18: under the bar, the live sentence of what the run did
+  // so far (reads, searches, edits, commands); the 1 s ticker rewrites it
+  // in place while the run works
+  if (running) {
+    const steps = document.createElement('div')
+    steps.className = 'run-steps'
+    steps.dataset.role = 'steps'
+    steps.innerHTML = '<span class="run-steps-ico" aria-hidden="true"></span><span class="run-steps-text"></span>'
+    syncStepsLine(steps, m)
+    card.appendChild(steps)
+  }
   // owner 2026-12-17: the live line under the bar is gone - the header's
   // playful status carries the open call, the bar the prefill progress; the
   // 1 s ticker keeps the open call (and the chip's total) in place
@@ -313,7 +325,9 @@ export function renderRun(m: RunMsg): HTMLElement {
     headRow.appendChild(head)
     if (m.canUndo === true && m.undone !== true) {
       const undoBtn = document.createElement('button')
-      undoBtn.className = 'act'
+      // owner 2026-12-18: the undo glyph rides on the CSS mask class, like
+      // the artifact buttons'
+      undoBtn.className = 'act act-ico-undo'
       undoBtn.style.cssText = 'padding:3px 9px;font-size:10.5px;'
       undoBtn.textContent = 'Undo changes'
       undoBtn.addEventListener('click', () => {
@@ -447,6 +461,22 @@ const moodIdx = new Map<string, number>()
     run works ('Purring…', 'Sniffing files…', ...). */
 const MOODS = ['Purring…', 'Sniffing files…', 'Chasing the bug…', 'Meow-thinking…', 'Kneading the code…', 'Stalking the answer…', 'Napping on the keyboard…']
 
+/* owner 2026-12-18: the live line under the bar follows the run in place
+   (the first render and the 1 s ticker share it): the open call's glyph and
+   its present-tense text; 'Thinking…' while no call is open. */
+function syncStepsLine(el: HTMLElement, m: RunMsg): void {
+  const open = openStepCall(m)
+  const kind = open ? stepKind(open) : 'other'
+  const ico = el.querySelector<HTMLElement>('.run-steps-ico')
+  if (ico && ico.dataset.kind !== kind) {
+    ico.dataset.kind = kind
+    ico.innerHTML = ACTIVITY_ICONS[kind] ?? ACTIVITY_ICONS.other
+  }
+  const text = el.querySelector<HTMLElement>('.run-steps-text')
+  const t = currentStepText(m)
+  if (text && text.textContent !== t) text.textContent = t
+}
+
 /** One 1 s interval while a running card is on screen: it rewrites the
     header status and the chip's total in place (no re-render), and
     stops when none is left; the mood text rotates on its own 2.5 s one. */
@@ -486,14 +516,11 @@ function tickRunWaits(): void {
     const m = waitMsgs.get(el.dataset.msgId ?? '')
     if (!m || m.status !== 'running') return
     const sv = computeStages(m, now)
-    const nowSpan = el.querySelector<HTMLElement>('.run-now')
-    if (nowSpan) {
-      const open = [...(m.calls ?? [])].reverse().find((c) => c.ok === null)
-      const label = open ? toolWaitLabel(open.label) : ''
-      if (nowSpan.textContent !== label) nowSpan.textContent = label
-    }
     // the summary chip's total ticks with it, in place
     const total = el.closest('.run-card')?.querySelector<HTMLElement>('[data-run-total]')
     if (total) total.textContent = fmtStageTime(sv.totalMs)
+    // owner 2026-12-18: the live line follows the open call in place
+    const steps = el.closest('.run-card')?.querySelector<HTMLElement>('[data-role="steps"]')
+    if (steps) syncStepsLine(steps, m)
   })
 }

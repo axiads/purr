@@ -153,7 +153,7 @@ try {
   let booted = false;
   for (let i = 0; i < 60 && !booted; i++) {
     await sleep(500);
-    try { booted = await evalJs(`!!(window.purr && document.querySelector('#btnSend') && /slow-model/.test(document.querySelector('#modelPillText')?.textContent ?? ''))`); } catch { /* loading */ }
+    try { booted = await evalJs(`!!(window.purr && document.querySelector('#btnSend') && /slow-model/.test((document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')))`); } catch { /* loading */ }
   }
   check('the app booted on the fake slow engine', booted);
 
@@ -177,7 +177,9 @@ try {
   // (2) Stop: a real button in the composer, aborts the request
   await sendText('v80-slow stop me');
   const stopBtn = await waitFor(`(() => { const b = document.querySelector('#btnStopRun'); return b && b.style.display !== 'none' && b.classList.contains('act') && !!b.querySelector('svg rect') && b.textContent.trim() === 'Stop' && !${lastCard}?.querySelector('.link-stop') ? true : false; })()`, 30, 100);
-  const hint = await evalJs(`(() => { const h = document.querySelector('#steerHint'); return h && h.style.display !== 'none' ? h.textContent : ''; })()`);
+  // Stop shows from the pending start on; the steer hint once the run is
+  // registered, a moment later: wait for it
+  const hint = (await waitFor(`(() => { const h = document.querySelector('#steerHint'); return h && h.style.display !== 'none' ? h.textContent : ''; })()`, 40, 100)) || '';
   check('Stop: one real Stop button (.act, square glyph) in the composer while the run is active, none in the card header', stopBtn === true);
   check('steer: the composer explains the note input while a run is active', /^Send a note to the running task: it reads it on its next step\./.test(hint), hint);
   await sleep(500);

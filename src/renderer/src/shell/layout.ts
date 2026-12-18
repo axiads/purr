@@ -9,11 +9,13 @@ import { schedulePersist } from './persist'
 /* ---------------- row 34 (A4): the right panel's drag handle ---------------- */
 
 /** The handle sits on the panel's left edge; dragging sets --w-right (the
-    grid reads it), clamped to [280, 60% of the window]; the width it lands
+    grid reads it), clamped to [310, 60% of the window]; the width it lands
     on is persisted in settings (rightPanelWidth) and applied at boot. The
     handle hides on narrow screens (the panel is a fixed drawer there, row
-    32) and when the panel is off. */
-const RIGHT_PANEL_MIN_W = 280
+    32) and when the panel is off. owner 2026-12-18: the floor rose from 280
+    to 310 so the git panel's Commit / Stage all / Unstage all row stays on
+    one line (it measured 252px of buttons + the section's 32px padding). */
+const RIGHT_PANEL_MIN_W = 310
 
 export function positionDragHandle(): void {
   const handle = $('#rightDragHandle')

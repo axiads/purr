@@ -105,9 +105,6 @@ A value you set here is never replaced by the automatic one. purr does not set t
 
 ## Agent
 
-- **Presets**: **Recommended** (Ask, 40 steps, web on), **Careful** (Ask, 20 steps, web off),
-  **Fast and autonomous** (Auto-accept edits, 60 steps, web on). The active preset is
-  highlighted; Custom when your settings match none.
 - **Permissions**: the **Permission mode** (**Ask**, **Auto-accept edits** or **Bypass**, the
   same choice as the shield button in the message box, see
   [Permissions](coding-agent.md#permissions-ask-auto-accept-edits-bypass)); **Computer access**
@@ -117,9 +114,12 @@ A value you set here is never replaced by the automatic one. purr does not set t
   **Default**, **Concise** and **Strict analyst**. purr's fixed rules for tools stay in place.
 - **Web**: **Web access**, **Search engine** and **GitHub token (optional)**. See
   [Web research](web-research.md).
-- **Advanced**: **Max agent steps** (1 to 100), **Context reserve** (room kept free for the
-  answer, default 1024) and **Token estimate divisor** (default 4; 2 for languages with many
-  non-Latin characters).
+
+Context safety space, token estimation and compaction are managed automatically. There
+are no reserve or divisor fields to tune. Response limits are adjusted to fit the model's
+context; when available, the agent uses the server's reported token count for unchanged
+context. Older profiles remain compatible; their former reserve and divisor values no
+longer control the runtime.
 
 ## Memory
 

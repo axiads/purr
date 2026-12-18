@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 60 (row 59 REPORT-B decision 8, owner follow-up of 2026-12-16): the
  * setup manager's models folder is gated on the write side. A custom
@@ -39,6 +40,7 @@ const userDataDir = join(tmpRoot, 'userdata')
 mkdirSync(userDataDir, { recursive: true })
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

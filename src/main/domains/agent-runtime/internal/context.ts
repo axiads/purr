@@ -1,3 +1,4 @@
+import { resultExcerpt } from '../../../../shared/checkpoint'
 /* ============================================================
    Deterministic context compaction (M5C row 08, plan
    continuity design section 2). Pure module: only the
@@ -8,11 +9,12 @@
    TypeScript, and the loop shows it as a step_end detail suffix.
    ============================================================ */
 import type { ChatMessage } from '../../../../shared/contracts/types'
+import { allocateAnswerTokens, estimateMessageTokens, DEFAULT_CONTEXT_WINDOW, TOKEN_ESTIMATE_DIVISOR, type ContextUsage } from '../../../../shared/contextPolicy'
+export { DEFAULT_CONTEXT_WINDOW } from '../../../../shared/contextPolicy'
 import { truncate } from '../../../../shared/truncate'
 import { extractFirstJsonObject } from '../../../lib/jsonRepair'
 
-/** When the model does not report its window (plan 2.1). */
-export const DEFAULT_CONTEXT_WINDOW = 8192
+/** Legacy exported constant; capacity is never increased to meet this value. */
 export const MIN_USABLE_TOKENS = 1024
 /** Start compacting at 70% of usable (plan 2.1). */
 export const COMPACT_THRESHOLD = 0.7
@@ -27,13 +29,14 @@ export const COMPACTED_MARK = '(compacted)'
 const TOOLCALL_UNPARSABLE_MAX_CHARS = 300
 
 export interface ContextBudget {
+  usage?: ContextUsage
   /** model contextLength ?? DEFAULT_CONTEXT_WINDOW */
   windowTokens: number
-  /** Settings.contextReserveTokens */
+  /** Automatically allocated safety space, separate from the answer. */
   reserveTokens: number
-  /** MAX_TURN_TOKENS (the loop passes min(resolved.maxTokens, MAX_TURN_TOKENS), §2.5 item 1) */
+  /** Reply target actually allocated for this run. */
   turnTokens: number
-  /** max(MIN_USABLE_TOKENS, window - reserve - turn) */
+  /** Actual input capacity; an impossible configuration has zero capacity. */
   usableTokens: number
 }
 
@@ -47,18 +50,27 @@ export function contextBudget(windowTokens: number | undefined, reserveTokens: n
     windowTokens: window,
     reserveTokens: reserve,
     turnTokens: turn,
-    usableTokens: Math.max(MIN_USABLE_TOKENS, window - reserve - turn),
+    usableTokens: Math.max(0, window - reserve - turn),
   }
 }
 
+/** Allocate a reply target from at most half the space remaining after protected input.
+ * The configured output remains an upper bound; every attempt is fitted again. */
+export function allocateTurnTokens(window: number | undefined, reserve: number, requested: number, protectedTokens = 0): number {
+  return allocateAnswerTokens(window, reserve, requested, protectedTokens)
+}
+
+/** Includes retry messages. Returns zero when no useful reply can fit. */
+export function fitTurnTokens(messages: ChatMessage[], budget: ContextBudget, requested: number, divisor: number): number {
+  if (!Number.isFinite(requested) || requested < 64) return 0
+  const available = Math.floor(budget.windowTokens - budget.reserveTokens - estimateTokens(messages, divisor, budget.usage) - 128)
+  return available < 64 ? 0 : Math.min(Math.floor(requested), available)
+}
+
 /** ceil(sum(content.length + 4) / divisor); the +4 approximates per-message overhead (plan 2.1). */
-export function estimateTokens(messages: ChatMessage[], divisor: number): number {
-  const d = typeof divisor === 'number' && Number.isFinite(divisor) && divisor > 0 ? divisor : 4
-  let chars = 0
-  for (const m of Array.isArray(messages) ? messages : []) {
-    chars += (typeof m?.content === 'string' ? m.content.length : 0) + 4
-  }
-  return Math.ceil(chars / d)
+export function estimateTokens(messages: ChatMessage[], divisor = TOKEN_ESTIMATE_DIVISOR, usage?: ContextUsage): number {
+  const list = Array.isArray(messages) ? messages : []
+  return usage ? usage.estimate(list, divisor) : estimateMessageTokens(list, divisor)
 }
 
 /**
@@ -146,7 +158,7 @@ export function observationsToStub(
   const list = Array.isArray(messages) ? messages : []
   const protectedHead = Number.isFinite(opts?.protectedHead) ? Math.max(0, Math.floor(opts.protectedHead)) : 0
   const usable = opts?.budget?.usableTokens ?? 0
-  const tokensBefore = estimateTokens(list, opts?.divisor)
+  const tokensBefore = estimateTokens(list, opts?.divisor, opts?.budget?.usage)
   if (tokensBefore <= COMPACT_THRESHOLD * usable) return []
   const obsIdx: number[] = []
   for (let i = protectedHead + 1; i < list.length; i++) {
@@ -192,7 +204,7 @@ export function compactMessages(
   const list = Array.isArray(messages) ? messages : []
   const protectedHead = Number.isFinite(opts?.protectedHead) ? Math.max(0, Math.floor(opts.protectedHead)) : 0
   const budget = opts?.budget
-  const tokensBefore = estimateTokens(list, opts?.divisor)
+  const tokensBefore = estimateTokens(list, opts?.divisor, opts?.budget?.usage)
   const usable = budget?.usableTokens ?? 0
   if (tokensBefore <= COMPACT_THRESHOLD * usable) {
     // 1. unchanged: the very same array, nothing shortened
@@ -221,13 +233,13 @@ export function compactMessages(
   }
 
   // 3. stage 2: the kept observations, cut with the shared truncate marker
-  let tokensMid = estimateTokens(out, opts?.divisor)
+  let tokensMid = estimateTokens(out, opts?.divisor, opts?.budget?.usage)
   if (tokensMid > usable) {
     for (const i of obsIdx) {
       if (stubSet.includes(i)) continue
       const m = out[i]
       if (!m || typeof m.content !== 'string' || m.content.length <= STAGE2_OBSERVATION_CHARS) continue
-      const cut = truncate(m.content, STAGE2_OBSERVATION_CHARS)
+      const cut = resultExcerpt(m.content, STAGE2_OBSERVATION_CHARS)
       // an observation cut by an earlier call is already at its cut form:
       // re-cutting gives the same text, which is not a shortened message
       if (cut === m.content) continue
@@ -237,7 +249,7 @@ export function compactMessages(
   }
 
   // 4. still above usable after stage 2 -> the loop ends the run
-  const tokensAfter = estimateTokens(out, opts?.divisor)
+  const tokensAfter = estimateTokens(out, opts?.divisor, opts?.budget?.usage)
   return { messages: out, compacted, tokensBefore, tokensAfter, overBudget: tokensAfter > usable }
 }
 

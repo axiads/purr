@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 55 audit, zone 2 (providers/streaming): the regression tests of the
  * confirmed findings of the row 55 providers audit.
@@ -34,6 +35,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'purr-audit2-'))
 const userDataDir = join(tmpRoot, 'userdata')
 mkdirSync(userDataDir, { recursive: true })
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

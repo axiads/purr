@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 55 (audit fixes, zone 4: UI state, setup wizard, runtime lifecycle).
  * Regression tests for the confirmed findings of AUDIT-4-lifecycle.md that
@@ -28,6 +29,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata', isPackaged: false }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -206,7 +208,7 @@ await check('Z4-F5: beforeunload flushes a pending persist; the quit waits for t
   assert.ok(/holdQuit\(\[settledWrites\(\)\], caps\.writesCapMs[,)]/.test(willQuit.slice(0, 1200)), 'the writes the closing windows flushed are not awaited')
   assert.ok(/async function settledWrites\(\): Promise<void> \{\s*await deps\.queuedWrites\(\)/.test(q), 'settledWrites does not wait for the queued writes')
   const store = src('src/main/domains/memory/internal/store.ts')
-  assert.ok(/export function pendingStoreWrites\(\): Promise<void> \{\s*return writeChain/.test(store), 'pendingStoreWrites is not the write chain')
+  assert.ok(/export function pendingStoreWrites\(\): Promise<void> \{\s*return settingsWriteChain\.then\(\(\) => writeChain\)/.test(store), 'pendingStoreWrites is not the write chain')
 })
 
 /* ================= Z4-F6: engines at quit ================= */

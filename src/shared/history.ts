@@ -8,6 +8,7 @@
    with authority: a `system` entry never survives sanitizeHistory.
    ============================================================ */
 import type { HistoryMessage } from './contracts/agent'
+import type { UserInstruction } from './checkpoint'
 import { truncate } from './truncate'
 import {
   scanArtifactFences, isIncompleteArtifact, artifactReferenceLine, artifactSizeText,
@@ -23,7 +24,7 @@ export const HISTORY_MAX_TOTAL_CHARS = 6000
 
 /* ---------------- row 58 part 1: caps that scale with the window ---------------- */
 
-/** chars per token for the cap arithmetic (the app's default speedDivisor) */
+/** Character sizing for history caps; token accounting uses contextPolicy. */
 export const HISTORY_CHARS_PER_TOKEN = 4
 /** per message: this share of the window (in chars), never below the floor */
 export const HISTORY_PER_MESSAGE_WINDOW_SHARE = 0.02
@@ -105,6 +106,8 @@ export type HistorySource =
           (max 3, as the loop returns them on its done event); buildHistory
           appends them as the `[documents read in this run: ...]` line after
           the answer and the files-written line. */
+      userInstructions?: UserInstruction[]
+      workingContext?: string
       docsRead?: { path: string; digest: string }[]
     }
   | { kind: 'result' }
@@ -129,7 +132,7 @@ export interface ArtifactContextEntry {
 
 /** One HistorySource reduced to its role and text (the plan 1.1 rules), or
     null when it is not conversation knowledge. */
-function sourceToEntry(m: HistorySource): HistoryMessage | null {
+export function sourceToEntry(m: HistorySource): HistoryMessage | null {
   if (!m || typeof m !== 'object') return null
   if (m.kind === 'text') {
     if (m.noModel === true) return null
@@ -138,13 +141,19 @@ function sourceToEntry(m: HistorySource): HistoryMessage | null {
     return { role: m.role === 'user' ? 'user' : 'assistant', content: text }
   }
   if (m.kind === 'run') {
-    if (m.status !== 'done') return null
+    const corrections = (Array.isArray(m.userInstructions) ? m.userInstructions : []).filter((item) => item && typeof item.text === 'string').map((item) => `User correction: ${item.text}`)
+    const continuity = [m.workingContext ?? '', ...corrections].filter(Boolean).join('\n')
+    if (m.status !== 'done') return continuity ? { role: 'assistant', content: `Interrupted work (inspect actual state before repeating an action):\n${continuity}` } : null
     const answer = typeof m.answer === 'string' ? m.answer : ''
-    if (!answer.trim()) return null
+    if (!answer.trim()) return continuity ? { role: 'assistant', content: continuity } : null
     // §2.5 item 2: a terminal non-fatal ending finishes the card as done with
     // the error text as the answer; that text is not conversation knowledge.
-    if (typeof m.error === 'string' && m.error.length > 0 && answer === m.error) return null
-    let content = answer
+    if (typeof m.error === 'string' && m.error.length > 0 && answer === m.error) return continuity ? { role: 'assistant', content: `Interrupted work:\n${continuity}` } : null
+    // a finished run's answer already carries its outcome: its checkpoint JSON
+    // would repeat the answer (artifact sources included, which the history
+    // replaces with reference lines) on every later turn; only the user's
+    // corrections travel with it
+    let content = [answer, ...corrections].filter(Boolean).join('\n')
     const paths = (Array.isArray(m.artifacts) ? m.artifacts : [])
       .map((a) => (a && typeof a.path === 'string' ? basename(a.path) : ''))
       .filter((p) => p.length > 0)

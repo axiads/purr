@@ -11,11 +11,13 @@
    colouring is highlight.ts, the icons are fileIcons.ts.
    ============================================================ */
 import { renderCodeTokens } from './highlight'
-import { fileIcon, fileIconSvg, folderIcon, treeChevronSvg } from './fileIcons'
+import { fileIcon, fileIconSvg, folderIcon, plainIconSvg, treeChevronSvg } from './fileIcons'
 import { shouldShowGeneratedNotice } from '../../shared/generatedFile'
 import { joinWorkRel } from '../../shared/attachPaths'
 import { detectLineEnding, toLf, withLineEnding, type LineEnding } from '../../shared/lineEndings'
-import { treeStatusGlyph, treeStatusSeverity } from '../../shared/scm'
+import { treeStatusGlyph, treeStatusSeverity, scmPathParts } from '../../shared/scm'
+import { findMatches } from '../../shared/find'
+import { parseLineNumber, lineStartOffset, lineLength } from '../../shared/goto'
 import { afterRunTarget, htmlPreviewServeId, isHtmlPreviewTab, parseProjectViewSessionId, relsAtOrUnder, tabWheelScrollLeft, type FolderAction, type FolderMenuItem } from '../../shared/layoutUx'
 // row 87 item 6: the html preview reuses the canvas's serving path (the
 // same purr-artifact: protocol, CSP and guards as the chat's html previews);
@@ -279,10 +281,154 @@ export function initExplorerEditor(h: ExplorerEditorHooks): void {
   wireDirtyConfirm()
 }
 
+/* owner 2026-12-18: the Explorer header's search icon opens a field that
+   finds files in the open project; main walks with the row 40 skip rules
+   (explorerSearchFiles) and this module ranks the hits into result rows. */
+let searchOpen = false
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+/** bumped by every search and by closing the field: an answer that comes back
+    after a newer query, a close or a session switch is dropped */
+let searchSeq = 0
+function setExplorerSearch(open: boolean): void {
+  searchOpen = open
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  searchSeq++
+  const row = $('#explorerSearchRow')
+  const input = $<HTMLInputElement>('#explorerSearchInput')
+  const results = $('#explorerSearchResults')
+  if (row) row.style.display = open ? '' : 'none'
+  if (!open) {
+    if (results) {
+      results.textContent = ''
+      results.style.display = 'none'
+    }
+    return
+  }
+  if (input) {
+    input.focus()
+    input.select()
+  }
+  void runExplorerSearch()
+}
+async function runExplorerSearch(): Promise<void> {
+  const h = hooks
+  const s = h?.getSession()
+  const input = $<HTMLInputElement>('#explorerSearchInput')
+  if (!h || !s?.workFolder || !input || !searchOpen) return
+  const seq = ++searchSeq
+  const query = input.value.trim()
+  if (query === '') {
+    renderExplorerSearchResults([], query)
+    return
+  }
+  let res: { matches: string[]; error: string | null }
+  try {
+    res = await api.explorer.search({ sessionId: s.id, query })
+  } catch {
+    if (seq === searchSeq) h.toast('The search failed.', '!')
+    return
+  }
+  if (seq !== searchSeq || !searchOpen || hooks?.getSession()?.id !== s.id) return
+  if (res.error) {
+    h.toast(res.error, '!')
+    return
+  }
+  renderExplorerSearchResults(res.matches, query)
+}
+/** owner 2026-12-18: the matched part of a result row is highlighted (VS
+    Code), so the owner sees at a glance why a file matched. */
+function appendWithHits(el: HTMLElement, text: string, query: string): void {
+  const q = query.toLowerCase()
+  const lower = text.toLowerCase()
+  let from = 0
+  let i = q === '' ? -1 : lower.indexOf(q)
+  while (i >= 0) {
+    if (i > from) el.appendChild(document.createTextNode(text.slice(from, i)))
+    const hit = document.createElement('span')
+    hit.className = 'ex-s-hit'
+    hit.textContent = text.slice(i, i + q.length)
+    el.appendChild(hit)
+    from = i + q.length
+    i = lower.indexOf(q, from)
+  }
+  if (from < text.length) el.appendChild(document.createTextNode(text.slice(from)))
+}
+function renderExplorerSearchResults(matches: string[], query: string): void {
+  const box = $('#explorerSearchResults')
+  if (!box) return
+  box.textContent = ''
+  if (matches.length === 0) {
+    box.style.display = 'none'
+    return
+  }
+  box.style.display = ''
+  for (const rel of matches.slice(0, 50)) {
+    const parts = scmPathParts(rel)
+    const row = document.createElement('button')
+    row.type = 'button'
+    row.className = 'ex-s-row'
+    row.dataset.rel = rel
+    const name = document.createElement('span')
+    appendWithHits(name, parts.name, query)
+    row.appendChild(name)
+    if (parts.dir !== '') {
+      const dir = document.createElement('span')
+      dir.className = 'ex-s-dir'
+      appendWithHits(dir, parts.dir, query)
+      row.appendChild(dir)
+    }
+    box.appendChild(row)
+  }
+}
+async function pickSearchResult(rel: string): Promise<void> {
+  setExplorerSearch(false)
+  await openEditorFile(rel)
+}
+
 function wireExplorerSection(): void {
   $('#btnExplorerRefresh')?.addEventListener('click', () => { void refreshExplorer() })
+  // owner 2026-12-18: the header's search icon toggles the file-search field
+  $('#btnExplorerSearch')?.addEventListener('click', () => setExplorerSearch(!searchOpen))
+  const searchInput = $<HTMLInputElement>('#explorerSearchInput')
+  searchInput?.addEventListener('input', () => {
+    if (searchTimer) clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => { void runExplorerSearch() }, 120)
+  })
+  searchInput?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      setExplorerSearch(false)
+      return
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      // Enter inside the debounce: the list still shows the previous query
+      if (searchTimer) {
+        clearTimeout(searchTimer)
+        searchTimer = null
+        void runExplorerSearch()
+        return
+      }
+      const first = $('#explorerSearchResults .ex-s-row') as HTMLElement | null
+      if (first?.dataset.rel) void pickSearchResult(first.dataset.rel)
+      else void runExplorerSearch()
+    }
+  })
+  $('#explorerSearchResults')?.addEventListener('click', (ev) => {
+    const row = (ev.target as HTMLElement).closest('.ex-s-row') as HTMLElement | null
+    if (!row?.dataset.rel) return
+    void pickSearchResult(row.dataset.rel)
+  })
   // row 47 part 6: the root row's menu and the empty state's Choose folder
   $('#btnExplorerChoose')?.addEventListener('click', () => { hooks?.folderAction('change') })
+  // owner 2026-12-18: the picker button carries the open-folder glyph
+  const chooseBtn = $<HTMLButtonElement>('#btnExplorerChoose')
+  if (chooseBtn && !chooseBtn.querySelector('svg')) {
+    chooseBtn.innerHTML = plainIconSvg(folderIcon(true), 12) + chooseBtn.innerHTML
+  }
   $('#btnExplorerRootMenu')?.addEventListener('click', (ev) => {
     ev.stopPropagation()
     const menu = $('#explorerFolderMenu')
@@ -359,6 +505,13 @@ function wireEditorSection(): void {
   $('#btnConflictKeep')?.addEventListener('click', () => { void resolveConflict('keep') })
   const findInput = $<HTMLInputElement>('#editorFindInput')
   findInput?.addEventListener('keydown', (ev) => {
+    // owner 2026-12-18: with the focus inside the field, the shortcut still
+    // toggles: a second Ctrl/Cmd+F closes the bar
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+      ev.preventDefault()
+      toggleFindBar(false)
+      return
+    }
     if (ev.key === 'Enter') {
       ev.preventDefault()
       findInFile(ev.shiftKey ? -1 : 1)
@@ -370,6 +523,24 @@ function wireEditorSection(): void {
   })
   $('#btnFindPrev')?.addEventListener('click', () => { findInFile(-1) })
   $('#btnFindNext')?.addEventListener('click', () => { findInFile(1) })
+  // owner 2026-12-18: the go-to-line bar opens on Ctrl/Cmd+G, Enter jumps
+  const goInput = $<HTMLInputElement>('#editorGoInput')
+  goInput?.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'g') {
+      ev.preventDefault()
+      toggleGoBar(false)
+      return
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      goToLine()
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      toggleGoBar(false)
+    }
+  })
 }
 
 function wireContextMenu(): void {
@@ -538,6 +709,8 @@ function isProjectView(s: ExplorerSession | null | undefined): boolean {
 export function explorerSyncSession(): void {
   if (!hooks) return
   const s = hooks.getSession()
+  // a result of the previous project never opens a path in this one
+  if (searchOpen) setExplorerSearch(false)
   explorerSyncSection()
   if (!s || !s.workFolder) {
     // review 1 F4: the leaving session's tabs stay in memory; nothing of
@@ -748,8 +921,9 @@ function renderTree(): void {
       btn.className = 'act primary'
       btn.id = 'btnExplorerRechoose'
       btn.type = 'button'
-      btn.style.cssText = 'padding:3px 9px;font-size:10.5px;margin-top:8px;'
-      btn.textContent = 'Choose folder'
+      btn.style.cssText = 'padding:3px 9px;font-size:10.5px;margin-top:8px;display:inline-flex;align-items:center;gap:5px;'
+      // owner 2026-12-18: the same open-folder glyph as the empty state's button
+      btn.innerHTML = plainIconSvg(folderIcon(true), 12) + 'Choose folder'
       btn.addEventListener('click', () => {
         void (async () => {
           await hooks?.chooseFolderAgain()
@@ -1250,23 +1424,6 @@ function renderTabs(): void {
     lastTabScrollRel = activeRel
     list.querySelector('.etab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }
-  renderBreadcrumb()
-}
-
-/** row 49 part 12: the breadcrumb under the strip - the active tab's path
-    with ' > ' separators (src > layouts > Base.astro), muted; hidden with no
-    tab. The file name appears once in the strip and once here. */
-function renderBreadcrumb(): void {
-  const bc = $('#editorBreadcrumb')
-  if (!bc) return
-  const tab = activeTab()
-  if (!tab) {
-    bc.style.display = 'none'
-    bc.textContent = ''
-    return
-  }
-  bc.style.display = ''
-  bc.textContent = tab.rel.split('/').join(' > ')
 }
 
 function renderEditorToolbar(): void {
@@ -1276,8 +1433,7 @@ function renderEditorToolbar(): void {
   const undo = $<HTMLButtonElement>('#btnEditorUndo')
   if (undo) undo.style.display = tab?.lastRunId ? '' : 'none'
   // row 49 parts 10/12: the title line and the Wrap toggle are gone; the
-  // breadcrumb under the strip follows the active tab
-  renderBreadcrumb()
+  // path breadcrumb under the strip is gone too (owner 2026-12-18)
 }
 
 /** row 49 part 10: the wrap state of the editor. Automatic by default:
@@ -1432,10 +1588,12 @@ function appendExtractedText(wrap: HTMLElement, tab: Tab, hintText: string | nul
 function pdfModeBar(tab: Tab, showText: boolean): HTMLElement {
   const bar = document.createElement('div')
   bar.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 12px;flex:none;'
-  const mk = (label: string, text: boolean): HTMLButtonElement => {
+  const mk = (label: string, text: boolean, ico = ''): HTMLButtonElement => {
     const b = document.createElement('button')
     b.type = 'button'
-    b.className = showText === text ? 'act primary' : 'act'
+    // owner 2026-12-18: the glyph rides on a CSS mask class (index.html),
+    // the same set the artifact buttons use
+    b.className = (showText === text ? 'act primary' : 'act') + (ico ? ` act-ico-${ico}` : '')
     b.id = text ? 'btnPdfText' : 'btnPdfPreview'
     b.style.cssText = 'padding:3px 9px;font-size:10.5px;'
     b.textContent = label
@@ -1447,7 +1605,7 @@ function pdfModeBar(tab: Tab, showText: boolean): HTMLElement {
     })
     return b
   }
-  bar.append(mk('Preview', false), mk('Text', true))
+  bar.append(mk('Preview', false, 'eye'), mk('Text', true))
   return bar
 }
 
@@ -1473,11 +1631,15 @@ function pdfFrame(tab: Tab): HTMLIFrameElement {
     Code is the default view; the switch is in memory only (tab.htmlPreview). */
 function htmlModeBar(tab: Tab, showPreview: boolean): HTMLElement {
   const bar = document.createElement('div')
-  bar.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 12px;flex:none;'
-  const mk = (label: string, preview: boolean): HTMLButtonElement => {
+  // owner 2026-12-18: the two buttons float at the top right over the code
+  // (and the preview), in a soft cluster with a shadow so they read on any
+  // line colour; #editorBody is position:relative for the anchor
+  bar.style.cssText = 'position:absolute;top:10px;right:14px;z-index:3;display:flex;align-items:center;gap:6px;background:var(--surface-2);padding:4px;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.35);'
+  const mk = (label: string, preview: boolean, ico = ''): HTMLButtonElement => {
     const b = document.createElement('button')
     b.type = 'button'
-    b.className = showPreview === preview ? 'act primary' : 'act'
+    // owner 2026-12-18: same glyph set as the artifact buttons
+    b.className = (showPreview === preview ? 'act primary' : 'act') + (ico ? ` act-ico-${ico}` : '')
     b.id = preview ? 'btnHtmlPreview' : 'btnHtmlCode'
     b.style.cssText = 'padding:3px 9px;font-size:10.5px;'
     b.textContent = label
@@ -1489,7 +1651,7 @@ function htmlModeBar(tab: Tab, showPreview: boolean): HTMLElement {
     })
     return b
   }
-  bar.append(mk('Code', false), mk('Preview', true))
+  bar.append(mk('Code', false, 'code'), mk('Preview', true, 'eye'))
   return bar
 }
 
@@ -1507,7 +1669,9 @@ function htmlPreviewBody(tab: Tab): HTMLElement {
   frame.id = 'editorHtmlFrame'
   frame.setAttribute('sandbox', 'allow-scripts')
   frame.title = `Preview of ${tab.name}`
-  frame.style.cssText = 'flex:1;min-height:0;width:100%;border:1px solid var(--border-2);border-radius:8px;background:var(--surface);'
+  // owner 2026-12-18: no border on the preview frame - the zone and the
+  // frame tone delimit it; the rounded corners stay
+  frame.style.cssText = 'flex:1;min-height:0;width:100%;border:0;border-radius:8px;background:var(--surface);'
   frame.dataset.artifactFrame = '1'
   wrap.appendChild(frame)
   const bar = document.createElement('div')
@@ -1647,7 +1811,14 @@ function buildTextEditor(body: HTMLElement, tab: Tab): void {
       }
       if (k === 'f') {
         ev.preventDefault()
-        toggleFindBar(true)
+        // owner 2026-12-18: the shortcut toggles, a second press closes the bar
+        toggleFindBar(!isFindBarOpen())
+        return
+      }
+      if (k === 'g') {
+        ev.preventDefault()
+        // owner 2026-12-18: Ctrl/Cmd+G jumps to a line number
+        toggleGoBar(!isGoBarOpen())
         return
       }
     }
@@ -1906,6 +2077,80 @@ function toggleFindBar(open: boolean): void {
   }
 }
 
+function isGoBarOpen(): boolean {
+  const bar = $('#editorGo')
+  return !!bar && bar.style.display !== 'none'
+}
+
+function toggleGoBar(open: boolean): void {
+  const bar = $('#editorGo')
+  if (!bar) return
+  bar.style.display = open ? '' : 'none'
+  if (!open) {
+    const hint = $('#editorGoHint')
+    if (hint) hint.textContent = ''
+    $<HTMLTextAreaElement>('#editorTa')?.focus()
+    return
+  }
+  const input = $<HTMLInputElement>('#editorGoInput')
+  if (input) {
+    input.value = ''
+    input.focus()
+  }
+}
+
+/** The top of the text at `offset` inside the textarea's content, measured on
+    a hidden copy laid out like it: with wrap on, a logical line can take many
+    visual rows, so line number x line height lands far above the target. */
+function textTopAt(ta: HTMLTextAreaElement, offset: number): number {
+  const cs = getComputedStyle(ta)
+  const lh = parseFloat(cs.lineHeight) || 17
+  if (cs.whiteSpace === 'pre' || ta.getAttribute('wrap') === 'off') {
+    return (ta.value.slice(0, offset).split('\n').length - 1) * lh
+  }
+  const m = document.createElement('div')
+  const st = m.style
+  for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'tabSize', 'paddingLeft', 'paddingRight', 'wordBreak', 'overflowWrap'] as const) st[k] = cs[k]
+  st.whiteSpace = 'pre-wrap'
+  st.boxSizing = 'border-box'
+  st.width = `${ta.clientWidth}px`
+  st.position = 'absolute'
+  st.visibility = 'hidden'
+  st.left = '-100000px'
+  st.top = '0'
+  m.textContent = ta.value.slice(0, offset)
+  const mark = document.createElement('span')
+  mark.textContent = '\u200b'
+  m.appendChild(mark)
+  document.body.appendChild(m)
+  const top = mark.offsetTop
+  m.remove()
+  return top
+}
+
+// owner 2026-12-18: Ctrl/Cmd+G jumps to a line: the number clamps to the file,
+// the line is selected and scrolled into view; a bad input keeps the bar open
+// with a hint instead of jumping somewhere wrong
+function goToLine(): void {
+  const ta = $<HTMLTextAreaElement>('#editorTa')
+  const input = $<HTMLInputElement>('#editorGoInput')
+  const hint = $('#editorGoHint')
+  if (!ta || !input) return
+  const lines = ta.value.split('\n').length
+  const target = parseLineNumber(input.value, lines)
+  if (target === null) {
+    if (hint) hint.textContent = 'Enter a line number'
+    return
+  }
+  const offset = lineStartOffset(ta.value, target)
+  ta.setSelectionRange(offset, offset + lineLength(ta.value, target))
+  if (hint) hint.textContent = ''
+  toggleGoBar(false)
+  ta.focus()
+  ta.scrollTop = Math.max(0, textTopAt(ta, offset) - ta.clientHeight / 3)
+  syncEditorScroll()
+}
+
 function findInFile(dir: 1 | -1): void {
   const ta = $<HTMLTextAreaElement>('#editorTa')
   const input = $<HTMLInputElement>('#editorFindInput')
@@ -1917,24 +2162,22 @@ function findInFile(dir: 1 | -1): void {
     return
   }
   const value = ta.value
-  const matches = value.split(q).length - 1
-  let idx: number
-  if (dir === 1) {
-    idx = value.indexOf(q, ta.selectionEnd)
-    if (idx === -1) idx = value.indexOf(q) // wrap around
-  } else {
-    idx = value.lastIndexOf(q, Math.max(0, ta.selectionStart - 1))
-    if (idx === -1) idx = value.lastIndexOf(q)
-  }
+  // owner 2026-12-18: case-insensitive, every match listed once (the owner
+  // searched 'germania' for the 'Germania' in a file and got 'No matches')
+  const matches = findMatches(value, q)
   if (count) {
-    count.textContent = matches === 0 ? 'No matches' : `${matches} match${matches === 1 ? '' : 'es'}`
+    count.textContent = matches.length === 0 ? 'No matches' : `${matches.length} match${matches.length === 1 ? '' : 'es'}`
   }
-  if (idx === -1) return
+  if (matches.length === 0) return
+  const pick = dir === 1
+    ? matches.find((m) => m.start >= ta.selectionEnd) ?? matches[0] // wrap around
+    : (() => {
+        const before = matches.filter((m) => m.start < ta.selectionStart)
+        return before.length ? before[before.length - 1] : matches[matches.length - 1]
+      })()
   ta.focus()
-  ta.setSelectionRange(idx, idx + q.length)
+  ta.setSelectionRange(pick.start, pick.end)
   // scroll the match towards the middle of the view
-  const line = value.slice(0, idx).split('\n').length - 1
-  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 17
-  ta.scrollTop = Math.max(0, line * lh - ta.clientHeight / 2)
+  ta.scrollTop = Math.max(0, textTopAt(ta, pick.start) - ta.clientHeight / 2)
   syncEditorScroll()
 }

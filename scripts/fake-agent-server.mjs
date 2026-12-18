@@ -78,8 +78,13 @@ const CORRECTIVE_MARKER = 'not a single valid JSON object';
 // system message; the .mjs fake cannot import the .ts module, so the branch is
 // keyed off the prompt's first line. It answers a fixed plain-text summary (the
 // request is already recorded in requestLog, so the check can read it).
-const SUMMARY_PROMPT_MARKER = 'Summarize the material below for your own later use.';
-const FIXED_SUMMARY = 'V24-SUMMARY-TEXT the goal, the decisions and the learned facts are kept as bullets.';
+// the summary prompt became a coding checkpoint with fixed sections
+// (src/shared/summary.ts SUMMARY_PROMPT); cleanSummary refuses an answer
+// without them, so the fixed answer carries them around the marker text
+/** the turn counters of the long scripted runs (scriptedTurn below) */
+const scriptedTurns = new Map();
+const SUMMARY_PROMPT_MARKER = 'Write a coding checkpoint of the transcript below.';
+const FIXED_SUMMARY = ['## GOAL', '- V24-SUMMARY-TEXT the goal, the decisions and the learned facts are kept as bullets.', '## COMPLETED', '- none', '## PENDING', '- none', '## CURRENT_STATE', '- summarized', '## NEXT_STEP', '- continue', '## FILES', '- none', '## CHECKS', '- none', '## DECISIONS', '- none'].join('\n');
 // row 39: the harness passes a per-run file (PURR_AGENT_REQUEST_FILE) so two
 // concurrent runs never clobber each other's recording; the legacy /tmp path
 // stays the default for manual runs.
@@ -115,12 +120,26 @@ function decide(messages) {
   // prompt, so the scripted turns keep their place).
   const isScenarioPrompt = (m) => m.role === 'user'
     && !String(m.content ?? '').startsWith('OBSERVATION from')
-    && !String(m.content ?? '').startsWith('User note while the task runs');
+    && !String(m.content ?? '').startsWith('User note while the task runs')
+    // the continuity note after replayed earlier tool results (loop.ts)
+    && !String(m.content ?? '').startsWith('[Continuation request]');
   let promptIdx = -1;
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (isScenarioPrompt(msgs[i])) { promptIdx = i; break; }
   }
-  let prompt = promptIdx >= 0 ? String(msgs[promptIdx].content ?? '') : '';
+  // the protected prompt carries, after the request itself, the session's
+  // earlier requests (verbatim) and the previous run's checkpoint: the
+  // scenario marker is read from the current request only, or an earlier
+  // scenario of the same session would answer
+  const ownRequest = (text) => {
+    let out = text;
+    for (const cut of ['\n\nEarlier user requests and corrections', '\n\nPrevious work checkpoint', '\n\nEarlier checkpoint (']) {
+      const at = out.indexOf(cut);
+      if (at >= 0) out = out.slice(0, at);
+    }
+    return out;
+  };
+  let prompt = promptIdx >= 0 ? ownRequest(String(msgs[promptIdx].content ?? '')) : '';
   // row 09 (V20): the loop's VERIFY FIRST nudge is itself a user message that
   // does not start with `OBSERVATION from`, so after a nudge it becomes the
   // "current prompt". When it does, the scenario marker is looked for in the
@@ -133,12 +152,24 @@ function decide(messages) {
         // the original prompt, so the scripted turns do not restart at the
         // nudge (they would answer write_report again)
         promptIdx = i;
-        prompt = String(msgs[i].content ?? '');
+        prompt = ownRequest(String(msgs[i].content ?? ''));
         break;
       }
     }
   }
-  const assistantTurns = msgs.slice(promptIdx + 1).filter((m) => m.role === 'assistant').length;
+  // replayed earlier tool calls sit before the continuation note: the turns
+  // of THIS run are the ones after it
+  const contIdx = msgs.findIndex((m, i) => i > promptIdx && m.role === 'user' && String(m.content ?? '').startsWith('[Continuation request]'));
+  const assistantTurns = msgs.slice((contIdx >= 0 ? contIdx : promptIdx) + 1).filter((m) => m.role === 'assistant').length;
+  // Long scripted runs: the run checkpoint folds older call/result pairs away,
+  // so assistantTurns shrinks after a compaction. These scenarios count their
+  // own turns, reset on the run's first request (no assistant turn yet).
+  const scriptedTurn = (key) => {
+    if (assistantTurns === 0) scriptedTurns.set(key, 0);
+    const turn = scriptedTurns.get(key) ?? assistantTurns;
+    scriptedTurns.set(key, turn + 1);
+    return turn;
+  };
   const last = msgs[msgs.length - 1];
   const corrective = last?.role === 'system' && String(last.content ?? '').includes(CORRECTIVE_MARKER);
   const lastObservation = [...msgs].reverse().find((m) => m.role === 'user' && String(m.content ?? '').startsWith('OBSERVATION'));
@@ -308,8 +339,11 @@ function decide(messages) {
     // row 08 V18: five read_document calls on the v18 fixture files (about
     // 3000 chars each), one per turn, then the answer. The check reads the
     // sixth request: the fake server records every request now.
+    // The run checkpoint folds older call/result pairs away, so the turn is
+    // counted here (per run, reset with /reset-log), not from the messages.
     const files = ['v18-1.txt', 'v18-2.txt', 'v18-3.txt', 'v18-4.txt', 'v18-5.txt'];
-    if (assistantTurns < files.length) return JSON.stringify({ tool: 'read_document', args: { path: files[assistantTurns] } });
+    const turn = scriptedTurn('v18');
+    if (turn < files.length) return JSON.stringify({ tool: 'read_document', args: { path: files[turn] } });
     return JSON.stringify({ answer: 'Done. I read all five v18 files; each one is filler of about 3000 characters.' });
   }
   if (prompt.includes('agent-plan-v19')) {
@@ -589,20 +623,21 @@ function decide(messages) {
   /* Row 48 (agent-core): the four new scenarios. No earlier marker is a
      substring of 'agent-*-v48' and vice versa; each ends with its answer. */
   if (prompt.includes('agent-many-v48')) {
+    const turn = scriptedTurn('many-v48');
     // part 8 (R47): a plan of three steps (update_plan), then TWENTY
     // distinct read_file calls (the paths differ so the repetition guard
     // never trips), then the answer. The card must show ONE collapsed
     // summary line and, expanded, twenty rows; the stepper carries the
     // plan steps only (tool calls are not stepper items).
-    if (assistantTurns === 0) {
+    if (turn === 0) {
       return JSON.stringify({ tool: 'update_plan', args: { steps: [
         { id: 'p1', label: 'Read the twenty files', status: 'running' },
         { id: 'p2', label: 'Summarise', status: 'pending' },
         { id: 'p3', label: 'Answer', status: 'pending' },
       ] } });
     }
-    if (assistantTurns <= 20) {
-      const n = String(assistantTurns).padStart(2, '0');
+    if (turn <= 20) {
+      const n = String(turn).padStart(2, '0');
       return JSON.stringify({ tool: 'read_file', args: { path: `f${n}.txt` } });
     }
     return JSON.stringify({ answer: 'Done. I read the twenty files.' });

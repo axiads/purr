@@ -131,6 +131,9 @@ export type TurnDecision =
  * retry fires.
  */
 export function decideTurn(state: TurnState, allowedTools: AllowedToolName[], tokens: TurnTokens = {}): TurnDecision {
+  // Do not silently discard a model's surplus native calls. The corrective
+  // retry asks for the supported one-call-per-turn format.
+  if (state.toolCalls.length > 1) return { kind: 'invalid' }
   const parsed = parseAgentReplyWithProse(state.text, allowedTools)
   const native = state.toolCalls[0]
   // row 52: a JSON call in the content still wins; otherwise a native call

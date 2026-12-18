@@ -3,7 +3,7 @@
    (src/renderer/src/sourceControl.ts). Pure module: one definition for one
    piece of logic. */
 
-import type { ScmChange } from './contracts/types'
+import type { ScmChange, ScmCommit } from './contracts/types'
 
 /** Splits the raw status changes into the panel's three groups. A file with
     both staged and unstaged edits ('MM') appears in staged AND unstaged,
@@ -100,4 +100,73 @@ export function scmPathParts(rel: string): { name: string; dir: string } {
   const r = rel.endsWith('/') ? rel.slice(0, -1) : rel
   const i = r.lastIndexOf('/')
   return i >= 0 ? { name: r.slice(i + 1), dir: r.slice(0, i) } : { name: r, dir: '' }
+}
+
+/** owner 2026-12-18 (VS Code-style graph): the PURE parser of
+    `git log --pretty=format:%H%x1f%an%x1f%s` lines. The unit separator can
+    not appear in a subject, so the third field and everything after it is
+    the subject; malformed lines are skipped. */
+export function parseScmLogLines(out: string): Array<{ hash: string; author: string; subject: string }> {
+  const rows: Array<{ hash: string; author: string; subject: string }> = []
+  for (const line of out.split('\n')) {
+    if (line.trim() === '') continue
+    const parts = line.split('\x1f')
+    if (parts.length < 3 || parts[0] === '') continue
+    rows.push({ hash: parts[0], author: parts[1], subject: parts.slice(2).join('\x1f') })
+  }
+  return rows
+}
+
+/** The PURE parser of `git for-each-ref --format=%(refname)%09%(objectname)`
+    output: the short ref names per object hash. Heads, remote heads and tags
+    keep git's refname order (heads before remotes before tags); the
+    '<remote>/HEAD' pseudo-refs are skipped. */
+export function parseScmRefs(out: string): Map<string, string[]> {
+  const byHash = new Map<string, string[]>()
+  for (const line of out.split('\n')) {
+    if (line.trim() === '') continue
+    const tab = line.indexOf('\t')
+    if (tab < 0) continue
+    const ref = line.slice(0, tab)
+    // an annotated tag names its tag object; the third column (%(*objectname),
+    // empty for anything else) is the commit it points at
+    const [object = '', peeled = ''] = line.slice(tab + 1).split('\t').map((h) => h.trim())
+    const hash = peeled !== '' ? peeled : object
+    if (hash === '' || ref === '' || ref.endsWith('/HEAD')) continue
+    let short = ''
+    if (ref.startsWith('refs/heads/')) short = ref.slice('refs/heads/'.length)
+    else if (ref.startsWith('refs/remotes/')) short = ref.slice('refs/remotes/'.length)
+    else if (ref.startsWith('refs/tags/')) short = ref.slice('refs/tags/'.length)
+    else continue
+    const list = byHash.get(hash) ?? []
+    list.push(short)
+    byHash.set(hash, list)
+  }
+  return byHash
+}
+
+/** One Graph row of the panel: a commit, or the 'Outgoing Changes' head row. */
+export type ScmGraphRow =
+  | { kind: 'commit'; commit: ScmCommit }
+  | { kind: 'head'; label: string; branch: string }
+
+/** The Graph rows (owner 2026-12-18, VS Code style): the commits in log
+    order; before the first outgoing commit an 'Outgoing Changes' head row
+    naming the branch, only when an upstream exists and the branch is ahead
+    of it (the same counts the repo row shows). */
+export function scmGraphRows(
+  commits: readonly ScmCommit[],
+  opts: { ahead: number | null; upstream: boolean; branch: string },
+): ScmGraphRow[] {
+  const rows: ScmGraphRow[] = []
+  const hasOutgoing = opts.upstream && (opts.ahead ?? 0) > 0 && commits.some((c) => c.outgoing)
+  let placed = false
+  for (const c of commits) {
+    if (hasOutgoing && !placed && c.outgoing) {
+      rows.push({ kind: 'head', label: 'Outgoing Changes', branch: opts.branch })
+      placed = true
+    }
+    rows.push({ kind: 'commit', commit: c })
+  }
+  return rows
 }

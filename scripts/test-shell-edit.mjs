@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit tests for row 05 (shell-edit): run_shell and edit_file through
  * executeTool, exactly as the loop calls them. tools.ts pulls in files.ts,
@@ -21,6 +22,7 @@ const scriptDir = fileURLToPath(new URL('.', import.meta.url))
 /* electron stub: only for the tools.ts -> files.ts module-level import
    (dialog / BrowserWindow); the tests never call them. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -311,7 +313,9 @@ await check('S3: run_shell runs a tokenized command and reports the exit code', 
   // positive control: a non-zero exit is still an observation (ok:true), not
   // a tool failure
   const nz = await executeTool(call('run_shell', { command: `${NODE} -e "process.exit(3)"` }), ctxFor(dir))
-  assert.equal(nz.ok, true)
+  assert.equal(nz.ok, false)
+  assert.equal(nz.executed, true)
+  assert.equal(nz.exitCode, 3)
   assert.ok(nz.observation.includes('exited with code 3'), nz.observation)
   await fs.rm(dir, { recursive: true, force: true })
 })
@@ -442,7 +446,7 @@ await check('U2: run_shell marks shellRan when the command was spawned, whatever
     // a command that exits non-zero still ran: it marks the run
     const cp = new RunCheckpoint(dir, 'run-00000000-0000-0000-0000-000000000002')
     const r = await executeTool(call('run_shell', { command: `${NODE} -e "process.exit(3)"` }), ctxFor(dir), cp)
-    assert.equal(r.ok, true, `expected ok, got: ${r.observation}`)
+    assert.equal(r.ok, false, `expected a failed command result, got: ${r.observation}`)
     assert.ok(r.observation.includes('exited with code 3'), r.observation)
     assert.equal(cp.didRunShell, true, 'a spawned command must mark shellRan whatever its exit code')
     // a refused .purr argv: refused BEFORE any spawn, so nothing is marked

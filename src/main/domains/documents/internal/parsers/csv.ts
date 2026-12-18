@@ -10,7 +10,7 @@ const CANDIDATES = [',', ';', '\t'] as const
  * pe primele 20 de linii. Egalitate -> ordinea din CANDIDATES.
  */
 export function detectCsvSeparator(text: string): string {
-  const lines = text.split(/\r\n|\r|\n/).slice(0, 20)
+  const lines = text.split(/\r\n|\r|\n/, 20)
   let best: string = CANDIDATES[0]
   let bestCount = -1
   for (const cand of CANDIDATES) {

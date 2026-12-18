@@ -4,7 +4,7 @@
  * din src/shared/types.ts. sandbox = true in fereastra principala.
  */
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
-import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview, ModelDeletePlan, EngineLiveStats } from '../shared/contracts/types'
+import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmLog, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview, ModelDeletePlan, EngineLiveStats } from '../shared/contracts/types'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView } from '../shared/contracts/agent'
 import type { UpdateStatus } from '../shared/updateCheck'
 
@@ -226,6 +226,8 @@ const api: PurrApi = {
       ipcRenderer.invoke('explorer:count', req) as Promise<{ count: number | null; more: boolean }>,
     read: (req: { sessionId: string; rel: string }) =>
       ipcRenderer.invoke('explorer:read', req) as Promise<ExplorerReadResult>,
+    search: (req: { sessionId: string; query: string }) =>
+      ipcRenderer.invoke('explorer:search', req) as Promise<{ matches: string[]; error: string | null }>,
     save: (req: { sessionId: string; rel: string; content: string }) =>
       ipcRenderer.invoke('explorer:save', req) as Promise<ExplorerSaveResult>,
     gitStatus: (req: { sessionId: string }) =>
@@ -274,6 +276,9 @@ const api: PurrApi = {
       ipcRenderer.invoke('scm:push', req) as Promise<ScmResult>,
     pull: (req: { sessionId: string }) =>
       ipcRenderer.invoke('scm:pull', req) as Promise<ScmResult>,
+    // owner 2026-12-18: the VS Code-style graph (commits, refs, outgoing)
+    log: (req: { sessionId: string }) =>
+      ipcRenderer.invoke('scm:log', req) as Promise<ScmLog | null>,
   },
   projects: {
     list: () => ipcRenderer.invoke('projects:list') as Promise<Project[]>,
@@ -295,7 +300,8 @@ const api: PurrApi = {
   session: {
     // row 29: the session-summary channel; main owns the decision and the
     // model call, the renderer only forwards the intent
-    compact: (req: { sessionId: string; upTo: number; manual: boolean }) =>
+    cancelCompact: (requestId: string) => ipcRenderer.invoke('session:cancel-compact', requestId) as Promise<boolean>,
+    compact: (req: { sessionId: string; upTo: number; manual: boolean; requestId?: string }) =>
       ipcRenderer.invoke('session:compact', req) as Promise<SessionCompactResult>,
   },
   setup: {

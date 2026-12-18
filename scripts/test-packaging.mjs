@@ -239,7 +239,7 @@ function readmeM5eIssues(text) {
   if (!text.includes('V31-V35')) issues.push('README lacks the M5E V31-V35 runtime checks');
   if (!text.includes('fake-setup-server.mjs')) issues.push('runtime section lacks fake-setup-server.mjs');
   // Architecture: the setup module
-  if (!text.includes('src/main/setup/')) issues.push('architecture block lacks src/main/setup/');
+  if (!text.includes('src/main/domains/setup/internal/')) issues.push('architecture block lacks src/main/domains/setup/internal/');
   // Privacy: the user-started downloads from the allowlisted sources
   if (!text.includes('allowlisted sources')) issues.push('privacy section lacks the setup-download exception');
   // Review 1 (row 22): the downloads the engines' own tools make are outside purr's allowlist and

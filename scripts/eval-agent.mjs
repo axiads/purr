@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 52 (agent-quality): a MANUAL evaluation of the one agent against a
  * real model. NOT a gate: it needs a live OpenAI-compatible server and a
@@ -62,6 +63,7 @@ process.env.PURR_TEST_HIDDEN = '1'
 process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-eval', isPackaged: false, getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -102,7 +104,7 @@ registerHooks({
   },
 })
 
-const { SCHEMA_VERSION, loadState } = await import('../src/main/domains/memory/internal/store.ts')
+const { SCHEMA_VERSION, loadState, recordApprovals } = await import('../src/main/domains/memory/internal/store.ts')
 const loop = await import('../src/main/domains/agent-runtime/internal/loop.ts')
 const { startChat } = await import('../src/main/domains/providers/internal/detect.ts')
 const { applyChatSummary } = await import('../src/main/domains/agent-runtime/internal/sessionCompact.ts')
@@ -409,8 +411,10 @@ async function runChat(sc) {
   return { answer, turns: transcript, tools: [], changed: [], files: {} }
 }
 
-function runAgentOnce(session, prompt, filePaths, history) {
+async function runAgentOnce(session, prompt, filePaths, history) {
   writeState(session)
+  await loadState()
+  await recordApprovals({ roots: session.workFolder ? [session.workFolder] : [], files: filePaths })
   return new Promise((res) => {
     const events = []
     const tools = []

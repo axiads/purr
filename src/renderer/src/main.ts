@@ -27,7 +27,7 @@ import type { Session } from './domains/workspace'
 // row 43 (explorer-editor) + row 45 part 4: the explorer tree, the internal
 // editor and the source-control panel (standalone modules of the workspace)
 import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSection, initSearch } from './domains/workspace'
-import { initTrajectory } from './domains/chat'
+import { initTrajectory, rightTab, setRightTab } from './domains/chat'
 import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel, bootEngines } from './domains/providers'
 import { syncPermUI, syncThinkUI, renderMessages, renderActiveFiles, updateSendState, renderProcesses, scheduleComposerMeter, renderReasonMenu, setStopUi, startProcessesPoll } from './domains/chat'
 import { leaveExpandedCanvas, renderArtifactsList, setRightView, canvasViewOpen, canvasExpanded, applyCanvasViewport } from './domains/canvas'
@@ -142,6 +142,10 @@ async function boot(): Promise<void> {
     toast,
     isRightViewOpen: () => canvasViewOpen,
     flushPersist,
+    // owner 2026-12-18: source control is its own right-panel tab; the tab
+    // bar lives in the chat domain
+    getRightTab: () => rightTab(),
+    setRightTab: (tab) => setRightTab(tab),
   })
   // row 34 (A4): the persisted right-panel width and its drag handle
   applyRightPanelWidth(settings.rightPanelWidth)
@@ -159,13 +163,6 @@ async function boot(): Promise<void> {
   // handle, the persisted leftPanelWidth is ignored); row 49 part 13: the
   // chat dock's width starts from the persisted setting
   setChatDockWidth(settings.chatDockWidth ?? null)
-  // row 42 part 9: the sidebar version label, filled from app.getVersion()
-  // through the preload; no hardcoded version stays in index.html
-  try {
-    const v = await api.app.version()
-    const lab = $('#brandVersion')
-    if (lab && typeof v === 'string' && v.trim()) lab.textContent = `v${v.trim()}`
-  } catch { /* the label stays empty rather than show a wrong version */ }
   // row 02: projects are owned by main; the sidebar groups read its cache
   try {
     setProjects(await api.projects.list())

@@ -120,3 +120,12 @@ remember in later sessions ("don't remember" or "do you remember" do not count).
 - A **project** is a folder on your computer. Sessions in a project work in that folder and
   appear under its name in the sidebar; the others are under **General**. See
   [Coding agent](coding-agent.md#projects).
+
+## Long conversations
+
+A long conversation opens with its latest 40 messages. Scroll toward the top to load earlier
+messages, or click **Show earlier messages**. Earlier messages appear in batches while your
+reading position stays in place. All messages remain saved; this changes only what is displayed.
+A conversation summary stays accessible above the loaded messages, and moves to its original
+position as earlier history loads. To search older text with a browser-style page search,
+load those earlier batches first.

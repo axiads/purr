@@ -85,6 +85,16 @@ export interface Project {
   createdAt: number
 }
 
+/** owner 2026-12-18: the window geometry purr remembers between starts. */
+export interface WindowBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+  /** true when the window was closed maximized; the next start maximizes */
+  maximized: boolean
+}
+
 export interface PersistedState {
   version: number
   theme: 'dark' | 'light'
@@ -101,6 +111,9 @@ export interface PersistedState {
       active project (click on a project header); null or absent = none.
       Persisted across restarts through store:save like the rest of the state. */
   activeProjectId?: string | null
+  /** owner 2026-12-18: the last window geometry (main-owned, like the
+      settings): restored at the next start so a resized window stays resized. */
+  windowBounds?: WindowBounds | null
   /** migrarile aplicate acestui fisier, ex: ['v1-to-v2'] */
   migrations?: string[]
   /** row 59 part 2: main's approval record (folders and files the user
@@ -185,6 +198,27 @@ export interface ScmStatus {
 }
 
 export type ScmDiffMode = 'staged' | 'unstaged' | 'untracked'
+
+/** owner 2026-12-18 (VS Code-style graph): one commit of the SCM panel's
+    Graph section: the short ref names pointing at it (local branches, remote
+    heads, tags) and whether the upstream does not have it yet. */
+export interface ScmCommit {
+  hash: string
+  short: string
+  author: string
+  subject: string
+  refs: string[]
+  outgoing: boolean
+}
+
+/** The Graph section's payload: the last SCM_LOG_LIMIT commits of the work
+    folder, HEAD first; head is null in a repository without commits. */
+export interface ScmLog {
+  available: boolean
+  gitMissing?: boolean
+  head: string | null
+  commits: ScmCommit[]
+}
 
 export interface ScmResult {
   ok: boolean
@@ -300,6 +334,7 @@ export interface PurrApi {
         (the Explorer offers Choose folder) */
     list(req: { sessionId: string; rel: string }): Promise<{ entries: ExplorerEntry[]; error: string | null; needsFolder?: boolean }>
     read(req: { sessionId: string; rel: string }): Promise<ExplorerReadResult>
+    search(req: { sessionId: string; query: string }): Promise<{ matches: string[]; error: string | null }>
     save(req: { sessionId: string; rel: string; content: string }): Promise<ExplorerSaveResult>
     /** null = skipped (git missing, not a repository, or timeout) */
     gitStatus(req: { sessionId: string }): Promise<{ available: boolean; changes: GitChange[] } | null>
@@ -338,6 +373,8 @@ export interface PurrApi {
     commit(req: { sessionId: string; message: string }): Promise<ScmResult>
     push(req: { sessionId: string }): Promise<ScmResult>
     pull(req: { sessionId: string }): Promise<ScmResult>
+    /** owner 2026-12-18: the VS Code-style graph (null = no work folder) */
+    log(req: { sessionId: string }): Promise<ScmLog | null>
   }
   /** Row 24 (canvas): the renderer registers the current session's artifact
       versions for serving; main replaces its map whole (so a session switch
@@ -453,7 +490,8 @@ export interface PurrApi {
   session: {
     /** upTo = indexul promptului curent in session.messages, sau lungimea
         pentru butonul Compact; manual = apelul de buton (fara prag) */
-    compact(req: { sessionId: string; upTo: number; manual: boolean }): Promise<SessionCompactResult>
+    cancelCompact(requestId: string): Promise<boolean>
+    compact(req: { sessionId: string; upTo: number; manual: boolean; requestId?: string }): Promise<SessionCompactResult>
   },
   /** Wizard-ul de instalare (row 17, plan §2.2): probe/recommend/catalog;
       row 19: install/download/start/stop/remove/cancel + push-ul de progres. */

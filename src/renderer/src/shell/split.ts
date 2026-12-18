@@ -115,10 +115,10 @@ export function applySplitLayout(): void {
   divider.style.width = stacked ? '' : `${SPLIT_DIVIDER_PX}px`
   divider.style.height = stacked ? `${SPLIT_DIVIDER_PX}px` : ''
   divider.style.cursor = stacked ? 'row-resize' : 'col-resize'
-  // row 56 part 6: the line sits on the editor's side of the divider
+  // owner 2026-12-18: the split divider draws no line anymore
   divider.style.borderLeft = ''
-  divider.style.borderRight = stacked ? '' : '1px solid var(--border)'
-  divider.style.borderTop = stacked ? '1px solid var(--border)' : ''
+  divider.style.borderRight = ''
+  divider.style.borderTop = ''
 }
 
 export function openEditorView(): void {

@@ -22,10 +22,11 @@ import {
   trashExplorerPath,
 } from './explorer'
 import { UnapprovedFolderError, loadState, protectedFolders } from '../../memory/index'
+import { isProtectedPath, protectedBelowRoot } from '../../safety/index'
 import { requireApprovedFolder } from './approvalActions'
 import { parseProjectViewSessionId } from '../../../../shared/layoutUx'
 import { effectiveWorkFolder } from '../../../../shared/uxFixes'
-import { walkTree } from './codeTools'
+import { walkTree, explorerSearchFiles } from './codeTools'
 import { assertReadAllowed } from './readAccess'
 import { pdfViewUrl } from '../../../../shared/pdfView'
 import { ALLOWED_EXTENSIONS } from './files'
@@ -99,6 +100,22 @@ export function regExplorer(): void {
       return { count: files, more: walk.more > 0 }
     } catch {
       return { count: null, more: false }
+    }
+  })
+
+  // owner 2026-12-18: the Explorer header's file search - main walks with
+  // the row 40 skip rules; the renderer only sends the query
+  ipcMain.handle('explorer:search', async (_ev, req: unknown): Promise<{ matches: string[]; error: string | null }> => {
+    try {
+      const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
+      const workFolder = await workFolderForSession(r.sessionId)
+      if (workFolder === null) return { matches: [], error: 'This session has no work folder.' }
+      const below = protectedBelowRoot(workFolder, protectedFolders())
+      const matches = await explorerSearchFiles(workFolder, str(r.query), below.length > 0 ? (full) => isProtectedPath(full, below) : undefined)
+      return { matches, error: null }
+    } catch (e) {
+      if (e instanceof UnapprovedFolderError) return { matches: [], error: e.message }
+      return { matches: [], error: e instanceof Error ? e.message : 'The search failed.' }
     }
   })
 

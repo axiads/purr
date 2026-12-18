@@ -20,9 +20,9 @@ export interface Settings {
   endpoints: ProviderInfo[]
   /** model preselectat cand utilizatorul nu a ales nimic (numele modelului) */
   defaultModel: string | null
-  /** tokeni rezervati pentru system + output in bugetul de context (plan: 1024) */
+  /** @deprecated Retained for old profiles; runtime uses automatic context safety. */
   contextReserveTokens: number
-  /** impartitor pentru estimarea chars -> tokeni (plan: 4, vezi riscul CJK) */
+  /** @deprecated Retained for old profiles; runtime uses the shared token estimator. */
   speedDivisor: number
   /** Row 58 part 2: legacy mirror of permMode (true exactly when permMode is
    *  'ask'); kept so older readers and writers still work. A writer that

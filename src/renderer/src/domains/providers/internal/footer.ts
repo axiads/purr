@@ -4,7 +4,8 @@ import { footerPill } from '../../../../../shared/uxFixes'
 import { engine, knownProviders, requestHealth, setupViewRef } from './state'
 import { settings, $, esc, emit } from '../../../shell'
 import { vramUsedGb, selectedModel } from './engine'
-import { isLoopbackConnection, refreshServerInfo } from './serverInfo'
+import { isLoopbackConnection, refreshServerInfo, providerIsLocal } from './serverInfo'
+import { LOCAL_GROUP_ICON, CLOUD_GROUP_ICON } from './groupIcons'
 import { pop } from './popovers'
 import { ctlPill, renderEngineCtl } from './engineControl'
 /** Row 50 (owner addition 7): the footer pill's view of the active provider. */
@@ -43,8 +44,19 @@ export function renderEngine(): void {
   // its state ('Local · Ollama · qwen3:8b', 'Basalt qwen4'), from the probe
   // AND the real request results; never 'Offline' while a model answers
   const pill = pillView(sel)
-  $('#engineDot').className = 'dot' + (pill.state === 'none' || pill.state === 'offline' ? ' off' : (engine.reconnecting ? ' wait' : (pill.state === 'answering' ? ' run' : '')))
-  $('#modelPillText').innerHTML = pill.model ? `${esc(pill.where)} · <b>${esc(pill.model)}</b>` : `<b>${esc(pill.text)}</b>`
+  const dotState = pill.state === 'none' || pill.state === 'offline' ? 'off' : (engine.reconnecting ? 'wait' : (pill.state === 'answering' ? 'run' : 'ok'))
+  // owner 2026-12-18: the status dot is hidden; the provider icon itself is
+  // filled green (reachable) or red (offline), pulsing while it changes
+  $('#engineDot').className = 'dot' + (dotState === 'ok' ? '' : ` ${dotState}`)
+  // owner 2026-12-18: the pill shows the provider title alone ('Qwen 4'),
+  // marked local or cloud with the picker's own glyphs; the model name stays
+  // in the tooltip and in the panel's model line
+  const markPid = engine.selectedProvider ?? sel?.providerId ?? null
+  const markSrc = (markPid ? engine.providers.find((p) => p.id === markPid) ?? knownProviders.get(markPid) : undefined)
+    ?? (markPid ? settings.endpoints.find((e) => e.id === markPid) : undefined)
+    ?? null
+  const mark = markSrc && providerIsLocal(markSrc) ? LOCAL_GROUP_ICON : CLOUD_GROUP_ICON
+  $('#modelPillText').innerHTML = `${markSrc ? `<span class="pill-ico st-${dotState}" aria-hidden="true">${mark}</span>` : ''}${pill.model ? `<b>${esc(pill.where)}</b>` : `<b>${esc(pill.text)}</b>`}`
   $('#modelPill').title = pill.title
   $('#modelPill').setAttribute('data-state', pill.state)
   // row 69: a managed local engine that is not running says so in plain
@@ -52,7 +64,7 @@ export function renderEngine(): void {
   const ctlView = ctlPill()
   if (ctlView) {
     $('#engineDot').className = 'dot' + (ctlView.state === 'starting' ? ' wait' : ' off')
-    $('#modelPillText').innerHTML = `<b>${esc(ctlView.text)}</b>`
+    $('#modelPillText').innerHTML = `${markSrc ? `<span class="pill-ico st-off${ctlView.state === 'starting' ? ' st-pulse' : ''}" aria-hidden="true">${mark}</span>` : ''}<b>${esc(ctlView.text)}</b>`
     $('#modelPill').setAttribute('data-state', ctlView.state === 'starting' ? 'starting' : 'offline')
     $('#modelPill').title = `${ctlView.text}. Start or stop it in Settings > AI.`
   }

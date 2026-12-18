@@ -59,11 +59,15 @@ recorded, so **Undo changes** works.
 folder gets file tools and a shell that start in your home folder. It lets you ask things like
 "find the large files in my Downloads folder"; turn it off if you do not want that.
 
-**Protected folders** are never read, written or used as a work folder, in any mode, Bypass
-included. These are always protected: `~/.ssh`, `~/.gnupg`, your browser profiles, your
+**Protected folders** are refused by built-in file tools and cannot be used as a work folder,
+in any mode, Bypass included. These are always protected: `~/.ssh`, `~/.gnupg`, your browser profiles, your
 keyrings and purr's own data folder. Add your own under **Settings > Agent > Protected folders**
 (click **+ Add folder**, type an absolute path, for example `/home/user/Secrets`, and click
 **Add**).
+
+Commands and MCP servers run with their own permissions. A command approved in Ask mode, or
+run in Bypass, can access files outside the work folder and protected folders. Choosing a
+working folder does not restrict a program's OS access. Review commands before approving them.
 
 ## Following a run
 
@@ -164,3 +168,27 @@ them first, so opening a folder never pops up the install dialog by itself.
 - Keep **Ask** on until you trust how a model behaves.
 - Larger models (and cloud models) handle longer multi-step tasks better. See
   [Models](models.md).
+
+## Stopping and checking long runs
+
+Stop is available while the initial or manual context summary is being prepared. It cancels
+that request and prevents a delayed agent start. During a foreground command, Stop ends
+the command process tree before marking the run stopped. Processes explicitly launched
+with `start_process` remain background processes.
+
+Long runs progressively compact older observations into bounded notes and a short journal.
+The original task and user steering remain protected; files can be read again after their
+contents leave context. This keeps orchestration within the configured context estimate,
+but model quality still determines whether the task succeeds.
+
+Failed commands and checks appear as failures. A final warning identifies failed checks
+or changes that were not verified; listing files alone does not count as verification.
+
+Long runs use structured checkpoints that retain the task, decisions, pending work and
+recorded checks. Original results are kept locally for recovery, while the model receives
+a smaller view. The agent can recover an earlier result without repeating its command.
+
+User corrections sent during a run are retained for the next run. Checkpoints and recent
+results survive Stop or restarting the app; continuing starts a new run from that state,
+without automatically replaying earlier commands. An unsuccessful summary keeps the last
+valid checkpoint. If protected context cannot fit, purr reports the limit.

@@ -1,7 +1,8 @@
 /* chat: the composer textarea, Send / Stop and the send button state */
 import { $, api, toast } from '../../../shell'
+import { hasManualCompaction, stopManualCompaction } from './summary'
 import { engine } from '../../providers'
-import { activeAgentRun } from './agentRuns'
+import { activeAgentRun, hasPendingAgentStart, stopPendingAgentStart } from './agentRuns'
 import { scheduleComposerMeter } from './meter'
 import { slashIdx, updateSlashMenu, slashMenuOpen, slashItems, pickSlash, closeSlashMenu, setSlashIdx } from './slash'
 import { send } from './send'
@@ -22,7 +23,7 @@ export function updateSendState(): void {
   // row 83: the hint follows the engine (sent when ready / start it / ready)
   input.placeholder = steer ? 'Add a note for the running task...' : composerHint()
   const stopBtn = $('#btnStopRun')
-  if (stopBtn) stopBtn.style.display = steer ? 'inline-flex' : 'none'
+  if (stopBtn) stopBtn.style.display = steer || hasPendingAgentStart() || hasManualCompaction() ? 'inline-flex' : 'none'
   // row 80: the steer hint and the calm accent frame while a run is active
   const hint = $('#steerHint')
   if (hint) hint.style.display = steer ? '' : 'none'
@@ -36,6 +37,7 @@ export function updateSendState(): void {
 /** Row 80: stops the current session's active run (the composer's Stop
     button and Esc); main aborts the model stream and the running tool. */
 export function stopActiveRun(): boolean {
+  if (stopPendingAgentStart() || stopManualCompaction()) { toast('Stopping the run...'); return true }
   const steerTo = activeAgentRun()
   if (!steerTo) return false
   if (steerTo.msg.agentRunId) void api.agent.stop(steerTo.msg.agentRunId)

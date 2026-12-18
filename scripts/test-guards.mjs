@@ -905,7 +905,7 @@ check('G10 (row 48): update_plan and web_search are in the one tool list', () =>
 const PLAN_RULE_LINE = 'For a change with three or more steps, your first reply is update_plan with the steps; update it when a step finishes or fails. Questions and document reading need no plan.'
 // row 48 part 6: start_process joins the verification rule's list; row 64
 // part 2: export_document joins it too (it writes a file)
-const VERIFY_RULE_LINE = 'After any tool that writes or changes files (edit_file, write_file, write_report, export_document, move_file, rename_file, run_shell, start_process), make at least one verification call before the final answer: read_document on the changed file, list_files, or run_shell with a test command. Say in the answer what the check showed.'
+const VERIFY_RULE_LINE = 'After any tool that writes or changes files (edit_file, write_file, write_report, export_document, move_file, rename_file, run_shell, start_process), verify the changed files before the final answer: read_file or read_document on those files, or run_shell with the project test/build command. A listing is not a check. Fix failed checks or report them explicitly; say what the check showed.'
 const NETWORK_LINE = 'fetch_url, web_search, wikipedia_lookup, github_search and stackoverflow_search may contact the network; no other tool does. Never put file contents, personal data or secrets in a search query.'
 
 check('G12 (row 48): plan rule, network line and verification rule in the one prompt', () => {
@@ -931,7 +931,7 @@ check('G12 (row 48): plan rule, network line and verification rule in the one pr
   // positive control (review 1: the old one searched for a string no prompt
   // could hold): the same searches fail on prompts with the rules removed
   const withoutRule = p.replace(VERIFY_RULE_LINE, '')
-  assert.ok(!withoutRule.includes('make at least one verification call'), 'the verification-rule search cannot fail')
+  assert.ok(!withoutRule.includes('verify the changed files before the final answer'), 'the verification-rule search cannot fail')
   const withoutPlan = p.replace(PLAN_RULE_LINE, '')
   assert.ok(!withoutPlan.includes(PLAN_RULE_LINE), 'the plan-rule search cannot fail')
   assert.ok(withoutRule.includes('STRICT CONTRACT'), 'the control removed more than the rule')
@@ -988,11 +988,16 @@ check('row 30: PURR_TEST_HIDDEN=1 is read once and gates the hidden behaviour', 
 })
 
 check('row 30: in hidden mode the window is never shown (ready-to-show does not call show())', () => {
-  const guarded = /win\.once\('ready-to-show', \(\) => \{\s*if \(!hiddenTestMode\) win\.show\(\)\s*\}\)/
-  assert.ok(guarded.test(row30IndexSrc), 'ready-to-show does not guard show() with hiddenTestMode')
+  const body = row30IndexSrc.match(/win\.once\('ready-to-show', \(\) => \{([\s\S]*?)\n  \}\)/)?.[1]
+  assert.ok(body, 'ready-to-show handler exists')
+  const ready = new Function('win', 'hiddenTestMode', 'getWindowBounds', body)
+  for (const hidden of [true, false]) {
+    let shown = 0
+    const win = { show: () => { shown++ }, isMaximized: () => false, maximize: () => {} }
+    ready(win, hidden, () => ({ maximized: true }))
+    assert.equal(shown, hidden ? 0 : 1, 'hidden windows must stay hidden even when restoring maximized geometry')
+  }
   assert.ok(/show: false/.test(row30IndexSrc), 'the window is not created with show: false')
-  // positive control: an unconditional ready-to-show does not match the guarded pattern
-  assert.ok(!guarded.test("win.once('ready-to-show', () => win.show())"))
 })
 
 check('row 30: hidden mode keeps painting (backgroundThrottling off, paintWhenInitiallyHidden on) and never focuses', () => {

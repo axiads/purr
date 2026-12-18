@@ -4,3 +4,4 @@ release/
 tests/fixtures/
 *.log
 .DS_Store
+performance-results/

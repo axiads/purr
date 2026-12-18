@@ -719,8 +719,13 @@ check('guard: richRender.ts assigns no innerHTML and uses only pre-existing CSS 
   // language label and the streaming caret - both classes are defined in
   // index.html; .m-badge is even listed in its frozen-classes comment,
   // .ep-row/.ep-dot/.m-badge, and .caret drives the streaming dot)
-  const known = ['codebox', 'icon-btn', 'summary-box', 'result-actions', 'act', 'data', 'num', 'm-badge', 'caret']
-  for (const c of used) assert.ok(known.includes(c), `new CSS class not allowed (frozen visual language): ${c}`)
+  // owner 2026-12-18: the artifact buttons' glyphs (Code, Preview, Copy,
+  // Download, Save, Open in canvas) join the list: one CSS mask definition
+  // per glyph in index.html, masked in the button's own colour
+  const known = ['codebox', 'icon-btn', 'summary-box', 'result-actions', 'act', 'data', 'num', 'm-badge', 'caret', 'act-ico-code', 'act-ico-eye', 'act-ico-copy', 'act-ico-dl', 'act-ico-save', 'act-ico-canvas']
+  // a className may carry several classes ('act act-ico-copy'): each one is
+  // checked against the list on its own
+  for (const c of used) for (const one of c.split(' ')) assert.ok(known.includes(one), `new CSS class not allowed (frozen visual language): ${c}`)
 })
 
 check('wiring: renderMessage keeps the message still streaming on the streaming path (plan §2.1 review-1 F2, row 23 §2.2)', async () => {

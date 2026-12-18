@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Testele pentru suportul apiKey la providerii OpenAI-compatible: Basalt
  * (serverul cu qwen4) cere "Authorization: Bearer <key>" si raspunde 401
@@ -38,6 +39,7 @@ mkdirSync(userDataDir, { recursive: true })
 /* stub electron: pentru importul memoryExtract -> loop -> store/mcp/tools;
    testele nu cheama dialog-ul sau ferestrele, doar app.getPath. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

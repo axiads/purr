@@ -23,7 +23,7 @@
 //        enabled once the test passed, 'Key rejected' opens the key row and
 //        disables Save;
 //   6    the agent help texts, the '?' examples, the three presets + Custom,
-//        the Advanced disclosure, one #setMaxStepsCode;
+//        automatic context planning and no manual step limit;
 //   7    telemetry: loopback keeps the VRAM block, a remote connection shows
 //        the server-reported fields under 'Server'; the pulse hides when
 //        nothing is connected; 'Retry connection';
@@ -855,8 +855,6 @@ const helpWanted = [
   'Applies to every session until you change it (also in the composer).',
   'Lets the agent open web pages and search.',
   'Leave empty for DuckDuckGo, or your own SearXNG address.',
-  "Kept free for the model's answer; raise it if answers get cut off.",
-  'How purr estimates tokens from characters (4 fits most English text; lower it for languages with many non-Latin characters).',
 ];
 check('49/6, owner 2026-12-17: no Max agent steps field (runs have no step limit)', agentChecks.oldStepsGone === true && agentChecks.newSteps === true, JSON.stringify(agentChecks).slice(0, 160));
 check('49/6: every help text is present, word for word',
@@ -875,7 +873,17 @@ const permFlow = await evalJs(`(async () => {
     return { perm: s.permMode, web: s.fetchUrls };
   };
   const waitSaved = async (pred) => {
-    for (let i = 0; i < 40; i++) { if (pred(await saved())) return true; await sleep(100); }
+    for (let i = 0; i < 40; i++) {
+      const current = await saved();
+      if (pred(current) && dom().confirm === (current.perm === 'ask') && dom().web === current.web) {
+        // Main persistence can finish before the renderer applies its response.
+        // Require the state to stay settled across the next renderer update.
+        await sleep(100);
+        const settled = await saved();
+        if (pred(settled) && dom().confirm === (settled.perm === 'ask') && dom().web === settled.web) return true;
+      }
+      await sleep(100);
+    }
     return false;
   };
   const dom = () => ({
@@ -915,27 +923,21 @@ check('49/6: Ask + the web switch on restore the default mapping',
     && permFlow.dom?.web === true,
   JSON.stringify(permFlow).slice(0, 240));
 
-const advancedFlow = await evalJs(`(async () => {
-  // row 83: a <details> (its summary is #btnAgentAdvanced)
-  const body = document.querySelector('#agentAdvancedBody');
-  const btn = document.querySelector('#btnAgentAdvanced');
-  const det = document.querySelector('#agentAdvanced');
-  const before = det.open === false;
-  btn.click();
-  await new Promise((r) => setTimeout(r, 200));
-  const after = det.open === true && !!body.offsetParent;
-  const expanded = btn.getAttribute('aria-expanded') === 'true';
-  const hasReserve = !!body.querySelector('#setReserve');
-  const hasDivisor = !!body.querySelector('#setDivisor');
-  btn.click();
-  await new Promise((r) => setTimeout(r, 150));
+const automaticContext = await evalJs(`(() => {
+  const panel = document.querySelector('[data-section-panel="agent"]');
+  const result = {
+    noReserve: !panel.querySelector('#setReserve'),
+    noDivisor: !panel.querySelector('#setDivisor'),
+    noEmptyAdvanced: !panel.querySelector('#agentAdvanced'),
+    permissions: panel.querySelectorAll('[data-perm]').length,
+  };
   document.querySelector('#btnSettingsPopClose')?.click();
-  return { before, after, expanded, hasReserve, hasDivisor };
+  return result;
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/6: Advanced is collapsed by default and reveals reserve + divisor',
-  advancedFlow.before === true && advancedFlow.after === true && advancedFlow.expanded === true
-    && advancedFlow.hasReserve === true && advancedFlow.hasDivisor === true,
-  JSON.stringify(advancedFlow).slice(0, 200));
+check('49/6: automatic context removes both tuning fields and their empty Advanced section',
+  automaticContext.noReserve && automaticContext.noDivisor && automaticContext.noEmptyAdvanced
+    && automaticContext.permissions === 3,
+  JSON.stringify(automaticContext));
 
 /* ================= part 9: New session reuse + empty listing ================= */
 
@@ -1027,6 +1029,7 @@ const plainTab = await evalJs(`(() => {
   const crumb = document.querySelector('#editorBreadcrumb');
   return {
     cls: tab ? [...tab.classList] : [],
+    name: tab?.querySelector('.etab-name')?.textContent ?? '',
     titleGone: !document.querySelector('#editorTitleText'),
     wrapGone: !document.querySelector('#btnEditorWrap'),
     crumb: crumb?.textContent ?? '',
@@ -1039,8 +1042,8 @@ check('49/12: the tab is flat - etab + active, no old act/primary classes',
     && !plainTab.cls?.includes('act') && !plainTab.cls?.includes('primary'),
   JSON.stringify(plainTab).slice(0, 200));
 check('49/10+12: the title line and the Wrap button are gone', plainTab.titleGone === true && plainTab.wrapGone === true, JSON.stringify(plainTab).slice(0, 160));
-check('49/12: the breadcrumb shows the file path once, muted under the strip',
-  plainTab.crumb === 'plain.txt' && plainTab.crumbVisible === true, JSON.stringify(plainTab).slice(0, 160));
+check('49/12: a root file is named in its tab, with no duplicate breadcrumb',
+  plainTab.name === 'plain.txt' && plainTab.crumb === '' && plainTab.crumbVisible === false, JSON.stringify(plainTab).slice(0, 160));
 check('49/10: wrap is automatic on by default (soft)', plainTab.wrapAttr === 'soft', JSON.stringify(plainTab).slice(0, 160));
 
 await evalJs(`document.querySelector('#explorerTree .etree-row[data-rel="minified.js"]').click()`);
@@ -1050,11 +1053,12 @@ const minTab = await evalJs(`(() => {
   const ta = document.querySelector('#editorTa');
   return {
     active: tab?.classList.contains('active') ?? false,
+    name: tab?.querySelector('.etab-name')?.textContent ?? '',
     crumb: document.querySelector('#editorBreadcrumb')?.textContent ?? '',
     wrapAttr: ta?.getAttribute('wrap') ?? ''
   };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/10: a minified line (> 2000 chars) turns wrap off', minTab.wrapAttr === 'off' && minTab.crumb === 'minified.js', JSON.stringify(minTab).slice(0, 200));
+check('49/10: a minified line (> 2000 chars) turns wrap off', minTab.wrapAttr === 'off' && minTab.active && minTab.name === 'minified.js' && minTab.crumb === '', JSON.stringify(minTab).slice(0, 200));
 
 const altz = await evalJs(`(async () => {
   const fire = () => document.querySelector('#editorTa')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', altKey: true, bubbles: true, cancelable: true }));
@@ -1085,9 +1089,10 @@ await evalJs(`(async () => {
   row('src/layouts/Base.astro')?.click();
 })()`);
 check('49/12: a nested file opens', await waitTab('src/layouts/Base.astro'));
-const nestedCrumb = await evalJs(`document.querySelector('#editorBreadcrumb')?.textContent ?? ''`).catch(() => '');
-check('49/12: the breadcrumb joins the path with > (src > layouts > Base.astro)',
-  nestedCrumb === 'src > layouts > Base.astro', JSON.stringify(nestedCrumb).slice(0, 120));
+// owner 2026-12-18: the path breadcrumb is gone; the active tab names the file
+const nestedCrumb = await evalJs(`({ crumb: !!document.querySelector('#editorBreadcrumb'), name: document.querySelector('#editorTabs .etab.active .etab-name')?.textContent ?? '' })`).catch(() => ({}));
+check('49/12: a nested file is named by its active tab, with no path breadcrumb',
+  nestedCrumb.crumb === false && nestedCrumb.name === 'Base.astro', JSON.stringify(nestedCrumb));
 
 const tabStyle = await evalJs(`(() => {
   const tabs = [...document.querySelectorAll('#editorTabs .etab')];
@@ -1099,18 +1104,23 @@ const tabStyle = await evalJs(`(() => {
   document.body.appendChild(probe);
   const accent = getComputedStyle(probe).borderTopColor;
   const surface = getComputedStyle(probe).backgroundColor;
+  probe.style.color = 'var(--text)';
+  const text = getComputedStyle(probe).color;
+  probe.style.color = 'var(--text-3)';
+  const muted = getComputedStyle(probe).color;
   probe.remove();
   const acs = active ? getComputedStyle(active) : null;
   const ics = inactive ? getComputedStyle(inactive) : null;
   return {
-    activeTop: acs?.borderTopColor ?? '', accent,
-    inactiveTop: ics?.borderTopColor ?? '',
+    activeBorder: acs?.borderTopWidth ?? '', activeText: acs?.color ?? '', text,
+    inactiveBorder: ics?.borderTopWidth ?? '', inactiveText: ics?.color ?? '', muted,
     activeBg: acs?.backgroundColor ?? '', surface,
     tabCount: tabs.length
   };
 })()`).catch((e) => ({ evalError: String(e) }));
-check('49/12: the active tab gets the editor background + a thin accent top line, the inactive one none',
-  tabStyle.activeTop === tabStyle.accent && tabStyle.inactiveTop !== tabStyle.accent
+check('49/12: flat tabs keep no border, with editor background and brighter text on the active tab',
+  tabStyle.activeBorder === '0px' && tabStyle.inactiveBorder === '0px'
+    && tabStyle.activeText === tabStyle.text && tabStyle.inactiveText === tabStyle.muted
     && tabStyle.activeBg === tabStyle.surface && tabStyle.tabCount >= 3,
   JSON.stringify(tabStyle).slice(0, 240));
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit testele memoriei automate (row 03): M1-M8 din planul §4.1, plus
  * constantele si helper-ele pure (pragul de 4 mesaje, throttle-ul de 60 s,
@@ -24,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 /* stub electron: doar pentru importul din tools.ts -> files.ts (dialog /
    BrowserWindow la nivel de modul); testele nu le cheama pe ele. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

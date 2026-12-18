@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+import { checkpointFixture } from './checkpoint-fixture.mjs'
 /**
  * Unit tests for M5C part 1 (row 08, continuity design section
  * 10.1): conversation history (src/shared/history.ts) and deterministic
@@ -302,12 +302,12 @@ check('C3 buildHistory: positive control - a clean history passes through', () =
 
 /* ---------------- C4: contextBudget / estimateTokens ---------------- */
 
-check('C4 contextBudget: undefined window -> 8192, usable floor 1024', () => {
+check('C4 contextBudget: undefined window -> 8192, no fabricated capacity', () => {
   const d = contextBudget(undefined, 1024, 2048)
   assert.equal(d.windowTokens, DEFAULT_CONTEXT_WINDOW)
   assert.equal(d.usableTokens, 8192 - 1024 - 2048) // 5120
   assert.equal(contextBudget(4096, 1024, 2048).usableTokens, 1024) // 4096-3072 = 1024
-  assert.equal(contextBudget(2048, 1024, 2048).usableTokens, MIN_USABLE_TOKENS) // floor
+  assert.equal(contextBudget(2048, 1024, 2048).usableTokens, 0) // floor
   // the turn budget passes through: a small turn budget leaves more usable
   assert.equal(contextBudget(8192, 1024, 512).usableTokens, 6656)
   // positive controls: a non-positive window is not a window
@@ -323,8 +323,8 @@ check('C4 estimateTokens: ceil((chars + 4n) / divisor) on a fixture', () => {
   assert.equal(estimateTokens(msgs, 4), Math.ceil((60 + 12) / 4)) // 18
   assert.equal(estimateTokens(msgs, 3), Math.ceil((60 + 12) / 3)) // 24
   assert.equal(estimateTokens([], 4), 0)
-  // positive control: a zero divisor falls back to 4 instead of dividing by 0
-  assert.equal(estimateTokens(msgs, 0), 18)
+  // positive control: a zero divisor falls back to the automatic 3.5 instead of dividing by 0
+  assert.equal(estimateTokens(msgs, 0), Math.ceil(72 / 3.5))
 })
 
 /* ---------------- C5: compaction threshold ---------------- */
@@ -450,7 +450,7 @@ check('C8 compaction: a case that only fits after stage 2', () => {
   assert.ok(r.tokensAfter <= budget.usableTokens, `tokensAfter ${r.tokensAfter}`)
   const obs = r.messages.filter((m) => m.role === 'user' && m.content.startsWith(OBSERVATION_PREFIX)).map((m) => m.content)
   assert.equal(obs.length, 2)
-  assert.ok(obs.every((c) => c.length === STAGE2_OBSERVATION_CHARS + TRUNCATION_MARKER_REF.length && c.endsWith(TRUNCATION_MARKER_REF)), 'both kept observations must be cut with the shared marker')
+  assert.ok(obs.every((c) => c.length <= STAGE2_OBSERVATION_CHARS && c.includes('omitted from the middle')), 'both kept observations retain head and tail with a recoverable gap')
 })
 
 check('C8 compaction: an impossible case returns overBudget true', () => {
@@ -518,120 +518,32 @@ check('C21a buildSummaryRequest: SUMMARY_PROMPT as system, one user message, pre
   assert.equal(blank[1].content, 'New material:\na')
 })
 
-check('C21b buildSummaryRequest: the whole request stays within maxChars, oldest item cut first', () => {
-  const prev = 'P'.repeat(200)
-  const items = ['A'.repeat(500), 'B'.repeat(100)]
-  const prevBlock = `Previous summary:\n${prev}\n\n`
-  const head = 'New material:\n'
-  const overhead = SUMMARY_PROMPT.length + prevBlock.length + head.length
-  const maxChars = overhead + 150 // room for 150 chars of items (601 before the cut)
-  const req = buildSummaryRequest(prev, items, maxChars)
-  const user = req[1].content
-  // the previous summary is kept whole, in front
-  assert.ok(user.startsWith(prevBlock + head), 'previous summary kept whole')
-  const fitted = user.slice((prevBlock + head).length).split('\n')
-  assert.equal(fitted.length, 2)
-  // the oldest item gave up the excess and carries the truncation marker
-  assert.equal(fitted[0].length, 49, 'oldest item cut to the budget')
-  assert.ok(fitted[0].endsWith(TRUNCATION_MARKER_REF), 'cut item carries the shared marker')
-  // the newest item is untouched
-  assert.equal(fitted[1], 'B'.repeat(100))
-  // the whole request (system + user) is within maxChars
-  assert.ok(SUMMARY_PROMPT.length + user.length <= maxChars, `request ${SUMMARY_PROMPT.length + user.length} > ${maxChars}`)
-  // an invalid maxChars cuts nothing (plan §2.6 item 4 edge)
-  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const full = buildSummaryRequest(null, items, bad)
-    assert.equal(full[1].content, head + items.join('\n'), `maxChars ${bad} must cut nothing`)
-  }
+check('C21b summary fitting protects every user message or refuses the incomplete input', () => {
+  const task = 'user: Exact root task ' + 'x'.repeat(5000) + 'DO_NOT_TOUCH_SCHEMA'
+  assert.throws(() => buildSummaryRequest(null, [task, 'assistant: more discussion'], 2000), /protected user/)
+  const fitted = buildSummaryRequest(null, ['user: Keep this exact task.', 'tool: ' + 'x'.repeat(10000)], 2500)
+  assert.ok(fitted[1].content.includes('user: Keep this exact task.'))
+  assert.ok(fitted.reduce((n, item) => n + item.content.length, 0) <= 2500)
 })
-
-check('C21c cleanSummary: fences and a leading "Summary:" go, empty or non-text is null, cut at 3000', () => {
-  // a leading "Summary:" label goes; the rest of the line stays
-  assert.equal(cleanSummary('Summary: the goal is X'), 'the goal is X')
-  assert.equal(cleanSummary('summary:  rest'), 'rest')
-  // a label-only first line goes with the line
-  assert.equal(cleanSummary('Summary:\n- a\n- b'), '- a\n- b')
-  // fence marker lines go, the content inside stays
-  assert.equal(cleanSummary('```\n- a\n- b\n```'), '- a\n- b')
-  assert.equal(cleanSummary('```text\nkeep\n```'), 'keep')
-  // empty, whitespace-only and non-text answers are null
-  assert.equal(cleanSummary(''), null)
-  assert.equal(cleanSummary('   \n  '), null)
-  assert.equal(cleanSummary('Summary:\n'), null, 'positive control: a label-only answer leaves nothing')
-  assert.equal(cleanSummary(null), null)
-  assert.equal(cleanSummary(42), null)
-  assert.equal(cleanSummary({}), null)
-  // a JSON answer or a refusal is kept as text when non-empty (plan §2.4 edge)
-  assert.equal(cleanSummary('{"a":1}'), '{"a":1}')
-  // cut at SUMMARY_MAX_CHARS with the shared marker
-  const long = 'x'.repeat(SUMMARY_MAX_CHARS + 500)
-  const cut = cleanSummary(long)
-  assert.equal(cut.length, SUMMARY_MAX_CHARS + TRUNCATION_MARKER_REF.length)
-  assert.ok(cut.endsWith(TRUNCATION_MARKER_REF))
-  // a text exactly at the cap is not cut
-  assert.equal(cleanSummary('y'.repeat(SUMMARY_MAX_CHARS)).length, SUMMARY_MAX_CHARS)
+check('C21c summary validation rejects non-checkpoints and preserves structured fenced checkpoints', () => {
+  for (const bad of ['', 'I cannot summarize.', '{"tool":"run_shell"}', 'assistant tool call read: x', null, 42]) assert.equal(cleanSummary(bad), null)
+  const good = checkpointFixture('The latest check failed; fix the recorded error next.')
+  assert.equal(cleanSummary(good), good)
+  assert.equal(cleanSummary('```text\n' + good + '\n```'), good)
 })
-
-check('C22a selectForSessionSummary: last SESSION_KEEP_RECENT kept out, items under buildHistory rules', () => {
-  const msgs = [
-    { kind: 'text', role: 'user', text: 'first question' },
-    { kind: 'text', role: 'agent', text: 'first answer' },
-    { kind: 'run', status: 'done', answer: 'run answer', artifacts: [{ path: '/tmp/a/b/report.txt' }] },
-    { kind: 'run', status: 'stopped' },
-    { kind: 'result' },
-    { kind: 'text', role: 'user', text: 'recent one' },
-    { kind: 'text', role: 'agent', text: 'recent two' },
-    { kind: 'text', role: 'user', text: 'recent three' },
-    { kind: 'text', role: 'agent', text: 'recent four' },
-  ]
-  const sel = selectForSessionSummary(msgs, null)
-  // upTo = length - SESSION_KEEP_RECENT: the last 4 messages are never covered
-  assert.equal(sel.upTo, msgs.length - SESSION_KEEP_RECENT)
-  assert.deepEqual(sel.items, [
-    'user: first question',
-    'assistant: first answer',
-    'assistant: run answer\n[files written by this run: report.txt]',
-  ], 'stopped run and demo result are covered but give no item')
-  // a previous coverage starts the items after it, upTo never goes back
-  const sel2 = selectForSessionSummary(msgs, { text: 'old', coveredCount: 2, createdAt: 0, source: 'auto' })
-  assert.equal(sel2.upTo, msgs.length - SESSION_KEEP_RECENT)
-  assert.deepEqual(sel2.items, ['assistant: run answer\n[files written by this run: report.txt]'])
-  // a summary that already covers everything leaves nothing new to cover
-  const sel3 = selectForSessionSummary(msgs, { text: 'old', coveredCount: msgs.length, createdAt: 0, source: 'auto' })
-  assert.equal(sel3.upTo, msgs.length)
-  assert.deepEqual(sel3.items, [])
-  // fewer messages than SESSION_KEEP_RECENT: nothing to cover (caller answers 'nothing')
-  const short = msgs.slice(0, 3)
-  const sel4 = selectForSessionSummary(short, null)
-  assert.equal(sel4.upTo, 0)
-  assert.deepEqual(sel4.items, [])
-  // positive control: a corrupted coveredCount (larger than the list) clears
-  // the summary, coverage restarts from 0 (plan §2.6 item 1)
-  const sel5 = selectForSessionSummary(msgs, { text: 'old', coveredCount: msgs.length + 1, createdAt: 0, source: 'auto' })
-  assert.equal(sel5.upTo, msgs.length - SESSION_KEEP_RECENT)
-  assert.equal(sel5.items.length, 3, 'coverage restarted from 0')
-  // sessionItems alone: the run answer with its files line, done runs only
-  assert.deepEqual(sessionItems(msgs, 2, 5), [
-    'assistant: run answer\n[files written by this run: report.txt]',
-  ])
-  // a done run whose answer equals its error carries no knowledge
-  const errRun = [{ kind: 'run', status: 'done', answer: 'boom', error: 'boom' }]
-  assert.deepEqual(sessionItems(errRun, 0, 1), [])
+check('C22a session tail is sized in tokens and preserves complete user/answer pairs', () => {
+  const msgs = Array.from({ length: 10 }, (_, index) => ({ kind: 'text', role: index % 2 ? 'agent' : 'user', text: 'message ' + index + ' x'.repeat(500) }))
+  const small = selectForSessionSummary(msgs, null, 8192)
+  const large = selectForSessionSummary(msgs, null, 32768)
+  assert.ok(small.upTo > large.upTo)
+  assert.equal(msgs[small.upTo].role, 'user')
+  assert.ok(small.items.some((item) => item.includes('message 0')))
 })
-
-check('C22c selectForSessionSummary: the first uncovered message is a user message (review 1)', () => {
-  const u = (t) => ({ kind: 'text', role: 'user', text: t })
-  const a = (t) => ({ kind: 'text', role: 'agent', text: t })
-  // 7 messages: length - 4 = 3 would leave the answer a2 first among the
-  // uncovered ones, and sanitizeHistory would drop it: the boundary moves back
-  const msgs = [u('q1'), a('a1'), u('q2'), a('a2'), u('q3'), a('a3'), u('q4')]
-  const sel = selectForSessionSummary(msgs, null)
-  assert.equal(sel.upTo, 2)
-  assert.deepEqual(sel.items, ['user: q1', 'assistant: a1'])
-  // nothing but answers after the previous coverage: nothing to cover
-  const sel2 = selectForSessionSummary([u('q'), a('x'), a('y'), a('z'), a('w'), a('v')], { text: 'p', coveredCount: 1, createdAt: 0, source: 'auto' })
-  assert.equal(sel2.upTo, 1)
-  assert.deepEqual(sel2.items, [])
+check('C22c session compaction keeps the boundary before a user message', () => {
+  const msgs = Array.from({ length: 12 }, (_, index) => ({ kind: 'text', role: index % 2 ? 'agent' : 'user', text: 'x'.repeat(1500) }))
+  const selected = selectForSessionSummary(msgs, null)
+  assert.equal(msgs[selected.upTo].role, 'user')
+  assert.equal(selected.upTo % 2, 0)
 })
 
 check('C22b applySessionSummary: block in front of the first entry, never two users adjacent', () => {
@@ -679,124 +591,41 @@ check('C22b applySessionSummary: block in front of the first entry, never two us
   assert.equal(norm.length, SUMMARY_MAX_CHARS + TRUNCATION_MARKER_REF.length)
 })
 
-await checkAsync('C23 compactWithNotes: one call with the stubbed observations, notes in the system message', async () => {
-  const msgs = runFixture(5)
-  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 1024, 2048), divisor: 4 }
-  const deps = { observationsToStub, compactMessages }
-  // positive control first: the stub set is what observationsToStub reports
-  const stubSet = observationsToStub(msgs, opts)
-  assert.ok(stubSet.length > 0, 'the fixture must produce a stub set')
-  assert.deepEqual(stubSet, [5, 7, 9], 'the last KEEP_FULL_OBSERVATIONS stay full')
-
-  const notesState = { baseSystem: msgs[0].content, notes: null, calls: 0 }
-  const requests = []
-  const summarize = async (req) => { requests.push(req); return 'notes bullet one\nnotes bullet two' }
-  const r = await compactWithNotes(msgs, opts, notesState, summarize, deps)
-
-  // summarize called exactly once, with the summary request shape
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].length, 2)
-  assert.equal(requests[0][0].role, 'system')
-  assert.equal(requests[0][0].content, SUMMARY_PROMPT)
-  assert.equal(requests[0][1].role, 'user')
-  // the request carries the stubbed observations and the tool calls before them
-  const userMsg = requests[0][1].content
-  assert.ok(userMsg.startsWith('New material:\n'))
-  assert.ok(userMsg.includes('user: ' + OBSERVATION_PREFIX), 'stubbed observations are in the items')
-  assert.ok(userMsg.includes('Content of f3.txt'), 'the last stubbed observation is in')
-  assert.ok(!userMsg.includes('Content of f4.txt'), 'the kept-full observations are NOT summarized')
-  assert.ok(userMsg.includes('"path":"f1.txt"'), 'the tool call before a stubbed observation is in')
-  // the notes land in the state and in the system message, replaced not appended
-  assert.equal(notesState.notes, 'notes bullet one\nnotes bullet two')
-  assert.equal(notesState.calls, 1)
-  assert.equal(r.summaryFailed, false)
-  assert.ok(r.messages[0].content.startsWith(msgs[0].content + '\n\n' + NOTES_BLOCK_HEADER + '\n'), 'notes block in the system message')
-  assert.ok(r.messages[0].content.endsWith('notes bullet one\nnotes bullet two'))
-  assert.equal(r.messages[0].content.split(NOTES_BLOCK_HEADER).length, 2, 'the block is replaced, never appended twice')
-  // deterministic compaction still ran: the stubbed observations are stubs
-  assert.ok(r.compacted > 0)
-  for (const i of stubSet) {
-    assert.ok(r.messages[i].content.includes(COMPACTED_MARK), `observation ${i} stubbed`)
-  }
-  // a second compaction on the result makes no new call (the stub set is gone)
-  const r2 = await compactWithNotes(r.messages, opts, notesState, summarize, deps)
-  assert.equal(requests.length, 1, 'no second summary call')
-  assert.ok(r2.messages[0].content.includes(NOTES_BLOCK_HEADER), 'notes persist in the system message')
-
-  // a mid-run round with existing notes passes them as the previous summary
-  const mid = { baseSystem: msgs[0].content, notes: 'old notes', calls: 1 }
-  const reqs2 = []
-  const r3 = await compactWithNotes(runFixture(5), opts, mid, async (req) => { reqs2.push(req); return 'new notes' }, deps)
-  assert.equal(reqs2.length, 1)
-  assert.ok(reqs2[0][1].content.startsWith('Previous summary:\nold notes\n\nNew material:\n'), 'previous notes passed whole')
-  assert.equal(mid.notes, 'new notes')
-  assert.equal(r3.summaryFailed, false)
+await checkAsync('C23 validated checkpoint is data in the user region, never system authority', async () => {
+  const msgs = runFixture(8)
+  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 512, 512), divisor: 4 }
+  const state = { baseSystem: msgs[0].content, notes: null, calls: 0 }
+  const result = await compactWithNotes(msgs, opts, state, async () => checkpointFixture('Earlier tool results were checkpointed.'), { observationsToStub, compactMessages })
+  assert.equal(result.summaryFailed, false)
+  assert.ok(result.compacted > 0)
+  assert.equal(result.messages[0].content, msgs[0].content)
+  assert.ok(result.messages[PROTECTED_HEAD].content.includes('## CURRENT_STATE'))
+  assert.ok(result.tokensAfter <= opts.budget.usableTokens)
 })
-
-await checkAsync('C23b compactWithNotes positive control: a failing summarizer keeps the stubs and the previous notes', async () => {
-  const msgs = runFixture(5)
-  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 1024, 2048), divisor: 4 }
-  const deps = { observationsToStub, compactMessages }
-  const stubSet = observationsToStub(msgs, opts)
-
-  // a throwing summarizer: summaryFailed, no notes, stubs still in place
-  const st1 = { baseSystem: msgs[0].content, notes: null, calls: 0 }
-  const r1 = await compactWithNotes(msgs, opts, st1, async () => { throw new Error('engine down') }, deps)
-  assert.equal(r1.summaryFailed, true)
-  assert.equal(st1.notes, null, 'no notes written from a failure')
-  assert.equal(st1.calls, 1, 'the call was made (and counted)')
-  for (const i of stubSet) assert.ok(r1.messages[i].content.includes(COMPACTED_MARK), 'stub kept')
-  assert.equal(r1.messages[0].content, msgs[0].content, 'no notes block without notes')
-
-  // an empty / whitespace / null answer is a failure too
-  for (const bad of ['', '   ', null]) {
-    const st = { baseSystem: msgs[0].content, notes: null, calls: 0 }
-    const r = await compactWithNotes(msgs, opts, st, async () => bad, deps)
-    assert.equal(r.summaryFailed, true, `answer ${JSON.stringify(bad)} must fail`)
-  }
-
-  // previous notes survive a failure and stay in the system message
-  const st2 = { baseSystem: msgs[0].content, notes: 'keep me', calls: 0 }
-  const r2 = await compactWithNotes(msgs, opts, st2, async () => null, deps)
-  assert.equal(r2.summaryFailed, true)
-  assert.equal(st2.notes, 'keep me', 'previous notes kept')
-  assert.ok(r2.messages[0].content.includes(NOTES_BLOCK_HEADER + '\nkeep me'))
+await checkAsync('C23b failure preserves the original view and delays unchanged automatic retries', async () => {
+  const msgs = runFixture(8)
+  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 512, 512), divisor: 4 }
+  const state = { baseSystem: msgs[0].content, notes: null, calls: 0 }
+  let calls = 0
+  const fail = async () => { calls++; throw new Error('unavailable') }
+  const result = await compactWithNotes(msgs, opts, state, fail, { observationsToStub, compactMessages })
+  assert.equal(result.summaryFailed, true)
+  assert.deepEqual(result.messages, msgs)
+  assert.equal(result.compacted, 0)
+  await compactWithNotes(msgs, opts, state, fail, { observationsToStub, compactMessages })
+  assert.equal(calls, 1)
 })
-
-await checkAsync('C24 the run makes at most SUMMARY_MAX_CALLS_PER_RUN summary calls, the rest deterministic', async () => {
-  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 1024, 2048), divisor: 4 }
-  const deps = { observationsToStub, compactMessages }
-  const notesState = { baseSystem: 's'.repeat(450), notes: null, calls: 0 }
-  let callCount = 0
-  const summarize = async () => { callCount += 1; return `summary ${callCount}` }
-
-  // five rounds, each with a fresh fixture (so every round has a stub set)
-  const results = []
-  for (let round = 0; round < 5; round++) {
-    results.push(await compactWithNotes(runFixture(5), opts, notesState, summarize, deps))
+await checkAsync('C24 checkpoint updates continue beyond three cycles', async () => {
+  const opts = { protectedHead: PROTECTED_HEAD, budget: contextBudget(8192, 512, 512), divisor: 4 }
+  const state = { baseSystem: runFixture(5)[0].content, notes: null, calls: 0 }
+  for (let round = 0; round < 6; round++) {
+    const messages = runFixture(7 + round)
+    const result = await compactWithNotes(messages, opts, state, async () => checkpointFixture(`Checkpoint cycle ${round}`), { observationsToStub, compactMessages })
+    assert.equal(result.summaryFailed, false)
+    assert.ok(result.compacted > 0)
   }
-  // exactly the cap was reached, no more
-  assert.equal(callCount, SUMMARY_MAX_CALLS_PER_RUN, `expected ${SUMMARY_MAX_CALLS_PER_RUN} calls, got ${callCount}`)
-  assert.equal(notesState.calls, SUMMARY_MAX_CALLS_PER_RUN)
-  // the first rounds got their notes; the rounds past the cap are deterministic
-  assert.equal(results[0].summaryFailed, false)
-  assert.equal(results[1].summaryFailed, false)
-  assert.equal(results[2].summaryFailed, false)
-  assert.equal(results[3].summaryFailed, false, 'a round past the cap is not a failure')
-  assert.equal(results[4].summaryFailed, false)
-  for (const r of results) {
-    assert.ok(r.compacted > 0, 'deterministic compaction ran in every round')
-    for (const i of observationsToStub(runFixture(5), opts)) {
-      assert.ok(r.messages[i].content.includes(COMPACTED_MARK), 'stub in place')
-    }
-  }
-  // the system message carries the last notes, once
-  assert.ok(results[4].messages[0].content.includes(NOTES_BLOCK_HEADER + '\nsummary 3'))
-  assert.ok(!results[4].messages[0].content.includes('summary 1'), 'replaced, not appended')
-  // a sixth round makes no further call
-  const before = callCount
-  await compactWithNotes(runFixture(5), opts, notesState, summarize, deps)
-  assert.equal(callCount, before, 'no call past the cap')
+  assert.ok(state.calls > 3)
+  assert.ok(state.notes.includes('cycle 5'))
 })
 
 /* ================= row 09: dynamic plan and self-verification (plan §3.1) ================= */
@@ -909,7 +738,7 @@ check('C10 plan helpers: initialPlan labels, activeStepId order, renderPlanBlock
   // VERIFYING_TOOLS (README.md row 40)
   // row 64: export_document creates a file, so it is mutating too
   assert.deepEqual(MUTATING_TOOLS, ['edit_file', 'write_file', 'write_report', 'export_document', 'move_file', 'rename_file', 'run_shell'])
-  assert.deepEqual(VERIFYING_TOOLS, ['read_document', 'list_files', 'search_in_documents', 'extract_table', 'read_file', 'search_code'])
+  assert.deepEqual(VERIFYING_TOOLS, ['read_document', 'read_file'])
   assert.ok(VERIFY_NUDGE.startsWith('VERIFY FIRST:'))
 })
 
@@ -921,8 +750,8 @@ check('C11 VerificationTracker: the plan 3.1 table, every row', () => {
   assert.equal(t1.beforeAnswer(), 'accept')
   // write -> read -> answer: accept (the read verified it)
   const t2 = new VerificationTracker()
-  t2.afterTool('write_report', true)
-  t2.afterTool('read_document', true)
+  t2.afterTool('write_report', true, undefined, { args: { path: 'report.md' } })
+  t2.afterTool('read_document', true, undefined, { args: { path: 'report.md' } })
   assert.equal(t2.beforeAnswer(), 'accept')
   // rejected write -> answer: accept (executed false changes nothing)
   const t3 = new VerificationTracker()
@@ -936,7 +765,7 @@ check('C11 VerificationTracker: the plan 3.1 table, every row', () => {
   // change is the test command: cleared, not re-armed)
   const t4 = new VerificationTracker()
   t4.afterTool('edit_file', true)
-  t4.afterTool('run_shell', true)
+  t4.afterTool('run_shell', true, 'npm test', { executed: true, exitCode: 0 })
   assert.equal(t4.beforeAnswer(), 'accept')
   // run_shell -> answer: nudge (with nothing unverified it arms like any
   // mutating tool)

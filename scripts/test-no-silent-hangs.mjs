@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 80 (no silent hangs). A run never sits frozen and never kills a slow
  * model that still works:
@@ -38,6 +39,7 @@ mkdirSync(userDataDir, { recursive: true })
 process.env.PURR_TEST_HIDDEN = '1'
 process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -517,7 +519,7 @@ await check('80 source: the composer Stop is a real .act button with a stop glyp
   const html = src('src/renderer/index.html')
   assert.ok(/<button class="act" id="btnStopRun"[^>]*><svg[^>]*><rect [^>]*\/><\/svg>Stop<\/button>/.test(html), 'the Stop button')
   assert.ok(/id="steerHint"[^>]*>Send a note to the running task: it reads it on its next step\. Esc stops the task\.</.test(html))
-  assert.ok(/\.composer\[data-steer\]\{border-color:color-mix\(in srgb,var\(--accent\)/.test(html))
+  assert.ok(/\.composer\[data-steer\]\{box-shadow:var\(--shadow\),0 0 0 1px color-mix\(in srgb,var\(--accent\)/.test(html))
   const c = src('src/renderer/src/domains/chat/internal/composer.ts')
   assert.ok(/ev\.key !== 'Escape'/.test(c) && /stopActiveRun\(\)/.test(c))
 })

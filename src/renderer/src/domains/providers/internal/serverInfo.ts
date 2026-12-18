@@ -1,5 +1,6 @@
 /* providers: the server-reported fields of a remote connection */
 import { engine } from './state'
+import { isLoopbackBaseUrl } from '../../../../../shared/runWait'
 import { $, api, esc } from '../../../shell'
 /* row 49 part 7: the server-reported fields of a REMOTE connection (Basalt
    /health, llama.cpp /props, Ollama /api/ps), fetched through
@@ -15,6 +16,13 @@ export function isLoopbackConnection(): boolean {
     host = ''
   }
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+}
+
+/** owner 2026-12-18: one local/cloud decision, shared by the picker's two
+    groups and the footer pill's mark: a connection without a preset on a
+    loopback address is local, everything else is cloud. */
+export function providerIsLocal(p: { baseUrl?: string | null; preset?: string | null }): boolean {
+  return !p.preset && isLoopbackBaseUrl(p.baseUrl ?? null)
 }
 
 let serverInfoCache: { key: string; fields: { label: string; value: string }[] } | null = null

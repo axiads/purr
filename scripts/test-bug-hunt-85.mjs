@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 85 (bug hunt): one regression check per confirmed finding of the
  * row's findings report that this gate covers (F03, F21 and F22 live in
@@ -34,6 +35,7 @@ process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 /* the electron stub: userData and temp are this gate's temp dirs; the
    BrowserWindow fake records the file it was asked to load (F20) */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: (k) => k === 'temp' ? ${JSON.stringify(electronTemp)} : ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export class BrowserWindow {

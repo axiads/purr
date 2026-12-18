@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit testele proiectelor (row 02): loadInstructions si migratia v2->v3 pe
  * directoare temporare, cache-ul de proiecte al main-ului (row 02 (a)) si
@@ -21,6 +22,7 @@ import { tmpdir } from 'node:os'
    files.ts importa dialog/BrowserWindow doar la nivel de modul (testele nu
    le cheama pe ele). */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: (name) => {
   if (name === 'userData') return globalThis.__purrStubUserData ?? '/tmp/purr-stub-userdata'
   throw new Error('stub: app.getPath(' + name + ')')

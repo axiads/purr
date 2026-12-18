@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 52 (agent-quality): cheap deterministic checks for the prompt rules
  * and loop behaviours the real-model eval (scripts/eval-agent.mjs, manual)
@@ -41,6 +42,7 @@ mkdirSync(userDataDir, { recursive: true })
 process.env.PURR_TEST_HIDDEN = '1'
 process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -413,7 +415,8 @@ await check('decideTurn: a native call is the call (not the preamble); a content
     feedTurnChunk(st, { requestId: 'r', done: false, finishReason })
     return decideTurn(st, tools)
   }
-  const d = turn(NATIVE_STEP.content, [{ name: 'list_files', arguments: '{"depth": 2}' }, { name: 'read_file', arguments: '{}' }])
+  assert.equal(turn(NATIVE_STEP.content, [{ name: 'list_files', arguments: '{}' }, { name: 'read_file', arguments: '{}' }]).kind, 'invalid', 'surplus native calls require a corrective retry')
+  const d = turn(NATIVE_STEP.content, [{ name: 'list_files', arguments: '{"depth": 2}' }])
   assert.deepEqual(d, { kind: 'reply', reply: { kind: 'tool', name: 'list_files', args: { depth: 2 } }, raw: '{"tool":"list_files","args":{"depth":2}}' })
   // content null (Basalt) and empty arguments
   assert.deepEqual(turn('', [{ name: 'list_files', arguments: '' }]).reply, { kind: 'tool', name: 'list_files', args: {} })
@@ -429,7 +432,7 @@ await check('decideTurn: a native call is the call (not the preamble); a content
 })
 
 await check('loop: a native tool call runs at once (no preamble nudge); the history holds the JSON call', async () => {
-  const { events, requests } = await runLoop([NATIVE_STEP, 'The project has one file, `a.txt`.'], work)
+  const { events, requests } = await runLoop([{ ...NATIVE_STEP, toolCalls: NATIVE_STEP.toolCalls.map((fragments) => fragments.filter((call) => call.index !== 1)) }, 'The project has one file, `a.txt`.'], work)
   assert.equal(events.find((e) => e.kind === 'done')?.summary, 'The project has one file, `a.txt`.')
   const call = events.find((e) => e.kind === 'tool_call')
   assert.equal(call?.call.name, 'list_files')
@@ -439,6 +442,14 @@ await check('loop: a native tool call runs at once (no preamble nudge); the hist
   assert.ok(requests[1].messages.some((m) => m.role === 'assistant' && m.content === '{"tool":"list_files","args":{"depth":2}}'), 'the JSON call is not in the history')
   // purr sends no tools field: the native call is the server's doing
   assert.equal(requests[0].tools, undefined)
+})
+
+await check('loop: surplus native calls execute nothing until the one-call corrective retry', async () => {
+  const { events, requests } = await runLoop([NATIVE_STEP, '{"tool":"list_files","args":{"depth":2}}', 'One listing completed.'], work)
+  assert.equal(events.filter((event) => event.kind === 'tool_call').length, 1)
+  assert.equal(requests.length, 3)
+  assert.ok(requests[1].messages.some((message) => message.role === 'system' && message.content.includes('JSON')))
+  assert.equal(events.find((event) => event.kind === 'done')?.summary, 'One listing completed.')
 })
 
 await check('owner 2026-12-17: the prompt names today (no time) and forbids stating what was not read; system_info gives the clock', async () => {

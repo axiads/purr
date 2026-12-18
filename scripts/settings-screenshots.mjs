@@ -512,8 +512,6 @@ try {
     JSON.stringify(agentPanel));
   check('Agent: Computer access is a switch and on by default', await evalJs(`document.querySelector('#setComputerAccess').classList.contains('st-switch') && document.querySelector('#setComputerAccess').checked`));
   await capture('16-agent.png');
-  await evalJs(`(() => { document.querySelector('#agentAdvanced').open = true; return true; })()`);
-  await capture('16b-agent-advanced.png');
 
   /* ---- Memory ---- */
   await evalJs(`(async () => { await window.purr.memory.add({ fact: 'Prefers answers in Romanian' }); await window.purr.memory.add({ fact: 'Cares about PC resources: keep answers light on CPU and memory' }); return true; })()`);

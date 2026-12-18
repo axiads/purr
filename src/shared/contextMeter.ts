@@ -1,7 +1,9 @@
+import { TOKEN_ESTIMATE_DIVISOR } from './contextPolicy'
+
 /* ============================================================
     Context meter (row 23, extensions design §2.1): a pure
     chars -> tokens estimate of what the next request will carry.
-    No imports at all (the modelConfig.ts rule): safe for main,
+    Only shared pure imports: safe for main,
     preload and renderer alike, unit-testable from
     scripts/test-extensions.mjs without a DOM.
 
@@ -21,7 +23,7 @@ export interface ContextEstimate {
   historyTokens: number
   filesTokens: number
   draftTokens: number
-  /** contextReserveTokens + the answer cap of the mode in use */
+  /** Automatic safety space + the allocated answer target */
   reserveTokens: number
   /** system + history + files + draft + reserve */
   totalTokens: number
@@ -31,12 +33,12 @@ export interface ContextEstimate {
 }
 
 /**
- * The one chars -> tokens rule of the app (settings.speedDivisor, default 4):
+ * The shared fallback chars -> tokens rule (default 3.5):
  * characters divided by the divisor, rounded up. A non-positive or non-finite
- * divisor falls back to 1 instead of producing Infinity/NaN.
+ * divisor falls back to the automatic estimate instead of producing Infinity/NaN.
  */
-export function countTokens(text: string, divisor: number): number {
-  const d = Number.isFinite(divisor) && divisor > 0 ? divisor : 1
+export function countTokens(text: string, divisor = TOKEN_ESTIMATE_DIVISOR): number {
+  const d = Number.isFinite(divisor) && divisor > 0 ? divisor : TOKEN_ESTIMATE_DIVISOR
   const len = typeof text === 'string' ? text.length : 0
   return Math.ceil(len / d)
 }

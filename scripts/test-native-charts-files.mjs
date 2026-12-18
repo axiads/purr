@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 64 unit gate: native charts (part 1), real file exports (part 2)
  * and the artifact title/reference fix (part 3), plus the served-preview
@@ -22,6 +23,7 @@ import { join } from 'node:path'
    exportTool.ts pulls in through documents/index; the unit tests never call
    them, and the PDF path (renderPdfFromHtml) is a runtime check only. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

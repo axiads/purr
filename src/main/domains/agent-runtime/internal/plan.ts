@@ -148,10 +148,8 @@ export function renderPlanBlock(plan: AgentStepSpec[]): string {
     write_file joins the list (it creates or overwrites a source file). Row
     64: export_document too (it creates a file; VERIFY_RULE names it). */
 export const MUTATING_TOOLS: ToolName[] = ['edit_file', 'write_file', 'write_report', 'export_document', 'move_file', 'rename_file', 'run_shell']
-/** Tools that show the state of the machine, so an answer after one is
-    verified (plan 3.1). Row 40: read_file and search_code join the list
-    (the code-mode read/search tools). */
-export const VERIFYING_TOOLS: ToolName[] = ['read_document', 'list_files', 'search_in_documents', 'extract_table', 'read_file', 'search_code']
+/** Successful reads verify matching changed files; listings and searches do not. */
+export const VERIFYING_TOOLS: ToolName[] = ['read_document', 'read_file']
 
 /** Row 52: a run_shell command that only checks the project (build,
     typecheck, tests, lint, git status/diff/log) rather than changing it. The
@@ -167,6 +165,8 @@ export function isCheckCommand(command: string): boolean {
     return typeof script === 'string' && CHECK_WORD.test(script)
   }
   if (first === 'npx') return typeof second === 'string' && CHECK_WORD.test(second)
+  if (['python', 'python3', 'py'].includes(first) && second === '-m') return ['pytest', 'unittest', 'mypy', 'ruff'].includes(third ?? '')
+  if (first === 'node' && second === '--test') return true
   if (first === 'git') return ['status', 'diff', 'log', 'show'].includes(second ?? '')
   if (first === 'cargo' || first === 'go') return ['test', 'build', 'check', 'vet'].includes(second ?? '')
   if (first === 'make') return typeof second === 'string' && CHECK_WORD.test(second)
@@ -177,64 +177,95 @@ export function isCheckCommand(command: string): boolean {
     right after a change it never checked (plan 3.1). */
 export const VERIFY_NUDGE =
   'VERIFY FIRST: you changed files and have not checked the result yet. ' +
-  'Make one verification call now (read_document on the changed file, list_files, or run_shell with a test command), ' +
+  'Read the changed files or run the project test/build command. Fix failed checks or explicitly report what remains failing, ' +
   'then give the final answer and say what the check showed.'
 
-/**
- * Tracks "changed but not verified" over one run (plan 3.1); deterministic,
- * no I/O. The rules are the table of plan 3.1: a mutating call that executed
- * arms; a verifying call that executed clears; run_shell over another tool's
- * unverified change clears (a test command) without re-arming; a call that
- * did not execute (rejected confirm, ok false) changes nothing; update_plan,
- * web_search, fetch_url and the memory tools change nothing. beforeAnswer
- * returns 'nudge' exactly once per run while a change is unverified.
- */
-export class VerificationTracker {
-  private unverified: ToolName | null = null
-  private nudged = false
+/** Path-specific readback and structured project-check outcomes. A new edit
+ * gets a new nudge; unrelated reads and passing unrelated checks cannot hide
+ * failures. Unresolved checks remain explicit in the final answer without
+ * forcing an infinite retry loop on a broken project. */
+export interface VerificationResult {
+  args?: Record<string, unknown>
+  executed?: boolean
+  exitCode?: number | null
+}
 
-  /** afterTool: executed = false when the user rejected it or it failed.
-      Row 26 (§4.3): MCP tools are NEITHER mutating NOR verifying (no nudge),
-      so an mcp__ name changes nothing here; the parameter is the widened
-      AllowedToolName because the loop calls it with MCP names too. */
-  afterTool(name: AllowedToolName, executed: boolean, command?: string): void {
-    if (isMcpToolName(name)) return
-    if (!executed) return
-    if (name === 'run_shell') {
-      // row 52: a build / typecheck / test / lint / git status command IS a
-      // check: it clears a pending change and never arms on its own (a
-      // read-only question that ran the typecheck is not an unverified change)
-      if (typeof command === 'string' && isCheckCommand(command)) {
-        this.unverified = null
-        return
-      }
-      // a shell call while ANOTHER tool's change is unverified reads as the
-      // test command that verifies it: cleared, not re-armed (plan 3.1).
-      // With nothing unverified it arms like any mutating tool.
-      if (this.unverified !== null && this.unverified !== 'run_shell') this.unverified = null
-      else this.unverified = name
-      return
-    }
-    if (MUTATING_TOOLS.includes(name)) {
-      this.unverified = name
-      return
-    }
-    if (VERIFYING_TOOLS.includes(name)) {
-      this.unverified = null
-      return
-    }
-    // update_plan, web_search, fetch_url, remember_fact, forget_fact,
-    // list_facts: no change
+export class VerificationTracker {
+  private unverified = false
+  private revision = 0
+  private nudgedRevision = -1
+  private paths = new Set<string>()
+  private unknownChanges = false
+  private failedChecks = new Set<string>()
+
+  private path(args?: Record<string, unknown>): string | null {
+    const path = args?.['path']
+    return typeof path === 'string' && path.trim() ? path.trim().replace(/\\/g, '/').replace(/^\.\//, '') : null
   }
 
-  /** 'nudge' exactly once per run while a change is unverified; 'accept'
-      otherwise (plan 3.1). */
-  beforeAnswer(): 'accept' | 'nudge' {
-    if (this.unverified !== null && !this.nudged) {
-      this.nudged = true
+  afterTool(name: AllowedToolName, success: boolean, command?: string, details: VerificationResult = {}): void {
+    if (isMcpToolName(name)) return
+    if (name === 'run_shell' && typeof command === 'string' && isCheckCommand(command)) {
+      const checkKey = command.trim().replace(/\s+/g, ' ')
+      const metadataOnly = /^git\s+(status|log|show|diff)(?:\s|$)/.test(checkKey) && !checkKey.includes('--check')
+      if (!success || details.exitCode !== undefined && details.exitCode !== 0) {
+        if (details.executed || details.exitCode !== undefined) this.failedChecks.add(checkKey)
+        return
+      }
+      this.failedChecks.delete(checkKey)
+      if (metadataOnly) return
+      this.unverified = false
+      this.unknownChanges = false
+      this.paths.clear()
+      return
+    }
+    if (!success && !details.executed) return
+    if (MUTATING_TOOLS.includes(name as ToolName) || name === 'start_process') {
+      this.unverified = true
+      this.revision++
+      const path = this.path(details.args)
+      if (name === 'edit_file' && Array.isArray(details.args?.edits) && details.args.edits.length > 0) {
+        for (const edit of details.args.edits) {
+          const editedPath = edit && typeof edit === 'object' ? this.path(edit as Record<string, unknown>) : null
+          if (editedPath) this.paths.add(editedPath)
+          else this.unknownChanges = true
+        }
+        return
+      }
+      if (path && ['edit_file', 'write_file', 'write_report', 'export_document'].includes(name)) this.paths.add(path)
+      else this.unknownChanges = true
+      return
+    }
+    if (success && (name === 'read_file' || name === 'read_document')) {
+      const path = this.path(details.args)
+      if (path) this.paths.delete(path)
+      if (!this.unknownChanges && this.paths.size === 0) this.unverified = false
+    }
+  }
+
+  snapshot(): { paths: string[]; unknownChanges: boolean; failedChecks: string[] } {
+    return { paths: [...this.paths], unknownChanges: this.unknownChanges || this.unverified && this.paths.size === 0, failedChecks: [...this.failedChecks] }
+  }
+  restore(value?: { paths: string[]; unknownChanges: boolean; failedChecks: string[] }): void {
+    if (!value) return
+    this.paths = new Set(value.paths)
+    this.unknownChanges = value.unknownChanges
+    this.failedChecks = new Set(value.failedChecks)
+    this.unverified = this.unknownChanges || this.paths.size > 0
+  }
+
+  beforeAnswer(): 'nudge' | 'accept' {
+    if ((this.unverified || this.failedChecks.size > 0) && this.nudgedRevision !== this.revision) {
+      this.nudgedRevision = this.revision
       return 'nudge'
     }
     return 'accept'
+  }
+
+  finalWarning(): string | null {
+    if (this.failedChecks.size > 0) return 'Verification warning: a project check failed and has not subsequently passed.'
+    if (this.unverified) return 'Verification warning: the latest changes have not been verified.'
+    return null
   }
 }
 

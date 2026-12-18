@@ -7,7 +7,8 @@ import { setModelPop } from './popovers'
 import { refreshEngineStatus } from './engine'
 import { connectActionsRow } from './connectActions'
 import { buildModelSearch, refocusModelSearch } from '../../../modelPickCards'
-import { isLoopbackBaseUrl } from '../../../../../shared/runWait'
+import { providerIsLocal } from './serverInfo'
+import { LOCAL_GROUP_ICON, CLOUD_GROUP_ICON } from './groupIcons'
 import { searchModels } from '../../../../../shared/providerPresets'
 import type { ModelMeta } from '../../../../../shared/contracts/providers'
 
@@ -44,7 +45,7 @@ export function renderModelList(): void {
   const provOf = (pid: string) => engine.providers.find((p) => p.id === pid)
   const isLocal = (pid: string) => {
     const p = provOf(pid)
-    return !!p && !p.preset && isLoopbackBaseUrl(p.baseUrl)
+    return !!p && providerIsLocal(p)
   }
   const pids = [...new Set(engine.models.map((m) => m.providerId))]
   for (const [title, ids] of [['Local', pids.filter(isLocal)], ['Cloud', pids.filter((x) => !isLocal(x))]] as const) {
@@ -54,9 +55,9 @@ export function renderModelList(): void {
     head.setAttribute('data-role', 'picker-group')
     // owner 2026-12-17: an icon before each group's name - a computer for
     // Local, a cloud for Cloud
-    const icon = title === 'Local'
-      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'
-      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5H7Z"/></svg>'
+    // the two glyphs live in groupIcons.ts: the footer pill's mark shows
+    // the same pictures (owner 2026-12-18)
+    const icon = title === 'Local' ? LOCAL_GROUP_ICON : CLOUD_GROUP_ICON
     head.innerHTML = `<span class="picker-group-name">${icon}${esc(title)}</span>`
     box.appendChild(head)
     for (const pid of ids) {

@@ -187,7 +187,7 @@ try {
   await evalJs(`document.querySelector('#cwSave').click()`);
   const closed = await waitFor(`!document.querySelector('#connWizardModal').classList.contains('open')`, 40);
   check('wizard: Save and use saves and closes the page', !!closed);
-  const pill = await waitFor(`(() => { const t = document.querySelector('#modelPillText')?.textContent ?? ''; return t.includes('gpt-6.2-sol') ? t : ''; })()`, 40, 300);
+  const pill = await waitFor(`(() => { const t = (document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? ''); return t.includes('gpt-6.2-sol') ? t : ''; })()`, 40, 300);
   check('auto-select: the new connection selected the Recommended pick (gpt-6.2-sol)', /gpt-6\.2-sol/.test(pill ?? ''), String(pill));
   // the footer picker (owner 2026-12-17): the Cloud group, the search box,
   // the model rows; the selected one is marked
@@ -236,7 +236,7 @@ try {
   })()`);
   await sleep(200);
   await evalJs(`[...document.querySelectorAll('#modelList [data-role="picker-model"]')].find((r) => (r.title ?? '').startsWith('gpt-6-luna on ')).click()`);
-  const pill2 = await waitFor(`(() => { const t = document.querySelector('#modelPillText')?.textContent ?? ''; return t.includes('gpt-6-luna') ? t : ''; })()`, 20);
+  const pill2 = await waitFor(`(() => { const t = (document.querySelector('#modelPillText')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? ''); return t.includes('gpt-6-luna') ? t : ''; })()`, 20);
   check('picker: a row click selects that model', /gpt-6-luna/.test(pill2 ?? ''), String(pill2));
   // the key never shows in the page
   const leak = await evalJs(`document.body.innerHTML.includes('purr-test-good-key')`);

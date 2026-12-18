@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit tests for row 40 (code-mode-and-doc-followups): the code-mode tree
  * tools (list_files recursion, read_file, search_code, edit_file/write_file
@@ -24,6 +25,7 @@ const scriptDir = fileURLToPath(new URL('.', import.meta.url))
 /* electron stub: only for the tools.ts -> files.ts module-level import
    (dialog / BrowserWindow); the tests never call them. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

@@ -3,11 +3,27 @@
 import type { Session } from '../../workspace'
 import type { SessionSummary } from '../../../../../shared/summary'
 import { schedulePersist, flushPersist, api, toast } from '../../../shell'
-import { cur } from '../../workspace'
+import { cur, nid } from '../../workspace'
 import { engine, renderEngine } from '../../providers'
 import { SESSION_KEEP_RECENT } from '../../../../../shared/summary'
 import { renderMessages } from './messages'
 import { updateSendState } from './composer'
+import { scheduleComposerMeter, setServerCtx } from './meter'
+let manualCompaction: { sessionId: string; requestId: string; controller: AbortController } | null = null
+
+/* engine.running blocks Send in every session while a manual compaction
+   runs, so Stop (and Esc) must reach it from any session, and deleting its
+   session stops it (onlySession). */
+export function hasManualCompaction(): boolean { return manualCompaction !== null }
+
+export function stopManualCompaction(onlySession?: string): boolean {
+  if (!manualCompaction) return false
+  if (onlySession !== undefined && manualCompaction.sessionId !== onlySession) return false
+  manualCompaction.controller.abort()
+  void api.session.cancelCompact(manualCompaction.requestId).catch(() => undefined)
+  return true
+}
+
 /* ---------------- session summary (row 29) ---------------- */
 
 /** The session's valid summary, or null: a summary whose text is blank or
@@ -64,6 +80,8 @@ export function summaryMarkerEl(summary: SessionSummary, s: Session): HTMLElemen
     next request sends (the full history again, still capped by section 1). */
 function clearSessionSummary(s: Session): void {
   s.summary = undefined
+  setServerCtx(null)
+  scheduleComposerMeter()
   // review 1: without this the automatic check of the next send would build a
   // new summary at once whenever the history is above the trigger, and the
   // request would not carry the full history the plan promises (2.4)
@@ -77,13 +95,17 @@ function clearSessionSummary(s: Session): void {
     failure changes nothing and the request goes as today. */
 const skipAutoCompactOnce = new Set<string>()
 
-export async function autoCompactSession(s: Session, upTo: number): Promise<void> {
+export async function autoCompactSession(s: Session, upTo: number, pending?: { requestId: string; signal: AbortSignal }): Promise<void> {
   if (skipAutoCompactOnce.delete(s.id)) return
   try {
     await flushPersist()
-    const r = await api.session.compact({ sessionId: s.id, upTo, manual: false })
+    if (pending?.signal.aborted) return
+    const r = await api.session.compact({ sessionId: s.id, upTo, manual: false, ...(pending ? { requestId: pending.requestId } : {}) })
+    if (pending?.signal.aborted) return
     if (r && typeof r === 'object' && 'summary' in r && r.summary && typeof r.summary.text === 'string' && r.summary.text.trim()) {
       s.summary = r.summary
+      setServerCtx(null)
+      scheduleComposerMeter()
       schedulePersist()
       renderMessages()
     }
@@ -99,18 +121,24 @@ export async function compactConversation(): Promise<void> {
   // row 45 part 8: the guard the removed Compact button's disabled state
   // carried (row 29): with fewer than SESSION_KEEP_RECENT + 2 uncovered
   // messages there is nothing to compact
-  if (s.messages.length - coveredCount(s) < SESSION_KEEP_RECENT + 2) {
+  if (s.messages.length - coveredCount(s) < 3) {
     toast('Nothing to compact')
     return
   }
+  const pending = { sessionId: s.id, requestId: nid('compact'), controller: new AbortController() }
+  manualCompaction = pending
   engine.running = true
   updateSendState()
   renderEngine()
   try {
     await flushPersist()
-    const r = await api.session.compact({ sessionId: s.id, upTo: s.messages.length, manual: true })
+    if (pending.controller.signal.aborted) { toast('Conversation compaction stopped'); return }
+    const r = await api.session.compact({ sessionId: s.id, upTo: s.messages.length, manual: true, requestId: pending.requestId })
+    if (pending.controller.signal.aborted) { toast('Conversation compaction stopped'); return }
     if (r && typeof r === 'object' && 'summary' in r && r.summary && typeof r.summary.text === 'string' && r.summary.text.trim()) {
       s.summary = r.summary
+      setServerCtx(null)
+      scheduleComposerMeter()
       schedulePersist()
       renderMessages()
       toast('Conversation compacted')
@@ -122,6 +150,7 @@ export async function compactConversation(): Promise<void> {
   } catch {
     toast('Could not compact the conversation', '!')
   } finally {
+    if (manualCompaction === pending) manualCompaction = null
     engine.running = false
     updateSendState()
     renderEngine()

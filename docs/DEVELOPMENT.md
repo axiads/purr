@@ -41,12 +41,14 @@ audit line by line.
   purr only stops engines it started.
 - **Real model list with real metadata**: size, quantization, family, parameter count, context
   length (via Ollama `/api/show`), loaded VRAM (via `/api/ps`), vision capability when probed.
-- **Sandboxed agent loop.** With the engine online, messages route through an agent that can plan
+- **Guarded agent loop.** With the engine online, messages route through an agent that can plan
   steps and use an explicit tool set of fourteen: `list_files`, `read_document`,
   `search_in_documents`, `extract_table`, `move_file`, `rename_file`, `write_report`,
   `remember_fact`, `forget_fact`, `run_shell`, `edit_file`, `fetch_url`, `update_plan`,
   `web_search`. Every path is guarded:
   safe-path checks plus containment in the work folder or the explicitly attached files.
+  This containment applies to file tools. Approved commands run with the user's OS permissions;
+  their working folder and argument checks are not a filesystem sandbox.
   Destructive tools (move, rename, `edit_file`, `run_shell`) ask for confirmation with a
   human-readable preview first (on by default; the confirmation preference in settings turns it off); `run_shell` runs without shell semantics (a quote-aware tokenizer,
   no `;`/`|`/`$()` expansion), and `fetch_url` only reaches the URL the model asked for, and only
@@ -345,25 +347,26 @@ renderer (UI only, no business logic)
 preload  src/preload/index.ts     window.purr API surface
       |
 main process
-  src/main/providers/   detect.ts, ollamaProvider.ts, openaiProvider.ts, wire.ts
-  src/main/docs/        pdf.ts, docx.ts, xlsx.ts, csv.ts, text.ts, chunker.ts, zip.ts, images.ts
-  src/main/agent/       loop.ts, tools.ts, guards.ts, jsonRepair.ts, prompts.ts
-  src/main/setup/       hardware.ts, catalog.ts, recommend.ts, releases.ts, download.ts, archive.ts,
+  src/main/domains/providers/internal/   detect.ts, ollamaProvider.ts, openaiProvider.ts, wire.ts
+  src/main/domains/documents/internal/parsers/        pdf.ts, docx.ts, xlsx.ts, csv.ts, text.ts, chunker.ts, zip.ts, images.ts
+  src/main/domains/agent-runtime/internal/       loop.ts, tools.ts, guards.ts, jsonRepair.ts, prompts.ts
+  src/main/domains/setup/internal/       hardware.ts, catalog.ts, recommend.ts, releases.ts, download.ts, archive.ts,
                         engines.ts, installers.ts, uv.ts, runner.ts, manager.ts, sourceOrigin.ts, ipc.ts
-  src/main/files.ts     guarded fs operations (parsed reads, moves)
-  src/main/memory.ts    memory.json store + background extraction helpers
-  src/main/projects.ts  project store, instructions, session scope
-  src/main/store.ts     v3 schema: sessions + projects + settings + migrations
-  src/main/index.ts     IPC handlers only; no logic beyond delegation
+  src/main/domains/documents/internal/files.ts     guarded fs operations (parsed reads, moves)
+  src/main/domains/memory/internal/memory.ts    memory.json store + background extraction helpers
+  src/main/domains/documents/internal/projects.ts  project store, instructions, session scope
+  src/main/domains/memory/internal/store.ts     v3 schema: sessions + projects + settings + migrations
+  src/main/index.ts     app lifecycle, window security and IPC registration
 ```
 
 Principles: the agent loop lives in the main process and the renderer only renders idempotent
-events; every filesystem write goes through the guarded `files.ts`; one AbortController per run
+events; built-in file writes go through the document and safety gates; one AbortController per run
 cancels stream and tools together; no new runtime dependencies, no new visual language.
 
 ## Privacy
 
-Nothing leaves the machine on its own: no analytics, no update checks. Model traffic goes only to
+There is no telemetry or analytics. Automatic update checks contact GitHub by default;
+Settings > About can disable them. Updates download only when the user requests them. Model traffic goes only to
 the endpoints you configure: a local engine, or a cloud API (OpenAI, Anthropic, DeepSeek,
 OpenRouter) for a connection you added, with that connection's key. The
 agent's two network tools are off unless the "Allow web access" setting is on:
@@ -381,3 +384,67 @@ weights when it first serves a model.
 ## License
 
 MIT, see `LICENSE`.
+## Standard validation
+
+Run `npm run check` before opening a pull request. It checks TypeScript, the fast source
+regressions, the production build, the incremental-history interaction test, all non-UI unit gates and documentation links. On headless
+Linux use `xvfb-run -a npm run check`, since some integration gates still launch Electron.
+The pull request workflow runs this same command. `npm test` alone runs only the fast
+regressions and credential codec tests, not the complete behavioral suite.
+
+`npm run test:ui` runs all unit gates, including the interactive UI checks. For packaging and
+full application checks, use `npm run test:runtime` on Linux. Cross-platform release checks
+remain in the release workflow.
+
+Credentials are encoded only at the persistence boundary in `settingsSecrets.ts`; the main
+process retains plain values for provider requests and returns redacted settings over IPC.
+The `secretStorage.ts` adapter uses Electron's asynchronous safeStorage API and refuses
+Linux's `basic_text` backend. Locked keyrings and decryption errors block profile overwrites.
+Commands run with the user's OS permissions; argument checks and cwd are not an OS sandbox.
+Undo covers built-in file changes, not command or MCP side effects.
+
+## Performance measurements
+
+Run `npm run bench:performance` to build the app and measure synthetic CSV, DOCX, PDF and
+XLSX processing, cache hits, a 4,000-file project and a conversation with 600 messages.
+The report is saved as `performance-results/latest.json` (ignored by Git). The benchmark
+uses a temporary profile, disables automatic provider probes and updates, and removes its
+fixtures and only its own Electron processes on completion. No model or real user profile
+is used. A graphical display is needed for the hidden Electron window; on headless Linux
+use `xvfb-run -a npm run bench:performance`.
+
+Options after `--`: `--samples 5`, `--backend-only`, `--renderer-only`, and
+`--output /path/to/report.json`. For a built checkout you can run the Node script directly.
+Do not run two benchmark instances together or compare timings across machines as if they
+were regressions. The JSON includes every sample and machine metadata. Disk caches are not
+cleared; a cold parse means a new application-cache key, not cold storage. Startup is one
+spawn-to-ready observation including CDP polling; conversation switches are repeated.
+Renderer JS heap and main-process RSS are snapshots, not total application or idle memory.
+
+The [initial measurements and priorities](performance/2026-12-18.md) document the first
+baseline and the optimizations verified against it. Timing limits are not CI gates; the
+behavior of optimized parsing and search paths is covered by `npm test` and the code-tools
+gates instead.
+
+The [incremental-history follow-up](performance/2026-12-18-history.md) records the conversation
+rendering improvement. `npm run test:history` tests it with a real hidden Electron window,
+including scroll anchoring, summaries, preview identity, session switches, streaming and Stop.
+It is included in `npm run check`; a display or `xvfb-run` is required on Linux.
+
+## Long coding regression checks
+
+`npm run test:long-coding` exercises context accounting, rolling compaction, read recovery,
+verification outcomes and foreground process cancellation. `npm run test:long-coding:ui`
+also checks automatic and manual compaction cancellation in real Electron. Both are part
+of `npm run check`; UI checks require a display or `xvfb-run` on Linux. See the
+[fix report](audits/long-coding-2026-12-18-fixes.md) for coverage and limits.
+
+Context configuration is automatic. The shared policy and server-count validity rules are
+documented in the [automatic context report](audits/automatic-context-2026-12-18.md).
+The former reserve and divisor keys are retained only for profile compatibility.
+
+The [compaction implementation report](audits/compaction-forja-2026-12-18-fixes.md) explains
+transactional checkpoints, per-session transcripts, original-result references and recovery.
+`tests/checkpoint.test.mjs` and the long-coding harness cover the invariants. The optional
+`node scripts/eval-compaction.mjs BASE_URL MODEL_ID REPORT_JSON` runs a small synthetic
+evaluation against a local model; it does not replace coding quality benchmarks.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 78 (cross-platform audit): the OS-specific behaviour of purr, in two
  * groups.
@@ -28,6 +29,7 @@ import { tmpdir } from 'node:os'
 /* electron stub: tools.ts -> files.ts imports electron at module level
    (the pattern of scripts/test-shell-edit.mjs); never called here. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

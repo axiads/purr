@@ -5,26 +5,40 @@
    link opens this tab at that run. */
 import type { RunMsg } from './types'
 import { $, esc } from '../../../shell'
+import { folderIcon, plainIconSvg } from '../../../fileIcons'
 import { cur } from '../../workspace'
 import { activityRow, activitySummaryParts } from './runActivity'
 import { fmtStageTime } from './runStages'
 
-let tab: 'explorer' | 'trajectory' = 'explorer'
+export type RightTab = 'explorer' | 'trajectory' | 'scm'
+
+let tab: RightTab = 'explorer'
 
 export function trajectoryOpen(): boolean {
   return tab === 'trajectory'
 }
 
-function setTab(next: 'explorer' | 'trajectory'): void {
+function setTab(next: RightTab): void {
   tab = next
   const panel = document.querySelector<HTMLElement>('#rightPanel')
   panel?.classList.toggle('traj-on', tab === 'trajectory')
+  panel?.classList.toggle('scm-on', tab === 'scm')
   document.querySelectorAll<HTMLElement>('#rightTabs [data-rtab]').forEach((b) => {
     const on = b.dataset.rtab === tab
     b.classList.toggle('on', on)
     b.setAttribute('aria-selected', String(on))
   })
   if (tab === 'trajectory') renderTrajectory()
+}
+
+/** The right panel's current tab (owner 2026-12-18): sourceControl.ts reads
+    it to decide whether its section shows and falls back off it. */
+export function rightTab(): RightTab {
+  return tab
+}
+
+export function setRightTab(next: RightTab): void {
+  setTab(next)
 }
 
 /** Opens the panel (when hidden) on Trajectory, at run msgId. */
@@ -95,6 +109,15 @@ export function renderTrajectory(): void {
 
 export function initTrajectory(): void {
   document.querySelectorAll<HTMLElement>('#rightTabs [data-rtab]').forEach((b) => {
-    b.addEventListener('click', () => setTab(b.dataset.rtab === 'trajectory' ? 'trajectory' : 'explorer'))
+    b.addEventListener('click', () => setTab((b.dataset.rtab ?? 'explorer') as RightTab))
+  })
+  // owner 2026-12-18: each tab carries its glyph, in the tab's own colour
+  const glyphs: Record<string, ReturnType<typeof plainIconSvg>> = {
+    explorer: plainIconSvg(folderIcon(false), 13),
+    trajectory: plainIconSvg({ family: 'route', colorVar: '--accent' }, 13),
+  }
+  document.querySelectorAll<HTMLElement>('#rightTabs [data-rtab]').forEach((b) => {
+    const ico = glyphs[b.dataset.rtab ?? '']
+    if (ico && !b.querySelector('svg')) b.innerHTML = ico + b.innerHTML
   })
 }

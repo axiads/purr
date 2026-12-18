@@ -12,7 +12,8 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { isPurrCommittableRel, isPurrStateRel } from '../../../../shared/scm'
+import { isPurrCommittableRel, isPurrStateRel, parseScmLogLines, parseScmRefs } from '../../../../shared/scm'
+import type { ScmCommit, ScmLog } from '../../../../shared/contracts/types'
 import { gitAvailable } from '../../../lib/gitPresence'
 
 /** One changed file of `git status --porcelain`: the raw XY index/worktree
@@ -381,4 +382,39 @@ export async function scmPull(workFolder: string): Promise<ScmResult> {
   if (run === null) return { ok: false, error: 'git is not available (or the pull timed out)' }
   if (run.code !== 0) return { ok: false, error: sliceError(run) }
   return { ok: true, output: sliceOut(run) }
+}
+
+/** owner 2026-12-18 (VS Code-style graph): the commits of the Graph section.
+    `git log --topo-order` HEAD first, the ref names per commit from
+    for-each-ref, and the outgoing set from `rev-list @{upstream}..HEAD` when
+    the branch has an upstream (the same upstream the status reads). */
+const SCM_LOG_LIMIT = 80
+
+export async function scmLog(workFolder: string): Promise<ScmLog> {
+  const empty: ScmLog = { available: false, head: null, commits: [] }
+  if (!(await gitAvailable())) return { ...empty, gitMissing: true }
+  if (!(await isRepo(workFolder))) return empty
+  const headRun = await runGitScm(workFolder, ['rev-parse', 'HEAD'])
+  const head = headRun !== null && headRun.code === 0 && headRun.out.trim() !== '' ? headRun.out.trim() : null
+  // a repository without commits yet: git log exits non-zero, the panel shows
+  // an empty graph instead of an error
+  const logRun = await runGitScm(workFolder, ['log', `--max-count=${SCM_LOG_LIMIT}`, '--topo-order', '--pretty=format:%H%x1f%an%x1f%s'])
+  if (logRun === null || logRun.code !== 0) return { available: true, head, commits: [] }
+  const refsRun = await runGitScm(workFolder, ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(*objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'])
+  const byHash = refsRun !== null && refsRun.code === 0 ? parseScmRefs(refsRun.out) : new Map<string, string[]>()
+  let outgoingSet: Set<string> | null = null
+  const upRun = await runGitScm(workFolder, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+  if (upRun !== null && upRun.code === 0) {
+    const rl = await runGitScm(workFolder, ['rev-list', '@{upstream}..HEAD'])
+    if (rl !== null && rl.code === 0) outgoingSet = new Set(rl.out.split('\n').filter((h) => h !== ''))
+  }
+  const commits: ScmCommit[] = parseScmLogLines(logRun.out).map((r) => ({
+    hash: r.hash,
+    short: r.hash.slice(0, 7),
+    author: r.author,
+    subject: r.subject,
+    refs: byHash.get(r.hash) ?? [],
+    outgoing: outgoingSet?.has(r.hash) ?? false,
+  }))
+  return { available: true, head, commits }
 }

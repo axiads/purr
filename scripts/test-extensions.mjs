@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit testele pentru jumatatea pura a row 23 (chat-polish):
  *   X1 - src/shared/contextMeter.ts (estimateContext / countTokens /
@@ -129,10 +130,10 @@ check('X1: countTokens rounds up and survives a non-positive or non-finite divis
   assert.equal(countTokens('abcde', 4), 2) // ceil(5/4)
   assert.equal(countTokens('', 4), 0)
   // control negativ cu control pozitiv pereche: divisorul 0 (sau negativ /
-  // NaN) cade pe 1 in loc de Infinity/NaN
-  assert.equal(countTokens('abcd', 0), 4)
-  assert.equal(countTokens('abcd', -2), 4)
-  assert.equal(countTokens('abcd', NaN), 4)
+  // NaN) uses the automatic 3.5 rather than producing Infinity/NaN
+  assert.equal(countTokens('abcd', 0), 2)
+  assert.equal(countTokens('abcd', -2), 2)
+  assert.equal(countTokens('abcd', NaN), 2)
   assert.equal(countTokens('abcd', 2), 2)
 })
 
@@ -1419,7 +1420,8 @@ fs.mkdirSync(r26UserData, { recursive: true })
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') {
-      const src = `export const app = { getVersion: () => '0.4.0-test', getPath: () => ${JSON.stringify(r26UserData)} }`
+      const src = `${fakeSecretStorageSource}
+export const app = { getVersion: () => '0.4.0-test', getPath: () => ${JSON.stringify(r26UserData)} }`
       return { url: `data:text/javascript,${encodeURIComponent(src)}`, shortCircuit: true, format: 'module' }
     }
     return nextResolve(specifier, context)

@@ -12,8 +12,10 @@ import { app } from 'electron'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { systemSecretStorage } from '../../../lib/secretStorage'
+import { encodeSettingsSecrets, decodeSettingsSecrets } from './settingsSecrets'
 import { writeFileAtomic } from '../../../lib/atomicWrite'
-import type { PersistedState, Project } from '../../../../shared/contracts/types'
+import type { PersistedState, Project, WindowBounds } from '../../../../shared/contracts/types'
 import { applyLegacyConfirm, defaultsCopy, mergeSettingsSecrets, migratePermMode, normalizeSettings, type Settings } from '../../../../shared/settings'
 import { type Approvals, MAX_APPROVED_FILES, MAX_APPROVED_ROOTS, MIGRATION_APPROVALS, emptyApprovals, migrateApprovals, normalizeApprovals, pruneApprovals, setProtectedProvider, stateRefs } from './approvals'
 import { buildProtectedList } from '../../safety/index'
@@ -138,6 +140,33 @@ function switchHomeApproved(a: Approvals, settings: Settings): Approvals {
    readBlocked names the error; bootBlocked marks a block that happened
    before any good read in this process (the renderer then seeded a fresh
    state, which must never land over the real file: refused until restart). */
+/* owner 2026-12-18: the window geometry, main-owned like projects: a
+   renderer store:save never carries it, so the cache (not the payload) is
+   what saveState writes back. */
+let windowBoundsCache: WindowBounds | null = null
+
+/** A stored geometry is trusted only when it is finite and sane; anything
+    else (old files, hand-edited fields) falls to null = the default size. */
+export function normalizeWindowBounds(v: unknown): WindowBounds | null {
+  if (!v || typeof v !== 'object') return null
+  const b = v as Record<string, unknown>
+  if (![b.x, b.y, b.width, b.height].every((n) => typeof n === 'number' && Number.isFinite(n))) return null
+  if ((b.width as number) < 400 || (b.height as number) < 300) return null
+  return { x: b.x as number, y: b.y as number, width: b.width as number, height: b.height as number, maximized: b.maximized === true }
+}
+
+/** The geometry to restore at the next start (null = the default size). */
+export function getWindowBounds(): WindowBounds | null {
+  return windowBoundsCache
+}
+
+/** Main writes the geometry on window close; the next start restores it. */
+export async function setWindowBounds(b: WindowBounds | null): Promise<void> {
+  await ensureLoaded()
+  windowBoundsCache = b
+  await saveState(baseState())
+}
+
 let readBlocked: string | null = null
 let bootBlocked = false
 const READ_RETRY_DELAYS_MS = [50, 150, 400]
@@ -178,7 +207,7 @@ export async function loadState(): Promise<PersistedState | null> {
     if (raw === '') throw new Error('missing')
     parsed = JSON.parse(raw)
   } catch {
-    if (saveGeneration !== generation) return lastState
+    if (saveGeneration !== generation) { await writeChain; return lastState }
     // lipseste sau e corupt: default-uri, boot-ul nu trebuie sa moara
     settingsCache = defaultsCopy()
     projectsCache = []
@@ -189,7 +218,7 @@ export async function loadState(): Promise<PersistedState | null> {
     lastState = null
     return null
   }
-  if (saveGeneration !== generation) return lastState
+  if (saveGeneration !== generation) { await writeChain; return lastState }
   if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as PersistedState).sessions)) {
     settingsCache = defaultsCopy()
     projectsCache = []
@@ -201,6 +230,21 @@ export async function loadState(): Promise<PersistedState | null> {
     return null
   }
   const src = parsed as PersistedState & Record<string, unknown>
+  // A locked keyring or corrupt ciphertext must never reset a profile to
+  // defaults and let an autosave replace the only copy of its credentials.
+  try {
+    src.settings = await decodeSettingsSecrets(src.settings, systemSecretStorage) as Settings
+  } catch (error) {
+    readBlocked = 'secure credential storage'
+    // at boot there is nothing good in memory: main shows the error and
+    // quits. Later (lastState from a good read) the caches stay and the
+    // callers, which rely on loadState not throwing, get them; saveState
+    // still cannot write plaintext (the encode refuses a locked keyring).
+    if (lastState !== null) return lastState
+    bootBlocked = true
+    throw error
+  }
+  if (saveGeneration !== generation) { await writeChain; return lastState }
   const fileVersion = typeof src.version === 'number' ? src.version : 1
   lastMigrations = Array.isArray(src.migrations)
     ? src.migrations.filter((m): m is string => typeof m === 'string')
@@ -208,6 +252,7 @@ export async function loadState(): Promise<PersistedState | null> {
   // row 58 part 2: a file from before the global permission mode starts it
   // from the session that was active (its old per-session mode)
   settingsCache = normalizeSettings(migratePermMode(src.settings, src.sessions, src.currentId))
+  windowBoundsCache = normalizeWindowBounds(src.windowBounds)
   projectsCache = normalizeProjects(src.projects)
   const migrated: PersistedState = {
     ...src,
@@ -288,15 +333,18 @@ export async function saveState(state: PersistedState): Promise<void> {
     migrations: lastMigrations,
     // row 59 part 2: main's approval record, never the argument's
     approvals: approvalsCache,
+    // owner 2026-12-18: main-owned like the approvals and the projects
+    windowBounds: windowBoundsCache,
   }
-  lastState = out
   saveGeneration++
   const file = storePath()
-  const body = JSON.stringify(out, null, 2)
   const write = writeChain.then(async () => {
+    const diskSettings = await encodeSettingsSecrets(out.settings, systemSecretStorage)
+    const body = JSON.stringify({ ...out, settings: diskSettings }, null, 2)
     await fs.mkdir(join(file, '..'), { recursive: true })
     // audit 55 zone 3 (F14b/c): fsync before the rename, temp removed on failure
-    await writeFileAtomic(file, body)
+    await writeFileAtomic(file, body, 0o600)
+    lastState = out
   })
   // o scriere esuata nu blocheaza coada; apelantul ei primeste totusi eroarea
   writeChain = write.catch(() => undefined)
@@ -307,7 +355,7 @@ export async function saveState(state: PersistedState): Promise<void> {
     queued so far has landed (never rejects); both quit holds in main wait on
     it, bounded, so the renderer's last save reaches disk. */
 export function pendingStoreWrites(): Promise<void> {
-  return writeChain
+  return settingsWriteChain.then(() => writeChain)
 }
 
 /* Audit 55 zone 3 (F7): before the first loadState, lastState is null and a
@@ -374,7 +422,14 @@ export function onSettingsSaved(fn: (s: Settings) => void): void {
  * corupt da starea minimala, cu sesiuni goale. Proiectele din
  * cache (row 02 (a)) sunt pastrate si de aceasta cale.
  */
-export async function setSettings(next: unknown): Promise<Settings> {
+let settingsWriteChain: Promise<unknown> = Promise.resolve()
+export function setSettings(next: unknown): Promise<Settings> {
+  const write = settingsWriteChain.then(() => persistSettings(next))
+  settingsWriteChain = write.catch(() => undefined)
+  return write
+}
+
+async function persistSettings(next: unknown): Promise<Settings> {
   await ensureLoaded()
   // row 62 part 2: the switch is THE main-side action that approves the home
   // root (row 59's record); the renderer only ever sends the boolean
@@ -387,9 +442,15 @@ export async function setSettings(next: unknown): Promise<Settings> {
   // clearHeaders by name; dropped when the server's target changes)
   // row 58 part 2: an old writer flipping only confirmDestructive still
   // moves the global permission mode
+  const previousSettings = settingsCache
   settingsCache = normalizeSettings(mergeSettingsSecrets(applyLegacyConfirm(next, settingsCache), settingsCache))
   const base = baseState()
-  await saveState({ ...base, settings: settingsCache })
+  try {
+    await saveState({ ...base, settings: settingsCache })
+  } catch (error) {
+    settingsCache = previousSettings
+    throw error
+  }
   // row 62 part 2: turning Computer access on approves the home root once;
   // turning it off keeps the record (the start-of-process pruning drops it
   // while no session references it, approvals.ts stateRefs)

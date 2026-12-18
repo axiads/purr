@@ -1,3 +1,4 @@
+import { readRunHistory } from '../continuityStore'
 /* Refactor C2: the read-side tools (list_files, read_document, read_file, search_code, search_in_documents, extract_table), moved verbatim from tools.ts. */
 import { promises as fs } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
@@ -94,6 +95,14 @@ export async function readDocument(ctx: ContainmentContext, args: Record<string,
    a path crossing a symlink is refused (assertNoSymlinkBelowInCode). */
 
 export async function readFileTool(ctx: ContainmentContext, args: Record<string, unknown>): Promise<ToolResult> {
+  if (typeof args['path'] === 'string' && args['path'].startsWith('purr-history:')) {
+    if (!ctx.sessionId) throw new Error('A session is required for run history')
+    const text = await readRunHistory(ctx.sessionId, args['path'])
+    if (typeof args['charOffset'] === 'number' && Number.isFinite(args['charOffset'])) return { ok: true, observation: text.slice(Math.max(0, Math.floor(args['charOffset'])), Math.max(0, Math.floor(args['charOffset'])) + MAX_READ_CHARS) }
+    const offset = typeof args['offset'] === 'number' ? Math.max(1, Math.floor(args['offset'])) : 1
+    const limit = typeof args['limit'] === 'number' ? Math.max(1, Math.min(200, Math.floor(args['limit']))) : 100
+    return { ok: true, observation: text.split('\n').slice(offset - 1, offset - 1 + limit).map((line, index) => `${offset + index}: ${line}`).join('\n').slice(0, MAX_READ_CHARS) }
+  }
   const p = resolveContainedPath(argString(args, 'path'), ctx)
   assertSafePath(p)
   assertNoSymlinkBelowInCode(ctx, p, args['path'], 'read_file')
@@ -169,7 +178,7 @@ export async function searchCode(ctx: ContainmentContext, args: Record<string, u
   if (root) {
     // review row 40: the search walk has its own, larger cap (the list_files
     // 400-entry cap silently hid every file past it from the search)
-    const walk = await walkTree(root, { fileFilter: 'code', sniffFiles: false, maxEntries: SEARCH_WALK_MAX_ENTRIES, skipPath: protectedSkip(ctx) })
+    const walk = await walkTree(root, { fileFilter: 'code', sniffFiles: false, includeSizes: false, maxEntries: SEARCH_WALK_MAX_ENTRIES, skipPath: protectedSkip(ctx) })
     walkCut = walk.more
     for (const e of walk.entries) {
       if (e.kind !== 'file') continue

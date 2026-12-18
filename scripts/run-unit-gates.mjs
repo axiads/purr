@@ -30,6 +30,8 @@ export const UNIT_GATES = [
   'node scripts/test-guards.mjs',
   'node scripts/test-audit-zone1.mjs',
   'node scripts/test-continuity.mjs',
+  'node scripts/test-long-coding.mjs',
+  'node scripts/test-long-coding.mjs --ui',
   'node scripts/test-rich-render.mjs',
   'node scripts/test-native-charts-files.mjs',
   'node scripts/test-highlight.mjs',
@@ -40,6 +42,7 @@ export const UNIT_GATES = [
   'node scripts/test-packaging.mjs',
   'node scripts/test-settings-popover.mjs',
   'node scripts/test-model-settings.mjs',
+  'node scripts/test-message-history.mjs',
   'node scripts/test-projects.mjs',
   'node scripts/test-projects-ui.mjs',
   'node scripts/test-memory.mjs',
@@ -97,8 +100,10 @@ export const UNIT_GATES = [
 
 /** The gates that launch the Electron binary and drive its UI over CDP. */
 export const UI_GATES = [
+  'node scripts/test-long-coding.mjs --ui',
   'node scripts/test-settings-popover.mjs',
   'node scripts/test-model-settings.mjs',
+  'node scripts/test-message-history.mjs',
   'node scripts/test-projects-ui.mjs',
   'node scripts/test-memory-ui.mjs',
   'node scripts/test-setup-ui.mjs',

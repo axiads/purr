@@ -96,11 +96,17 @@ export interface TreeWalkOptions {
   /** sniff file heads for NUL bytes during the walk (list_files in code
       mode); search_code leaves it off - its readers refuse binaries */
   sniffFiles?: boolean
+  /** Search readers check file sizes themselves; omit duplicate stat calls.
+      Defaults to true for listings that display sizes. */
+  includeSizes?: boolean
   /** review row 48 (F1): in 'code' mode, extensions listed even though they
       are binary - the document and image types read_document / extract_table
       / the files tools open (ALLOWED_EXTENSIONS). list_files passes them since
       every run lists in code mode; search_code never does. */
   alsoKeep?: readonly string[]
+  /** owner 2026-12-18: keep known-binary extensions too (the Explorer's file
+      search: a name search must find favicon.ico like VS Code's quick open) */
+  includeBinaries?: boolean
   /** how many entries the walk returns (default LIST_MAX_ENTRIES, the
       list_files cap); search_code passes SEARCH_WALK_MAX_ENTRIES so the
       search is not limited to the 400 entries list_files shows */
@@ -151,6 +157,41 @@ export function isSkippedFolder(name: string): boolean {
   return CODE_SKIP_FOLDERS.has(name) || name.startsWith('.')
 }
 
+/* owner 2026-12-18: the Explorer header's file search. The walk reuses
+   walkTree (row 40 skip list, dot-folders, binaries out, hard cap); the
+   ranking is pure so the tests read it straight. */
+export const SEARCH_MAX_RESULTS = 200
+
+/** null when the query misses; 0 the basename starts with it, 1 the
+    basename contains it, 2 the path contains it (lower rank wins, then
+    the shorter rel). */
+export function searchRank(rel: string, query: string): number | null {
+  const q = query.toLowerCase()
+  if (q === '') return null
+  const r = rel.toLowerCase()
+  const name = r.slice(r.lastIndexOf('/') + 1)
+  if (name.startsWith(q)) return 0
+  if (name.includes(q)) return 1
+  if (r.includes(q)) return 2
+  return null
+}
+
+export async function explorerSearchFiles(workFolder: string, query: string, skipPath?: (full: string) => boolean): Promise<string[]> {
+  const q = query.trim()
+  if (q === '') return []
+  // names only: no sizes (one stat less per file); the protected folders
+  // below the root stay out, as in the agent's search and the tree itself
+  const walk = await walkTree(workFolder, { fileFilter: 'code', sniffFiles: false, includeBinaries: true, includeSizes: false, maxEntries: SEARCH_WALK_MAX_ENTRIES, ...(skipPath ? { skipPath } : {}) })
+  const hits: Array<{ rel: string; rank: number }> = []
+  for (const e of walk.entries) {
+    if (e.kind !== 'file') continue
+    const rank = searchRank(e.rel, q)
+    if (rank !== null) hits.push({ rel: e.rel, rank })
+  }
+  hits.sort((a, b) => a.rank - b.rank || a.rel.length - b.rel.length || a.rel.localeCompare(b.rel))
+  return hits.slice(0, SEARCH_MAX_RESULTS).map((h) => h.rel)
+}
+
 /**
  * The recursive walk of row 40. Uses readdir withFileTypes (Dirent carries
  * the lstat information: a symlinked folder is NEVER descended into and a
@@ -179,6 +220,9 @@ export async function walkTree(root: string, opts: TreeWalkOptions): Promise<Tre
   }
 
   const keepFile = async (name: string, full: string): Promise<boolean> => {
+    // owner 2026-12-18: the file search keeps binaries too (a name search
+    // must find favicon.ico like VS Code's quick open does)
+    if (opts.includeBinaries) return true
     if (opts.fileFilter === 'extensions') {
       return !!opts.allowedExtensions && opts.allowedExtensions.includes(extLower(name))
     }
@@ -263,11 +307,13 @@ export async function walkTree(root: string, opts: TreeWalkOptions): Promise<Tre
       encountered++
       if (entries.length >= maxEntries) continue // counted in `more`, never stat-ed
       let size: number | undefined
-      try {
-        const st = await fsp.stat(full)
-        size = st.size
-      } catch {
-        // deleted between readdir and stat: keep the entry without a size
+      if (opts.includeSizes !== false) {
+        try {
+          const st = await fsp.stat(full)
+          size = st.size
+        } catch {
+          // deleted between readdir and stat: keep the entry without a size
+        }
       }
       entries.push({ rel, kind: 'file', size })
     }

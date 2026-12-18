@@ -208,12 +208,15 @@ const CODE_ANSWER = [
   '',
   '- New component `src/components/Pricing.astro` with the Starter, Team and Business plans.',
   '- `src/pages/index.astro` imports it and renders it after the features.',
-  '- Checked: the page now renders `<Pricing />` and the component lists all three plans.',
+  '- Checked: `npm test` passes; the page renders `<Pricing />` and the component lists all three plans.',
 ].join('\n');
 
 /** The demo project the coding-agent scene works on (made-up content). */
 const DEMO_FILES = {
-  'package.json': JSON.stringify({ name: 'acme-landing', version: '0.1.0', private: true, type: 'module', scripts: { dev: 'astro dev', build: 'astro build' } }, null, 2) + '\n',
+  'package.json': JSON.stringify({ name: 'acme-landing', version: '0.1.0', private: true, type: 'module', scripts: { dev: 'astro dev', build: 'astro build', test: 'node --test' } }, null, 2) + '\n',
+  // a real, offline check the scene runs last (node --test, no dependency):
+  // the agent's verification rule counts it, so the answer carries no warning
+  'tests/pricing.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\n\ntest('the home page renders the pricing section', () => {\n  const page = readFileSync('src/pages/index.astro', 'utf8');\n  assert.match(page, /<Pricing \\/>/);\n  const plans = readFileSync('src/components/Pricing.astro', 'utf8').match(/name: '/g) ?? [];\n  assert.equal(plans.length, 3);\n});\n",
   'astro.config.mjs': "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({\n  site: 'https://www.example.com',\n});\n",
   'README.md': '# acme-landing\n\nThe marketing site of Acme, built with Astro.\n\n```sh\nnpm run dev\n```\n',
   'src/layouts/Layout.astro': '---\nconst { title } = Astro.props;\n---\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n    <title>{title}</title>\n  </head>\n  <body>\n    <slot />\n  </body>\n</html>\n',
@@ -237,6 +240,7 @@ function codeTurn(turn) {
     });
     case 4: return call('edit_file', { path: 'src/pages/index.astro', oldText: '    <Features />', newText: '    <Features />\n    <Pricing />' });
     case 5: return call('read_document', { path: 'src/pages/index.astro' });
+    case 6: return call('run_shell', { command: 'npm test' });
     default: return JSON.stringify({ answer: CODE_ANSWER });
   }
 }
@@ -543,7 +547,7 @@ const install = () => evalJs(HELPERS);
 
 async function bootReady() {
   await install();
-  return waitFor(`document.querySelector('#modelPill')?.textContent.includes(${JSON.stringify(MODEL_ID)}) && document.querySelector('#composerInput')`, 40000);
+  return waitFor(`((document.querySelector('#modelPill')?.textContent ?? '') + ' ' + (document.querySelector('#modelPill')?.title ?? '')).includes(${JSON.stringify(MODEL_ID)}) && document.querySelector('#composerInput')`, 40000);
 }
 
 /** Clean frame before a capture: no focus ring, no toast, no hover. */
@@ -816,6 +820,16 @@ try {
   })()`);
   await setRightPanel(true);
   if (projectOk) await evalJs(`__demo.type(${JSON.stringify(PROMPTS.code)}).then(() => true)`);
+  // the scene's last step runs npm test: a command asks even in Auto-accept
+  // edits, so the demo user approves it (the card then shows the passed check)
+  if (projectOk) await evalJs(`(async () => {
+    for (let i = 0; i < 600; i++) {
+      const btn = [...document.querySelectorAll('#messages .run-card button')].find((b) => b.textContent.trim() === 'Approve');
+      if (btn) { btn.click(); return true; }
+      await __demo.sleep(100);
+    }
+    return false;
+  })()`);
   const codeDone = projectOk && await waitFor(`(() => {
     const card = [...document.querySelectorAll('#messages .run-card')].pop();
     return card && card.dataset.status !== 'running' && card.innerText.includes('Files changed') && card.querySelector('button[aria-label="Open src/components/Pricing.astro"]');

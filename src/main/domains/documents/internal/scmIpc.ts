@@ -7,8 +7,9 @@
     Every refusal is a result object, never an IPC throw.
     ============================================================ */
 import { ipcMain } from 'electron'
-import type { ScmStatus, ScmResult, ScmDiffMode } from '../../../../shared/contracts/types'
+import type { ScmStatus, ScmResult, ScmDiffMode, ScmLog } from '../../../../shared/contracts/types'
 import {
+  scmLog,
   scmStatus,
   scmDiff,
   scmStage,
@@ -110,6 +111,17 @@ export function regScm(): void {
       return await scmPush(workFolder)
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'The push failed.' }
+    }
+  })
+
+  ipcMain.handle('scm:log', async (_ev, req: unknown): Promise<ScmLog | null> => {
+    try {
+      const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
+      const workFolder = await workFolderForSession(r.sessionId)
+      if (workFolder === null) return null
+      return await scmLog(workFolder)
+    } catch {
+      return null
     }
   })
 

@@ -135,8 +135,8 @@ const TOOL_SCHEMAS: Record<ToolName, string> = {
     of every run can change files now that the mode subsets are gone). */
 const VERIFY_RULE =
   'After any tool that writes or changes files (edit_file, write_file, write_report, export_document, move_file, rename_file, run_shell, start_process), ' +
-  'make at least one verification call before the final answer: read_document on the changed file, list_files, ' +
-  'or run_shell with a test command. Say in the answer what the check showed.'
+  'verify the changed files before the final answer: read_file or read_document on those files, ' +
+  'or run_shell with the project test/build command. A listing is not a check. Fix failed checks or report them explicitly; say what the check showed.'
 
 /** Row 64 part 2: the export decision - a file in a format is produced,
     never a conversion lecture. */
@@ -440,6 +440,7 @@ export function systemPrompt(
   // neither update_plan nor a mutating tool)
   if (tools.includes('update_plan')) lines.push(PLAN_RULE)
   if (MUTATING_TOOLS.some((t) => tools.includes(t))) lines.push(VERIFY_RULE)
+  if (tools.includes('read_file')) lines.push('Original results referenced as purr-history:<runId>:<event> are read with read_file path, confined to this session. Use offset/limit for lines, or charOffset for a long single line. Never repeat a mutating command just to recover its output. Check the current project before relying on old results or repeating an interrupted action.')
   lines.push(
     'STRICT CONTRACT: when you call a tool, reply with ONE JSON object and nothing else: {"tool": "<name>", "args": {...}}. No prose, no markdown, no code fences around it.',
     // row 48 part 5: a direct reply needs no JSON when no tool is called

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 59 part 1 (track A): the remaining secrets live only in main, the
  * same shape as the endpoint API keys of row 57 part 5b.
@@ -52,6 +53,7 @@ const SECRETS = [HF_SEEDED, HF_NEW, ENV_SEEDED, ENV_NEW, PLAIN_SEEDED, HDR_SEEDE
 const sha = (v) => createHash('sha256').update(v).digest('hex')
 
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -307,7 +309,10 @@ try {
     assert.deepEqual(leaks(replaced), [])
     assert.equal(replaced.hasHfToken, true)
     assert.equal(store.getSettings().hfToken, HF_NEW)
-    assert.ok(fileText().includes(HF_NEW) && !fileText().includes(HF_SEEDED))
+    assert.ok(!fileText().includes(HF_NEW) && !fileText().includes(HF_SEEDED), 'tokens must be encrypted on disk')
+    assert.equal(JSON.parse(fileText()).settings.hfToken.__purrSecret, 1)
+    await store.loadState()
+    assert.equal(store.getSettings().hfToken, HF_NEW, 'the stored token decrypts on reload')
     view = await invoke('settings:get')
     const removed = await invoke('settings:set', { ...view, clearHfToken: true })
     assert.equal(removed.hasHfToken, undefined)

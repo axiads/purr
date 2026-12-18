@@ -1,3 +1,4 @@
+import { contextSafetyTokens, allocateAnswerTokens, TOKEN_ESTIMATE_DIVISOR } from '../../../../../shared/contextPolicy'
 /* chat: the composer context meter (system prompt, files part, window and
    reserve, the ring) */
 import { chatSystemPrompt } from '../../../../../shared/chatPrompt'
@@ -33,7 +34,7 @@ export function systemPromptBase(): string {
     server reports them). While the composer draft is empty the meter shows
     this real value (source 'server'); any draft input falls back to the
     estimate of the next turn. Never persisted, never sent anywhere. */
-export let serverCtx: { sessionId: string; tokens: number } | null = null
+export let serverCtx: { sessionId: string; tokens: number; contextKey: string } | null = null
 
 let composerMeterTimer: ReturnType<typeof setTimeout> | null = null
 /** row 23: the draft-input meter update, debounced 300 ms (plan §2.1). */
@@ -87,24 +88,18 @@ export function historyWindow(): number | undefined {
   return budgetContextWindow(cfg?.contextWindow, selectedModel()?.contextLength, selectedModel()?.contextMax)
 }
 
-/** The window and the reserve of the mode the next send will use (row 23,
-    "checked before launch" 2026-12-15): resolveParams with the selected
-    model's PROBED context length (the request itself keeps passing undefined,
-    row 14's byte-identical decision stands); the answer cap is
-    maxOutputTokens for the chat path, agentTurnTokens for the agent loop -
-    the routing is the one send() uses: files or a work folder go through the
-    agent, everything else single-shot. The reserve adds the cap to
-    settings.contextReserveTokens. */
-function meterWindowAndReserve(s: Session): { windowTokens: number | undefined; reserveTokens: number; source: CtxWindowSource } {
+/** Every send uses the agent. Show its shared safety and reply allocation. */
+function meterWindowAndReserve(s: Session, protectedTokens = 0): { windowTokens: number | undefined; reserveTokens: number; source: CtxWindowSource } {
   const providerId = selectedModel()?.providerId ?? 'auto-ollama'
   const cfg = (settings.modelConfigs ?? []).find((c) => c.key === modelKey(providerId, engine.selected ?? ''))
-  const routedToAgent = s.files.length > 0 || !!s.workFolder
-  const resolved = resolveParams(cfg, s.reasoning, selectedModel()?.contextLength, routedToAgent ? 'agent' : 'chat')
+  const resolved = resolveParams(cfg, s.reasoning, selectedModel()?.contextLength, 'agent')
+  const windowTokens = budgetContextWindow(cfg?.contextWindow, selectedModel()?.contextLength, selectedModel()?.contextMax)
+  const safetyTokens = contextSafetyTokens(windowTokens)
   return {
     // row 56 part 8: the same window the loop budgets with (an override capped
     // at the Ollama model's maximum)
-    windowTokens: budgetContextWindow(cfg?.contextWindow, selectedModel()?.contextLength, selectedModel()?.contextMax),
-    reserveTokens: settings.contextReserveTokens + (resolved.maxTokens ?? 0),
+    windowTokens,
+    reserveTokens: safetyTokens + allocateAnswerTokens(windowTokens, safetyTokens, resolved.maxTokens ?? 8192, protectedTokens),
     // row 56 part 15: where the window comes from, for the ring's popover
     source: ctxWindowSource(cfg?.contextWindow, selectedModel()?.contextLength),
   }
@@ -261,16 +256,18 @@ export function updateComposerCtx(): void {
   const summaryBlock = summary ? `${SUMMARY_HISTORY_PREFIX}\n${summary.text}` : ''
   const history = summary ? [summaryBlock, ...hist] : hist
   const draft = $<HTMLTextAreaElement>('#composerInput').value
-  const { windowTokens, reserveTokens, source: windowSource } = meterWindowAndReserve(s)
+  const parts = { system: systemPromptBase(), history, files: meterFilesText(s), draft }
+  const inputTokens = estimateContext(parts, TOKEN_ESTIMATE_DIVISOR, contextWindow, 0).totalTokens
+  const { windowTokens, reserveTokens, source: windowSource } = meterWindowAndReserve(s, inputTokens)
   const est = estimateContext(
-    { system: systemPromptBase(), history, files: meterFilesText(s), draft },
-    settings.speedDivisor,
+    parts,
+    TOKEN_ESTIMATE_DIVISOR,
     windowTokens,
     reserveTokens,
   )
   const srv = serverCtx
   const useServer =
-    srv !== null && srv.sessionId === s.id && !draft.trim() &&
+    srv !== null && srv.sessionId === s.id && srv.contextKey === measuredContextKey(s, history) && !draft.trim() &&
     Number.isFinite(srv.tokens) && srv.tokens >= 0
   const used = useServer && srv !== null ? srv.tokens : est.totalTokens
   // row 42 part 6: the meter is a small circular ring next to the send
@@ -283,7 +280,7 @@ export function updateComposerCtx(): void {
     : null
   paintCtxRing(ratio)
   // the hover tip names every part, the summary included (row 23 addendum)
-  const summaryTokens = summary ? countTokens(summaryBlock, settings.speedDivisor) : 0
+  const summaryTokens = summary ? countTokens(summaryBlock, TOKEN_ESTIMATE_DIVISOR) : 0
   const titleParts = [
     `system ${formatTokenCount(est.systemTokens)}`,
     `history ${formatTokenCount(est.historyTokens - summaryTokens)}`,
@@ -308,4 +305,29 @@ export function updateComposerCtx(): void {
   // row 56 part 14: the row 23 thin bar under the composer is gone (it
   // duplicated the ring); the ring and its tooltip are the one meter
 }
-export function setServerCtx(v: typeof serverCtx): void { serverCtx = v }
+/** Measurements shown by the ring describe the last request, not a future
+ * request after changing model, files, prompt settings or the session summary. */
+function measuredContextKey(s: Session, preparedHistory?: string[]): string {
+  const contextWindow = historyWindow()
+  const summary = activeSummary(s)
+  let history = preparedHistory
+  if (!history) {
+    const hc = buildHistoryContext(s.messages.map(toHistorySource), { contextWindow, coveredCount: summary?.coveredCount ?? 0 })
+    const block = formatArtifactContextBlock(normalizeArtifactContext(hc.artifacts, { contextWindow }))
+    history = [
+      ...(summary ? [`${SUMMARY_HISTORY_PREFIX}\n${summary.text}`] : []),
+      ...hc.history.map((message) => message.content),
+      ...(block ? [block] : []),
+    ]
+  }
+  return JSON.stringify([engine.selectedProvider, engine.selected, selectedModel()?.contextLength,
+    selectedModel()?.contextMax, s.reasoning, settings.modelConfigs, settings.systemPrompt,
+    settings.endpoints.map(({ id, baseUrl }) => [id, baseUrl]), s.workFolder, s.files, meterFilesText(s), history])
+}
+
+/** `session` is the run's own session: a run that ends while another session
+    is on screen still keeps its measured count for when the user comes back. */
+export function setServerCtx(v: { sessionId: string; tokens: number } | null, session?: Session): void {
+  const s = session ?? cur()
+  serverCtx = v && s?.id === v.sessionId ? { ...v, contextKey: measuredContextKey(s) } : null
+}

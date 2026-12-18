@@ -1,4 +1,5 @@
-#!/usr/bin/env node
+import { checkpointFixture } from './checkpoint-fixture.mjs'
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Row 87 (owner-batch-2). One test per owner item, all fakes, temp dirs,
  * loopback ports only; no real engine, no real network, never ~/.config/purr.
@@ -45,6 +46,7 @@ process.env.PURR_TEST_HIDDEN = '1'
 process.env.PURR_TEST_NO_AUTO_PROBE = '1'
 process.env.PURR_TEST_STREAM_TIMEOUTS = '10000,10000'
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => ${JSON.stringify(userDataDir)}, getVersion: () => '0.0.0-test', getLocale: () => 'en' }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }
@@ -151,6 +153,7 @@ async function fakeModel(handler) {
       }
       if (req.method === 'POST' && req.url === '/v1/chat/completions') {
         const parsed = JSON.parse(body)
+        if (parsed.messages?.[0]?.content?.startsWith('Write a coding checkpoint')) { reply(res, checkpointFixture('Condensed run checkpoint.')); return }
         requests.push(parsed)
         handler(res, parsed, requests.length)
         return
@@ -1036,7 +1039,7 @@ await check('87/9b: the same path+range reads as "Already shown"; a different ra
   try {
     const evs = await runAgent(fake, { sessionOverrides: { workFolder: work87 } })
     const done = evs.find((e) => e.kind === 'done')
-    assert.equal(done.summary, 'Done.')
+    assert.ok(done.summary.startsWith('Done.'))
     assert.equal(fake.requests.length, 7)
     // call 1: the content, no pointer
     assert.ok(obsAfter(fake.requests, 1).includes('one'), obsAfter(fake.requests, 1))

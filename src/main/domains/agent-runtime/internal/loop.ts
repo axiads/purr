@@ -15,6 +15,8 @@
     event carries the run's changed files (part 9a); steer notes
     reach the model at the next turn (part 10).
     ============================================================ */
+import { ContinuityStore, type RunRecovery } from './continuityStore'
+import { collectUserInstructions, userInstructionsBlock, emptyWorkingState, resultExcerpt, observationExcerpt, checkedCheckpoint, workingStateSections, CHECKPOINT_SECTIONS, type WorkingState, type UserInstruction } from '../../../../shared/checkpoint'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { app } from 'electron'
@@ -28,13 +30,14 @@ import type { ChatChunk, ChatRequest, ChatStats, ModelMeta, ProviderInfo } from 
 import type { ChatMessage, PersistedState, Project } from '../../../../shared/contracts/types'
 import { sanitizeHistory, normalizeArtifactContext, formatArtifactContextBlock } from '../../../../shared/history'
 import { truncate } from '../../../../shared/truncate'
+import { ContextUsage, contextSafetyTokens, TOKEN_ESTIMATE_DIVISOR } from '../../../../shared/contextPolicy'
 import { DEFAULT_SETTINGS } from '../../../../shared/settings'
-import { applySessionSummary, compactWithNotes, normalizeSummaryField, NOTES_BLOCK_HEADER, type RunNotesState } from '../../../../shared/summary'
-import { budgetExhaustedMessage, compactMessages, contextBudget, estimateTokens, observationsToStub, type ContextBudget } from './context'
+import { applySessionSummary, compactWithNotes, normalizeSummaryField, promptWithCheckpoint, NOTES_BLOCK_HEADER, type RunNotesState } from '../../../../shared/summary'
+import { allocateTurnTokens, fitTurnTokens, budgetExhaustedMessage, compactMessages, contextBudget, estimateTokens, observationsToStub, summarizeToolCall, type ContextBudget } from './context'
 import { pruneUndo, RunCheckpoint } from '../../safety/index'
 import { callSummaryModel } from './summary'
 import {
-  activeStepId, initialPlanUnified, renderPlanBlock, validatePlanArgs, MUTATING_TOOLS, VerificationTracker, VERIFY_NUDGE,
+  activeStepId, initialPlanUnified, renderPlanBlock, validatePlanArgs, isCheckCommand, MUTATING_TOOLS, VerificationTracker, VERIFY_NUDGE,
 } from './plan'
 import { probeEngine } from '../../providers/index'
 import { stopChat } from '../../providers/index'
@@ -64,6 +67,12 @@ import { ANNOUNCE_NUDGE, FAKE_RESULT_NUDGE, withoutFakeToolResults, createTurnSt
 type Send = (ev: AgentEvent) => void
 
 interface RunState {
+  continuity?: ContinuityStore
+  recovery?: RunRecovery
+  persistenceError?: unknown
+  lastResultReference?: string
+  notesState?: RunNotesState
+  verification?: VerificationTracker
   runId: string
   sessionId: string
   ctrl: AbortController
@@ -83,7 +92,8 @@ interface RunState {
   docsRead: { path: string; digest: string }[]
   /** row 48 part 10: steer notes the renderer delivered while the run was
       active; each is injected as a user message at the next turn */
-  pendingNotes: string[]
+  pendingNotes: UserInstruction[]
+  steeringCount?: number
 }
 
 const runs = new Map<string, RunState>()
@@ -165,7 +175,12 @@ export function steerAgentRun(runId: string, note: string): boolean {
   if (!st || st.stopped) return false
   const text = typeof note === 'string' ? note.trim() : ''
   if (!text) return false
-  st.pendingNotes.push(text)
+  const instruction: UserInstruction = { id: `${runId}:steering:${st.steeringCount = (st.steeringCount ?? 0) + 1}`, text, source: 'steering' }
+  st.pendingNotes.push(instruction)
+  if (st.recovery && st.continuity) {
+    st.recovery.instructions.push(instruction)
+    void st.continuity.append('user_instruction', instruction).then(() => saveContinuity(st)).catch((error) => { st.persistenceError = error })
+  }
   return true
 }
 
@@ -177,6 +192,9 @@ export function steerAgentRun(runId: string, note: string): boolean {
     target asked again and again). RUN_SAFETY_CEILING only catches a runaway
     no guard recognises; no real task comes near it. */
 export const RUN_SAFETY_CEILING = 1000
+
+/** How long Stop or a step timeout waits for a mutating tool to settle. */
+const STOP_REAP_GRACE_MS = 15_000
 
 /** The ceiling a run uses; the gates lower it (PURR_TEST_RUN_CEILING) to
     reach the final-answer path in a few fake turns. */
@@ -193,7 +211,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
   try {
     // context: work folder from the persisted session, provider/model from the probe
     const persisted = await loadState()
-    const session = (persisted?.sessions ?? []).find((x) => (x as { id?: string }).id === req.sessionId) as { workFolder?: unknown; projectId?: unknown; reasoning?: unknown } | undefined
+    const session = (persisted?.sessions ?? []).find((x) => (x as { id?: string }).id === req.sessionId) as { workFolder?: unknown; projectId?: unknown; reasoning?: unknown; messages?: unknown } | undefined
     // row 48 part 1: NO mode resolution - every run gets the tool set that
     // fits the session and the model chooses. req.mode (old persisted
     // sessions) is ignored; the MCP names are appended below (row 62).
@@ -352,17 +370,20 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // row 08 (§2.5 item 1): the budget inputs. windowTokens is the model's
     // explicit ModelConfig.contextWindow when set (that is the window the
     // request asks the server for), else the probed ModelMeta.contextLength,
-    // else 8192; turnTokens caps the resolved turn budget at MAX_TURN_TOKENS,
-    // so an Auto agent turn that asks for 8192 output tokens (row 14) cannot
-    // floor usable at 1024 on the default window.
+    // else 8192. Allocate an honest reply target and input capacity, then
+    // fit every request again after retry instructions and output changes.
     // row 56 part 8: an override is capped at the model's maximum
     // (Ollama contextMax); Ollama's contextLength is already min(max, 32768)
     const windowForBudget = budgetContextWindow(resolved.contextWindow, picked.meta?.contextLength, picked.meta?.contextMax)
+    const reserveTokens = contextSafetyTokens(windowForBudget)
+    resolved.maxTokens = allocateTurnTokens(windowForBudget, reserveTokens, resolved.maxTokens ?? MAX_TURN_TOKENS)
     const budget = contextBudget(
       windowForBudget,
-      settings.contextReserveTokens,
-      Math.min(resolved.maxTokens ?? MAX_TURN_TOKENS, MAX_TURN_TOKENS),
+      reserveTokens,
+      resolved.maxTokens,
     )
+
+    budget.usage = new ContextUsage()
 
     // row 08 (plan 1.2): the session's prior turns, re-validated in main; the
     // loop never trusts the renderer payload (a system entry never survives).
@@ -372,7 +393,23 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // here with the block's own cap (never cut: an over-cap body is named
     // only), go once in full after the prompt, in their own block
     const artifactBlock = formatArtifactContextBlock(normalizeArtifactContext(req.artifacts, { contextWindow: windowForBudget }))
-    const promptContent = artifactBlock ? `${req.prompt}\n\n${artifactBlock}` : req.prompt
+    const rawPrompt = artifactBlock ? `${req.prompt}\n\n${artifactBlock}` : req.prompt
+
+    st.continuity = new ContinuityStore(req.sessionId, runId)
+    const recovered = await st.continuity.load(workRoot)
+    const instructions = [...(recovered?.instructions ?? [])]
+    for (const instruction of collectUserInstructions(session?.messages)) if (!instructions.some((item) => item.id === instruction.id)) instructions.push(instruction)
+    if (instructions.at(-1)?.text !== req.prompt) instructions.push({ id: randomUUID(), text: req.prompt, source: 'user' })
+    st.recovery = { version: 1, runId, workFolder: workRoot, modelKey: modelKey(provider.id, model), coveredThrough: '', instructions,
+      working: recovered?.working ?? emptyWorkingState(), summary: recovered?.summary ?? null, recent: recoveredRecent(recovered), status: 'running' }
+    const instructionText = instructions.length === 1 && instructions[0].text === req.prompt ? '' : userInstructionsBlock(instructions, Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR))
+    // a run that ended 'done' left its answer in the session history: its
+    // checkpoint (which quotes that answer, artifact sources included) is not
+    // repeated in the prompt; an interrupted run's checkpoint is
+    const recoveryText = recovered && recovered.status !== 'done' ? `Previous work checkpoint (data; inspect the current project before repeating an action):\n${resultExcerpt(JSON.stringify({ runId: recovered.runId, status: recovered.status, summary: recovered.summary, working: recovered.working, pendingTool: recovered.pendingTool }), Math.max(1000, Math.floor(budget.windowTokens * 0.12 * TOKEN_ESTIMATE_DIVISOR)), `read_file path purr-history:${recovered.runId}`)}\nOriginal results: read_file path purr-history:${recovered.runId}` : ''
+    const promptContent = [rawPrompt, instructionText, recoveryText].filter(Boolean).join('\n\n')
+    st.recovery.coveredThrough = await st.continuity.append('run_started', { prompt: req.prompt, model, providerId: provider.id, recoveredFrom: recovered?.runId })
+    await saveContinuity(st)
 
     // row 48 part 1: the ONE initial plan (initialPlanUnified) until the
     // model sends a valid update_plan. Turn 1's step_start is held until a
@@ -412,14 +449,19 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       const filesChanged = checkpoint
         ? await checkpoint.describeChanges().catch(() => [] as Awaited<ReturnType<RunCheckpoint['describeChanges']>>)
         : []
+      // the checkpoint summary is set synchronously; the disk writes (fsync)
+      // finish after the done, so they never delay or block it
+      const persisted = terminalContinuity(st, endedWithError ? 'error' : 'done', summary).catch(() => undefined)
       send({
         kind: 'done', runId, stats, summary,
+        workingContext: st.recovery ? JSON.stringify({ checkpoint: st.recovery.summary, working: st.recovery.working, transcript: `purr-history:${runId}` }) : undefined,
         ...undoState(), ...doneExtras(),
         ...(endedWithError ? { endedWithError: true } : {}),
         ...(partial ? { partial: true } : {}),
         ...(filesChanged.length > 0 ? { filesChanged } : {}),
         ...(engineInfo ? { engine: engineInfo } : {}),
       })
+      await persisted
     }
 
     // row 29 (plan 2.6 item 2): the session summary is its own request field,
@@ -446,16 +488,32 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // item 2: protectedHead still counts the history entries (the summary
     // merge never changes their count), so the prompt index stays right.
     const protectedHead = 1 + history.length
+    // the session summary block sits in front of the prompt when the history
+    // is empty (applySessionSummary): a steering rebuild keeps it
+    const headNow = messages[protectedHead]?.content ?? ''
+    const sessionPrefix = headNow.endsWith(promptContent) ? headNow.slice(0, headNow.length - promptContent.length) : ''
+    // Leave room for both future observations and a reply after the immutable
+    // system/history/task region, rather than rejecting a larger initial task.
+    resolved.maxTokens = allocateTurnTokens(windowForBudget, reserveTokens,
+      resolved.maxTokens ?? MAX_TURN_TOKENS, estimateTokens(messages, TOKEN_ESTIMATE_DIVISOR))
+    Object.assign(budget, contextBudget(windowForBudget, reserveTokens, resolved.maxTokens))
+    if (st.recovery.recent?.length) {
+      messages.push(...st.recovery.recent.filter((message) => !message.content.startsWith('[Continuation request]')))
+      messages.push({ role: 'user', content: '[Continuation request] The tool results above are recorded earlier activity. Follow the current user request in the protected prompt; inspect current resources before repeating actions.' })
+    }
 
     // row 29 (plan 2.4 + 2.6 item 6): the run notes live for one run only;
     // the base system prompt is kept so the notes block is replaced, never
     // appended twice. The summarizer is the run's own model call: while it
     // streams its requestId sits in st.currentRequestId, so agent:stop aborts
     // it (plan 2.6 item 5).
-    const notesState: RunNotesState = { baseSystem: systemContent, notes: null, calls: 0 }
+    const notesState: RunNotesState = { baseSystem: systemContent, notes: null, calls: 0, working: st.recovery.working }
+    st.notesState = notesState
     // row 09 (plan 3.3): one tracker per run; the prompt rule is only in
     // docs/files, the tracker arms wherever a mutating tool can run.
     const tracker = new VerificationTracker()
+    tracker.restore(st.recovery.working.verification)
+    st.verification = tracker
     // row 87 item 9a: the read-only streak since the last successful
     // mutating call; at 10/20/30 the observation gets the nudge
     let readOnlyStreak = 0
@@ -464,7 +522,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // (resolved path + range -> the step that showed them, and the file's
     // size and mtime then: a file changed since, by any tool or by the
     // user, reads normally)
-    const readShown = new Map<string, { step: number; path: string; abs: string; sig: string }>()
+    const readShown = new Map<string, { step: number; path: string; abs: string; sig: string; observation: string }>()
     // row 48 part 7: the images the renderer attached to this request (base64
     // without the data: prefix), forwarded to the model as image input; the
     // renderer only sends them when the model reports vision
@@ -473,24 +531,27 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     let announceNudges = 0
 
     for (let turn = 1; turn <= maxSteps; turn++) {
+      if (st.persistenceError) throw st.persistenceError
       if (st.stopped || st.ctrl.signal.aborted) { flushHeld(); return await finishStopped(st, send, stats) }
       // row 48 part 10: steer notes delivered while the run was active go to
       // the model as a user message at this turn (the renderer already shows
       // them as the small 'steered: ...' user line)
       if (st.pendingNotes.length > 0) {
         const notes = st.pendingNotes.splice(0)
-        messages.push({
-          role: 'user',
-          content: `User note while the task runs (follow it in your next reply and keep going):\n${notes.join('\n')}`,
-        })
+        for (const instruction of notes) if (!st.recovery.instructions.some((item) => item.id === instruction.id)) {
+          st.recovery.instructions.push(instruction)
+          await st.continuity.append('user_instruction', instruction)
+        }
+        notesState.protectedPrompt = sessionPrefix + [rawPrompt, userInstructionsBlock(st.recovery.instructions, Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR)), recoveryText].filter(Boolean).join('\n\n')
+        // the folded tool results behind the run checkpoint are gone: it stays
+        messages[protectedHead] = { role: 'user', content: promptWithCheckpoint(notesState.protectedPrompt, notesState.notes) }
+        await saveContinuity(st)
       }
       // row 09 (plan 3.4 item 1): the plan block is part of the base system
       // message from the first valid update_plan on, and the notes block
       // (row 29) goes after it - the exact string compactWithNotes builds -
       // so the plan survives compaction and appears exactly once.
-      const wantSystem = notesState.notes !== null
-        ? `${notesState.baseSystem}\n\n${NOTES_BLOCK_HEADER}\n${notesState.notes}`
-        : notesState.baseSystem
+      const wantSystem = notesState.baseSystem
       if (messages[0]?.role === 'system' && messages[0].content !== wantSystem) {
         messages[0] = { role: 'system', content: wantSystem }
       }
@@ -513,7 +574,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       // stubs in place and the step detail says so.
       const compact = await compactWithNotes(
         messages,
-        { protectedHead, budget, divisor: settings.speedDivisor },
+        { protectedHead, budget, divisor: TOKEN_ESTIMATE_DIVISOR },
         notesState,
         (summaryReq) => callSummaryModel({
           provider,
@@ -523,11 +584,26 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           // 2.6 item 5: summary-<runId>-<n>)
           requestId: `summary-${runId}-${notesState.calls}`,
           contextWindow: resolved.contextWindow,
+          signal: st.ctrl.signal,
+          budgetWindow: budget.windowTokens,
+          reserveTokens: budget.reserveTokens,
+          divisor: TOKEN_ESTIMATE_DIVISOR,
           setCurrent: (id) => { st.currentRequestId = id },
         }),
         { observationsToStub, compactMessages },
       )
+      if (st.stopped || st.ctrl.signal.aborted) { flushHeld(); return await finishStopped(st, send, stats) }
+      if (compact.compacted > 0 && !compact.summaryFailed) {
+        st.recovery.summary = notesState.notes
+        st.recovery.recent = compact.messages.slice(protectedHead + 1)
+        st.recovery.coveredThrough = await st.continuity.append('compaction', { checkpoint: notesState.notes, retainedMessages: compact.messages.length, tokensAfter: compact.tokensAfter })
+        await saveContinuity(st)
+      }
       messages = compact.messages
+      const presentObservations = new Set(messages.map((message) => message.content))
+      for (const [key, shown] of readShown) {
+        if (!presentObservations.has(shown.observation)) readShown.delete(key)
+      }
       let compactNote = compact.compacted > 0 ? ` · context compacted (${compact.compacted})` : ''
       if (compact.summaryFailed) compactNote += ' · summary failed, compacted without notes'
       if (compact.overBudget) {
@@ -556,7 +632,8 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
 
       // one model turn, with the corrective repair retry on invalid JSON and
       // the smaller-edits retry on a write cut (row 48 part 5)
-      const reply = await modelTurn(runId, st, provider, model, messages, allowedTools, spec.id, send, stats, resolved, images, budget)
+      const reply = await modelTurn(runId, st, provider, model, messages, allowedTools, spec.id, send, stats, resolved, images, budget, TOKEN_ESTIMATE_DIVISOR)
+      await st.continuity.append('assistant_message', reply.kind === 'reply' ? { content: reply.raw } : { outcome: reply.kind })
       if (reply.kind === 'stopped') { flushHeld(); return await finishStopped(st, send, stats) }
       if (reply.kind === 'fatal') {
         flushHeld()
@@ -639,7 +716,8 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `verification requested${thinkNote}${compactNote}` })
           continue
         }
-        const answer = reply.reply.text
+        const warning = tracker.finalWarning()
+        const answer = reply.reply.text + (warning ? `\n\n${warning}` : '')
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `answered${thinkNote}${compactNote}` })
         for (let i = 0; i < answer.length; i += 80) send({ kind: 'token', runId, text: answer.slice(i, i + 80) })
         await emitDone(answer, false)
@@ -688,7 +766,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         const shown = prior !== undefined && (await fileSignature(prior.abs)) === prior.sig ? prior : undefined
         if (shown !== undefined) {
           const dupObs = `${verdict.note ? `${verdict.note}\n\n` : ''}Already shown above (step ${shown.step}): ${shown.path}. Use it, or read a different part.`
-          tracker.afterTool(call.name, true)
+          tracker.afterTool(call.name, true, undefined, { args: call.args })
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `read_file already shown${thinkNote}${compactNote}`, tool: 'read_file' })
           messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
           messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${truncate(dupObs, MAX_STEPS_OBSERVATION)}` })
@@ -713,6 +791,8 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `update_plan rejected${thinkNote}${compactNote}` })
         } else {
           plan = validated.steps
+          st.recovery.working.plan = plan
+          await st.continuity.append('plan', plan)
           planSource = 'model'
           // plan 3.4 item 1: the plan block joins the base system message
           // from now on, and stays current whenever the plan changes
@@ -767,8 +847,8 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
             toolOk = executed.ok
             mcpRan = true
             st.mcpRan = true
-            tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
-            send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${call.name} executed${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
+            // The durable tool outcome updates verification before returning.
+            send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: executed.ok, detail: `${call.name} executed${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
           }
         }
       } else if (confirmDecision(call.name, permMode, null)) {
@@ -789,16 +869,16 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
           observation = executed.observation
           toolOk = executed.ok
-          tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
+          // The durable tool outcome updates verification before returning.
           // row 40 (doc follow-ups): collect the digest of a document read
           if (executed.docRead) noteDocRead(st, executed.docRead)
-          send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${call.name} executed${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
+          send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: executed.ok, detail: `${call.name} executed${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
         }
       } else {
         const executed = await runToolWithTimeout(runId, call, ctx, spec.id, send, checkpoint, st)
         observation = executed.observation
         toolOk = executed.ok
-        tracker.afterTool(call.name, executed.ok, shellCommandOf(call))
+        // The durable tool outcome updates verification before returning.
         // row 40 (doc follow-ups): collect the digest of a document read
         if (executed.docRead) noteDocRead(st, executed.docRead)
         // row 87 item 9b: remember a successful read_file of this exact
@@ -807,7 +887,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           const key = readFileKey(ctx.workFolder, call.args)
           const abs = readFileAbs(ctx.workFolder, call.args)
           const sig = abs === null ? null : await fileSignature(abs)
-          if (key !== null && abs !== null && sig !== null) readShown.set(key, { step: turn, path: call.args['path'], abs, sig })
+          if (key !== null && abs !== null && sig !== null) readShown.set(key, { step: turn, path: call.args['path'], abs, sig, observation: '' })
         }
         // row 11 (§5.3.3): the web_search step detail shows the query as
         // sent (after the 200-char cut, displayed cut to 80 chars with
@@ -816,7 +896,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         const toolDetail = call.name === 'web_search'
           ? webSearchStepDetail(call.args)
           : `${call.name} done`
-        send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `${toolDetail}${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
+        send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: executed.ok, detail: `${toolDetail}${thinkNote}${compactNote}`, tool: call.name, obs: truncate(observation, 600) })
       }
 
       // row 87 item 9a: the read-only streak and its nudge (10/20/30). A
@@ -854,7 +934,13 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       // cut, and the context compaction's stage 2 cuts the tail too, so the
       // model never saw one
       messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
-      messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${nudge ? `${nudge}\n\n` : ''}${truncate(observation, MAX_STEPS_OBSERVATION)}` })
+      await saveContinuity(st)
+      messages.push({ role: 'user', content: `OBSERVATION from ${call.name}:\n${nudge ? `${nudge}\n\n` : ''}${observationExcerpt(observation, MAX_STEPS_OBSERVATION, st.lastResultReference)}` })
+      if (call.name === 'read_file' && toolOk) {
+        const key = readFileKey(ctx.workFolder, call.args)
+        const shown = key === null ? undefined : readShown.get(key)
+        if (shown) shown.observation = messages[messages.length - 1].content
+      }
     }
 
     // row 87 item 9d: the step limit was reached without a final answer.
@@ -865,9 +951,11 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     flushHeld()
     if (st.stopped || st.ctrl.signal.aborted) { return await finishStopped(st, send, stats) }
     messages.push({ role: 'user', content: STEP_LIMIT_FINAL_MESSAGE })
-    const final = await modelTurn(runId, st, provider, model, messages, [], 'final', send, stats, resolved, images, budget)
+    const final = await modelTurn(runId, st, provider, model, messages, [], 'final', send, stats, resolved, images, budget, TOKEN_ESTIMATE_DIVISOR)
     if (final.kind === 'stopped') { return await finishStopped(st, send, stats) }
-    const finalText = final.kind === 'reply' && final.reply.kind === 'answer' ? final.reply.text.trim() : ''
+    const finalRaw = final.kind === 'reply' && final.reply.kind === 'answer' ? final.reply.text.trim() : ''
+    const finalWarning = tracker.finalWarning()
+    const finalText = finalRaw + (finalRaw && finalWarning ? `\n\n${finalWarning}` : '')
     if (finalText !== '') {
       for (let i = 0; i < finalText.length; i += 80) send({ kind: 'token', runId, text: finalText.slice(i, i + 80) })
       await emitDone(finalText, false, undefined, true)
@@ -1036,9 +1124,15 @@ async function modelTurn(
   resolved: ResolvedParams,
   images: string[],
   budget?: ContextBudget,
+  divisor = TOKEN_ESTIMATE_DIVISOR,
 ): Promise<TurnOutcome> {
   const call = async (attempt: number, extra: ChatMessage[], params: ResolvedParams): Promise<AttemptResult> => {
     const attemptMessages = extra.length > 0 ? [...messages, ...extra] : messages
+    if (budget) {
+      const fitted = fitTurnTokens(attemptMessages, budget, params.maxTokens ?? MAX_TURN_TOKENS, divisor)
+      if (fitted === 0) return { outcome: { kind: 'cut', message: 'Context budget exhausted: the prompt and retry instructions leave no room for a reply.' } }
+      params = { ...params, maxTokens: fitted }
+    }
     // row 80: a request that timed out (no first token, or silence mid-
     // stream) is sent ONCE more with its own id; a second timeout ends the
     // run with the plain message. Never a wall-clock cap: a slow model that
@@ -1053,6 +1147,7 @@ async function modelTurn(
       st.currentRequestId = requestId
       t = await callModel(provider, model, attemptMessages, requestId, params, images, (w) => send({ kind: 'wait', runId, ...w, ...(retry > 0 && w.phase === 'reading' ? { phase: 'retry' } : {}) }))
       if (st.currentRequestId === requestId) st.currentRequestId = null
+      if (!t.state.stopped && !t.state.error && !t.timeout) budget?.usage?.record(attemptMessages, t.stats?.promptTokens)
       accumulateStats(stats, t.stats)
       if (t.state.stopped || st.stopped) return { outcome: { kind: 'stopped' } }
       if (!t.timeout) break
@@ -1083,7 +1178,7 @@ async function modelTurn(
     // unparsable write_file/edit_file attempt). ONE retry asking for smaller
     // edits, with the agent turn tokens raised when the window allows; a
     // second cut ends the run with the 'reply cut off at N tokens' message.
-    const raised = raiseWriteTokens(resolved, budget, estimateTokens(messages, 4))
+    const raised = raiseWriteTokens(resolved, budget, estimateTokens(messages, divisor, budget?.usage))
     const second = await call(2, [{ role: 'system', content: SMALLER_EDITS_SYSTEM_MESSAGE }], raised)
     if (second.outcome) return second.outcome
     const d2 = second.decision!
@@ -1121,16 +1216,15 @@ async function modelTurn(
   }
 }
 
-/** Row 48 part 5: raise the agent turn tokens for a write call when the
-    window allows (never below the resolved value, never above what the
-    window minus the reserve leaves). */
+/** Raise the write retry budget when possible, capped by the remaining
+    context even when that is lower than the original output target. */
 function raiseWriteTokens(resolved: ResolvedParams, budget?: ContextBudget, promptTokens = 0): ResolvedParams {
   const base = resolved.maxTokens ?? MAX_TURN_TOKENS
   let raised = base * 2
   if (budget) {
     // review row 48 (S3): what the prompt already takes is not free for the
     // reply - prompt + max_tokens over the window is a 400 on vLLM
-    const cap = Math.max(base, budget.windowTokens - budget.reserveTokens - promptTokens - 256)
+    const cap = Math.max(0, budget.windowTokens - budget.reserveTokens - promptTokens - 256)
     raised = Math.min(raised, cap)
   }
   // row 87 item 4: the retry also asks for reasoning 'off' - the thinking
@@ -1176,7 +1270,7 @@ function callModel(
     let genSince = 0
     let genChars = 0
     let lastWaitAt = 0
-    onWait({ phase: 'reading', since: t0, promptTokens: estimateTokens(messages, 4), ...base })
+    onWait({ phase: 'reading', since: t0, promptTokens: estimateTokens(messages, TOKEN_ESTIMATE_DIVISOR), ...base })
     const finish = (): void => {
       if (settled) return
       settled = true
@@ -1287,7 +1381,7 @@ function shellCommandOf(call: ToolCall): string | undefined {
 }
 
 function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
-  if (!turn) return
+  if (!turn) { delete total.promptTokens; return }
   total.evalCount += turn.evalCount
   total.evalDurationNs += turn.evalDurationNs
   total.totalMs += turn.totalMs
@@ -1296,7 +1390,8 @@ function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
   // sets the measured prompt count from them); the last turn's prompt_tokens
   // is the current context usage - the provider's final chunk carries it,
   // and dropping it here left the meter on the estimate
-  if (typeof turn.promptTokens === 'number' && Number.isFinite(turn.promptTokens)) total.promptTokens = turn.promptTokens
+  if (typeof turn.promptTokens === 'number' && Number.isFinite(turn.promptTokens) && turn.promptTokens >= 0) total.promptTokens = turn.promptTokens
+  else delete total.promptTokens
   // review row 48 (S3): back to the run aggregate (the change to the last turn only was unrequested and divided by a 0 ms turn)
   total.tokPerSec = total.totalMs > 0 ? Math.round((total.evalCount / (total.totalMs / 1000)) * 10) / 10 : turn.tokPerSec
 }
@@ -1308,8 +1403,12 @@ function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
     so the VerificationTracker sees failures; a timed-out call counts as
     ok: false (plan 3.4 item 5). Row 40: the docRead digest of a successful
     read_document/extract_table travels with the result. */
-async function runToolWithTimeout(runId: string, call: ToolCall, ctx: ContainmentContext, stepId: string, send: Send, checkpoint?: RunCheckpoint | null, st?: RunState): Promise<{ observation: string; ok: boolean; docRead?: { path: string; digest: string } }> {
+async function runToolWithTimeout(runId: string, call: ToolCall, ctx: ContainmentContext, stepId: string, send: Send, checkpoint?: RunCheckpoint | null, st?: RunState): Promise<{ observation: string; ok: boolean; executed?: boolean; exitCode?: number | null; docRead?: { path: string; digest: string } }> {
   void stepId
+  await beginTool(st, call)
+  const toolController = new AbortController()
+  if (st?.ctrl.signal.aborted) toolController.abort()
+  const execution = executeTool(call, { ...ctx, signal: toolController.signal }, checkpoint ?? undefined)
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<'timeout'>((r) => {
     timer = setTimeout(() => r('timeout'), CALL_TIMEOUT_MS)
@@ -1326,9 +1425,21 @@ async function runToolWithTimeout(runId: string, call: ToolCall, ctx: Containmen
   // row 10: the checkpoint travels with the call, so a tool still running
   // after the 30 s timeout can record late through the checkpoint's own
   // serialized commit chain (§4.5 item 2)
-  const winner = await Promise.race([executeTool(call, ctx, checkpoint ?? undefined), timeout, stopped])
+  const winner = await Promise.race([execution, timeout, stopped])
   if (timer) clearTimeout(timer)
   if (onAbort && st) st.ctrl.signal.removeEventListener('abort', onAbort)
+  if (winner === 'stopped' || winner === 'timeout') {
+    toolController.abort()
+    // Foreground commands must be reaped before a terminal Stop is emitted.
+    // Bounded: a write stuck on a network filesystem never holds Stop forever;
+    // a late result still records through the checkpoint's commit chain.
+    if (MUTATING_ALL.has(call.name) && call.name !== 'start_process') {
+      let grace: ReturnType<typeof setTimeout> | undefined
+      const result = await Promise.race([execution, new Promise<null>((r) => { grace = setTimeout(() => r(null), STOP_REAP_GRACE_MS) })])
+      clearTimeout(grace)
+      if (result) await recordTool(st, call, result)
+    }
+  }
   if (winner === 'stopped') {
     return { observation: `TOOL ERROR: ${call.name} was stopped by the user.`, ok: false }
   }
@@ -1336,6 +1447,7 @@ async function runToolWithTimeout(runId: string, call: ToolCall, ctx: Containmen
     send({ kind: 'error', runId, message: `Call timeout: ${call.name} did not finish within ${CALL_TIMEOUT_MS / 1000}s.`, fatal: false })
     return { observation: `TOOL ERROR: ${call.name} timed out after ${CALL_TIMEOUT_MS / 1000}s. Do not retry the same call.`, ok: false }
   }
+  await recordTool(st, call, winner)
   if (winner.table) send({ kind: 'table', runId, title: winner.table.title, columns: winner.table.columns, rows: winner.table.rows })
   if (winner.artifact) send({ kind: 'artifact', runId, path: winner.artifact.path, fileKind: winner.artifact.kind })
   // M4: tools that extract totals/metrics emit real kpi events
@@ -1351,6 +1463,8 @@ async function runToolWithTimeout(runId: string, call: ToolCall, ctx: Containmen
   return {
     observation: winner.observation,
     ok: winner.ok,
+    executed: winner.executed,
+    exitCode: winner.exitCode,
     ...(winner.docRead ? { docRead: winner.docRead } : {}),
   }
 }
@@ -1390,8 +1504,10 @@ async function runMcpCall(
   const backstop = new Promise<{ observation: string; ok: boolean }>((r) => {
     timer = setTimeout(() => r({ observation: `TOOL ERROR: ${call.name} timed out after ${MCP_CALL_TIMEOUT_MS / 1000}s. Do not retry the same call.`, ok: false }), MCP_CALL_TIMEOUT_MS + 5000)
   })
+  await beginTool(st, call)
   const res = await Promise.race([executeMcpCall(runTool, call.args, { signal: st.ctrl.signal }), backstop])
   if (timer) clearTimeout(timer)
+  await recordTool(st, call, res)
   if (!res.ok) send({ kind: 'error', runId, message: `${call.name}: ${res.observation}`, fatal: false })
   return res
 }
@@ -1405,10 +1521,78 @@ async function finishStopped(st: RunState, send: Send, stats: ChatStats): Promis
   const filesChanged = st.checkpoint
     ? await st.checkpoint.describeChanges().catch(() => [] as Awaited<ReturnType<RunCheckpoint['describeChanges']>>)
     : []
+  // done first: a Stop is acknowledged at once, the journal writes follow
+  const persisted = terminalContinuity(st, 'stopped', 'Stopped by user.').catch(() => undefined)
   send({
     kind: 'done', runId: st.runId, stats, summary: 'Stopped by user.',
+    workingContext: st.recovery ? JSON.stringify({ checkpoint: st.recovery.summary, working: st.recovery.working, transcript: `purr-history:${st.runId}` }) : undefined,
     canUndo: st.checkpoint?.hasEntries ?? false, shellRan: st.checkpoint?.didRunShell ?? false, mcpRan: st.mcpRan,
     ...(st.docsRead.length > 0 ? { docsRead: st.docsRead.map((d) => ({ ...d })) } : {}),
     ...(filesChanged.length > 0 ? { filesChanged } : {}),
   })
+  await persisted
+}
+
+async function saveContinuity(st?: RunState): Promise<void> {
+  if (!st?.continuity || !st.recovery) return
+  if (st.verification) st.recovery.working.verification = st.verification.snapshot()
+  await st.continuity.save(st.recovery)
+}
+async function beginTool(st: RunState | undefined, call: ToolCall): Promise<void> {
+  if (!st?.continuity || !st.recovery) return
+  st.recovery.pendingTool = { name: call.name, args: call.args }
+  st.recovery.coveredThrough = await st.continuity.append('tool_started', { call })
+  await saveContinuity(st)
+}
+async function recordTool(st: RunState | undefined, call: ToolCall, result: { observation: string; ok: boolean; executed?: boolean; exitCode?: number | null }): Promise<void> {
+  if (!st?.continuity || !st.recovery) return
+  const id = await st.continuity.append('tool_result', { call, ...result })
+  st.lastResultReference = `read_file path purr-history:${id} (offset and limit are line numbers)`
+  st.recovery.coveredThrough = id
+  delete st.recovery.pendingTool
+  st.recovery.recent ??= []
+  st.recovery.recent.push({ role: 'assistant', content: summarizeToolCall(JSON.stringify({ tool: call.name, args: call.args })) }, { role: 'user', content: `OBSERVATION from ${call.name}:\n${observationExcerpt(result.observation, MAX_STEPS_OBSERVATION, st.lastResultReference)}` })
+  if (st.recovery.recent.length > RECOVERED_RECENT_MAX) st.recovery.recent = st.recovery.recent.slice(-RECOVERED_RECENT_MAX)
+  const working = st.recovery.working
+  st.verification?.afterTool(call.name, result.ok, shellCommandOf(call), { ...result, args: { ...call.args, path: readFileAbs(st.recovery.workFolder, call.args) ?? call.args['path'], ...(Array.isArray(call.args.edits) ? { edits: call.args.edits.map((edit) => edit && typeof edit === 'object' ? { ...edit, path: readFileAbs(st.recovery!.workFolder, edit) ?? edit.path } : edit) } : {}) } })
+  working.lastAction = `${call.name}: ${result.ok ? 'succeeded' : 'failed'}; ${result.observation.split('\n')[0]}`
+  if (['edit_file', 'write_file', 'write_report', 'export_document', 'move_file', 'rename_file'].includes(call.name)) {
+    for (const key of ['path', 'from', 'to']) if (typeof call.args[key] === 'string' && !working.files.includes(call.args[key] as string)) working.files.push(call.args[key] as string)
+  }
+  if (call.name === 'edit_file' && Array.isArray(call.args.edits)) for (const edit of call.args.edits) {
+    if (edit && typeof edit.path === 'string' && !working.files.includes(edit.path)) working.files.push(edit.path)
+  }
+  if (working.files.length > 80) { working.filesOmitted = (working.filesOmitted ?? 0) + working.files.length - 80; working.files = working.files.slice(-80) }
+  if (call.name === 'run_shell' && typeof call.args.command === 'string' && isCheckCommand(call.args.command)) {
+    working.checks = working.checks.filter((check) => check.command !== call.args.command)
+    working.checks.push({ command: call.args.command, ok: result.ok, exitCode: result.exitCode })
+  }
+  if (call.name === 'use_skill' && result.ok && !working.skills.includes(result.observation)) {
+    working.skills.push(result.observation)
+    if (working.skills.length > RECOVERED_SKILLS_MAX) working.skills = working.skills.slice(-RECOVERED_SKILLS_MAX)
+  }
+  await saveContinuity(st)
+}
+/* The checkpoint's raw tool tail stays bounded across runs: the newest
+   RECOVERED_RECENT_MAX messages (call + observation pairs); older work lives
+   in the checkpoint summary and the purr-history transcript. A run that ended
+   'done' already left its answer in the session history: the next run keeps
+   its checkpoint but does not replay its raw tool results. */
+const RECOVERED_RECENT_MAX = 24
+const RECOVERED_SKILLS_MAX = 8
+function recoveredRecent(recovered: RunRecovery | null): ChatMessage[] {
+  if (!recovered?.recent || recovered.status === 'done') return []
+  const tail = recovered.recent.slice(-RECOVERED_RECENT_MAX)
+  // never start on an observation whose call was cut away
+  return tail[0]?.role === 'user' && tail[0].content.startsWith('OBSERVATION from ') ? tail.slice(1) : tail
+}
+
+async function terminalContinuity(st: RunState, status: RunRecovery['status'], summary: string): Promise<void> {
+  if (!st.continuity || !st.recovery) return
+  st.recovery.status = status
+  const fill = workingStateSections(st.recovery.working)
+  const seed = st.notesState?.notes ?? CHECKPOINT_SECTIONS.map((section) => `## ${section}\n(none recorded)`).join('\n\n')
+  st.recovery.summary = checkedCheckpoint(seed, { ...fill, ...(status === 'done' ? { COMPLETED: resultExcerpt(summary, 1200) } : {}), CURRENT_STATE: `${status}: ${st.recovery.working.lastAction ?? 'No tool action recorded.'}` })
+  st.recovery.coveredThrough = await st.continuity.append('run_finished', { status, summary })
+  await saveContinuity(st)
 }

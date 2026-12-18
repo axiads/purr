@@ -1249,7 +1249,7 @@ function buildCodeBlock(text: string, lang?: string, extra?: {
     if (am.saveAsEl) bar.appendChild(am.saveAsEl)
     if (am.onOpen) {
       const open = document.createElement('button')
-      open.className = 'act'
+      open.className = 'act act-ico-canvas'
       open.type = 'button'
       open.title = 'Open in canvas'
       open.style.padding = '3px 9px'
@@ -1285,7 +1285,7 @@ function buildCodeBlock(text: string, lang?: string, extra?: {
     }
     if (lang && lang.toLowerCase() === 'html' && !extra?.noOpen && artifactHooks?.openHtmlCode) {
       const open = document.createElement('button')
-      open.className = 'act'
+      open.className = 'act act-ico-canvas'
       open.type = 'button'
       open.title = 'Open this html block in the canvas'
       open.style.padding = '2px 8px'
@@ -1309,7 +1309,9 @@ function buildCodeBlock(text: string, lang?: string, extra?: {
     45 part 6 owner fix). */
 function makeCopyButton(text: string): HTMLButtonElement {
   const copy = document.createElement('button')
-  copy.className = 'act'
+  // owner 2026-12-18: the glyph rides on a CSS class, so the Copied/Copy
+  // textContent rewrite never eats it
+  copy.className = 'act act-ico-copy'
   copy.type = 'button'
   copy.title = 'Copy'
   copy.setAttribute('aria-label', 'Copy code')
@@ -1337,7 +1339,7 @@ function makeCopyButton(text: string): HTMLButtonElement {
 /** The Download button of a code block / artifact (row 42 part 10). */
 function makeDownloadButton(download: () => void): HTMLButtonElement {
   const dl = document.createElement('button')
-  dl.className = 'act'
+  dl.className = 'act act-ico-dl'
   dl.type = 'button'
   dl.title = 'Download'
   dl.setAttribute('aria-label', 'Download code')
@@ -1470,7 +1472,7 @@ function artifactVersionEl(title: string): HTMLElement {
 
 function artifactOpenButton(meta: { kind: ArtifactKind; lang?: string; title: string }, text: string): HTMLButtonElement {
   const open = document.createElement('button')
-  open.className = 'act'
+  open.className = 'act act-ico-canvas'
   open.type = 'button'
   // row 45 part 6: the card keeps ONE open control, this one (top right);
   // the inline preview's duplicate bottom button is gone
@@ -1507,7 +1509,7 @@ function buildSaveAsControl(
   holder.style.gap = '4px'
   holder.style.flexWrap = 'wrap'
   const btn = document.createElement('button')
-  btn.className = 'act'
+  btn.className = 'act act-ico-save'
   btn.type = 'button'
   btn.title = 'Save the artifact as a real file'
   btn.style.padding = '3px 9px'
@@ -1596,11 +1598,11 @@ function buildSvgArtifactWrap(meta: { kind: ArtifactKind; lang?: string; title: 
   svg.style.height = 'auto'
   svg.style.maxHeight = '520px'
   const bPreview = document.createElement('button')
-  bPreview.className = 'act'
+  bPreview.className = 'act act-ico-eye'
   bPreview.type = 'button'
   bPreview.textContent = 'Preview'
   const bCode = document.createElement('button')
-  bCode.className = 'act'
+  bCode.className = 'act act-ico-code'
   bCode.type = 'button'
   bCode.textContent = 'Code'
   bar.append(bPreview, bCode, buildSaveAsControl(meta, text), artifactOpenButton(meta, text), buildDownloadSvgButton(() => text), buildDownloadPngButton(svg))
@@ -1733,11 +1735,11 @@ function buildArtifactCard(meta: { kind: ArtifactKind; lang?: string; title: str
   // buttons, .primary marks the choice), remembered per artifact while the
   // session is open
   const bPreview = document.createElement('button')
-  bPreview.className = 'act'
+  bPreview.className = 'act act-ico-eye'
   bPreview.type = 'button'
   bPreview.textContent = 'Preview'
   const bCode = document.createElement('button')
-  bCode.className = 'act'
+  bCode.className = 'act act-ico-code'
   bCode.type = 'button'
   bCode.textContent = 'Code'
   bar.append(bPreview, bCode, buildSaveAsControl(meta, text), ...tools, artifactOpenButton(meta, text))
@@ -2028,11 +2030,11 @@ function buildChartCard(spec: ChartSpec, raw: string): HTMLElement {
   const codeEl = buildCodeBlock(raw, 'json', { noControls: true })
   codeEl.style.display = 'none'
   const bPreview = document.createElement('button')
-  bPreview.className = 'act'
+  bPreview.className = 'act act-ico-eye'
   bPreview.type = 'button'
   bPreview.textContent = 'Preview'
   const bCode = document.createElement('button')
-  bCode.className = 'act'
+  bCode.className = 'act act-ico-code'
   bCode.type = 'button'
   bCode.textContent = 'Code'
   const apply = (mode: 'preview' | 'code'): void => {

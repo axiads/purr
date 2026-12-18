@@ -1,3 +1,5 @@
+import { summaryOutputTokens } from '../../../../shared/checkpoint'
+import { contextSafetyTokens, TOKEN_ESTIMATE_DIVISOR } from '../../../../shared/contextPolicy'
 /* ============================================================
    The session summary (row 29, continuity design
    2.4 + 2.6 items 1/2/7): the session:compact IPC orchestration
@@ -19,10 +21,25 @@ import {
 } from '../../../../shared/summary'
 import { budgetContextWindow, isReasoningLevel, modelKey, resolveParams } from '../../../../shared/modelConfig'
 import { MAX_TURN_TOKENS } from '../../safety/index'
-import { contextBudget, estimateTokens } from './context'
+import { allocateTurnTokens, contextBudget, estimateTokens } from './context'
 import { callSummaryModel } from './summary'
 import { pickEngine } from './loop'
 import { getSettings, loadState } from '../../memory/index'
+
+const pendingCompactions = new Map<string, AbortController>()
+const compactionKey = (owner: number, id: string): string => `${owner}:${id}`
+
+export function cancelSessionCompaction(requestId: unknown, owner = 0): boolean {
+  if (typeof requestId !== 'string') return false
+  const controller = pendingCompactions.get(compactionKey(owner, requestId))
+  if (!controller) return false
+  controller.abort()
+  return true
+}
+
+export function cancelOwnedCompactions(owner: number): void {
+  for (const [key, controller] of pendingCompactions) if (key.startsWith(`${owner}:`)) controller.abort()
+}
 
 interface StoredSession {
   messages?: unknown
@@ -59,7 +76,12 @@ function parseStoredSummary(raw: unknown, messageCount: number): SessionSummary 
  * 'failed', and an unknown session or payload is skipped 'nothing' (the
  * request goes as today). Main never writes the session itself.
  */
-export async function compactSession(req: unknown): Promise<SessionCompactResult> {
+export async function compactSession(req: unknown, owner = 0): Promise<SessionCompactResult> {
+  const requestId = req && typeof req === 'object' ? (req as { requestId?: unknown }).requestId : undefined
+  const key = typeof requestId === 'string' && /^[\w-]{1,128}$/.test(requestId) ? compactionKey(owner, requestId) : null
+  if (key && pendingCompactions.has(key)) return { skipped: 'failed' }
+  const controller = new AbortController()
+  if (key) pendingCompactions.set(key, controller)
   try {
     const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
     const sessionId = typeof r.sessionId === 'string' ? r.sessionId : ''
@@ -69,6 +91,7 @@ export async function compactSession(req: unknown): Promise<SessionCompactResult
     const manual = r.manual === true
 
     const persisted = await loadState()
+    if (controller.signal.aborted) return { skipped: 'cancelled' }
     const sessions = Array.isArray(persisted?.sessions) ? persisted.sessions : []
     const raw = sessions.find((x) => !!x && typeof x === 'object' && (x as { id?: unknown }).id === sessionId)
     if (!raw || typeof raw !== 'object') return { skipped: 'nothing' }
@@ -77,11 +100,10 @@ export async function compactSession(req: unknown): Promise<SessionCompactResult
     const upTo = Math.min(upToRaw, messages.length)
     const prev = parseStoredSummary(session.summary, messages.length)
 
-    const sel = selectForSessionSummary(messages.slice(0, upTo), prev)
-    if (sel.items.length === 0) return { skipped: 'nothing' }
 
     const settings = persisted?.settings ?? getSettings()
     const picked = await pickEngine(persisted?.selectedProvider ?? null, persisted?.selectedModel ?? null, settings.defaultModel)
+    if (controller.signal.aborted) return { skipped: 'cancelled' }
     if (!picked) return { skipped: 'failed' }
     const { provider, model } = picked
     // row 14: the session's reasoning, read from the persisted session like
@@ -89,37 +111,45 @@ export async function compactSession(req: unknown): Promise<SessionCompactResult
     const sessionReasoning = isReasoningLevel(session.reasoning) ? session.reasoning : null
     const cfg = (settings.modelConfigs ?? []).find((c) => c.key === modelKey(provider.id, model))
     // plan 2.6 item 7: the budget computed as the loop does (2.5 item 1);
-    // kind 'agent' because the loop is the reference (MAX_TURN_TOKENS caps
-    // both kinds' turn budget at the same 2048 anyway)
+    // Use the same initial agent reply allocation; the summary request
+    // is fitted separately with its own output cap.
     const resolved = resolveParams(cfg, sessionReasoning, undefined, 'agent')
-    const budget = contextBudget(
-      // row 56 part 8: an override is capped at the model's maximum
-      // (Ollama contextMax); Ollama's contextLength is already min(max, 32768)
-      budgetContextWindow(resolved.contextWindow, picked.meta?.contextLength, picked.meta?.contextMax),
-      settings.contextReserveTokens,
-      Math.min(resolved.maxTokens ?? MAX_TURN_TOKENS, MAX_TURN_TOKENS),
-    )
+    const windowForBudget = budgetContextWindow(resolved.contextWindow, picked.meta?.contextLength, picked.meta?.contextMax)
+    const reserveTokens = contextSafetyTokens(windowForBudget)
+    const budget = contextBudget(windowForBudget, reserveTokens,
+      allocateTurnTokens(windowForBudget, reserveTokens, resolved.maxTokens ?? MAX_TURN_TOKENS))
+
+    const sel = selectForSessionSummary(messages.slice(0, upTo), prev, budget.windowTokens)
+    if (sel.items.length === 0) return { skipped: 'nothing' }
 
     if (!manual) {
       const prevCount = prev?.coveredCount ?? 0
       const entries = sessionItems(messages.slice(0, upTo), prevCount, upTo)
-      const est = estimateTokens(entries.map((t) => ({ role: 'user' as const, content: t })), settings.speedDivisor)
+      const est = estimateTokens(entries.map((t) => ({ role: 'user' as const, content: t })), TOKEN_ESTIMATE_DIVISOR)
       if (est <= SESSION_SUMMARY_TRIGGER * budget.usableTokens) return { skipped: 'below-threshold' }
     }
 
-    const maxChars = budget.usableTokens * settings.speedDivisor
+    const maxChars = Math.max(0, (budget.windowTokens - budget.reserveTokens - summaryOutputTokens(budget.windowTokens) - 128) * TOKEN_ESTIMATE_DIVISOR)
     const summaryReq = buildSummaryRequest(prev?.text ?? null, sel.items, maxChars)
     const requestId = `summary-${sessionId}-${Date.now()}`
+    let text: string | null = null
+    for (let attempt = 0; attempt < 2 && text === null; attempt++) {
     const rawAnswer = await callSummaryModel({
       provider,
       model,
       messages: summaryReq,
       requestId,
+      signal: controller.signal,
+      budgetWindow: budget.windowTokens,
+      reserveTokens: budget.reserveTokens,
+      divisor: TOKEN_ESTIMATE_DIVISOR,
       // plan 2.6 item 5: the same contextWindow the run or chat request
       // would carry; no run slot to abort through, the timeout ends it
       contextWindow: resolved.contextWindow,
     })
-    const text = rawAnswer !== null ? cleanSummary(rawAnswer) : null
+    if (controller.signal.aborted) return { skipped: 'cancelled' }
+    text = rawAnswer !== null ? cleanSummary(rawAnswer) : null
+    }
     if (text === null) return { skipped: 'failed' }
     // no gain (plan 2.4 edge case): a summary at least as long as the
     // messages it replaces is discarded
@@ -138,6 +168,8 @@ export async function compactSession(req: unknown): Promise<SessionCompactResult
   } catch {
     // never throws (plan 2.6 item 7): every failure is the 'failed' skip
     return { skipped: 'failed' }
+  } finally {
+    if (key && pendingCompactions.get(key) === controller) pendingCompactions.delete(key)
   }
 }
 

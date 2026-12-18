@@ -2,7 +2,7 @@
  * Procesul principal: fereastra desktop, IPC-ul securizat, exportul PDF
  * (printToPDF intr-o fereastra ascunsa) si registrul handlerelor.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
@@ -38,7 +38,7 @@ import { lockRendererNetwork, lockWebRtc, regArtifacts, regExplorer, registerArt
 import { hasLiveServers, shutdownAll } from './domains/extensions/index'
 import { regMcp, regSkills } from './domains/extensions/ipc'
 import { isProtectedPath } from './domains/safety/index'
-import { addFact, getSettings, initMemoryDir, listFacts, loadState, onSettingsSaved, pendingMemoryWrites, pendingStoreWrites, protectedFolders, removeFact, type MemoryFact } from './domains/memory/index'
+import { addFact, getSettings, getWindowBounds, initMemoryDir, listFacts, loadState, onSettingsSaved, pendingMemoryWrites, pendingStoreWrites, protectedFolders, removeFact, setWindowBounds, type MemoryFact } from './domains/memory/index'
 import { regSettings, regStore } from './domains/memory/ipc'
 import { regEngine } from './domains/providers/ipc'
 import { getSetupManager } from './domains/setup/index'
@@ -100,10 +100,24 @@ function iconPath(): string {
 
 let mainWindow: BrowserWindow | null = null
 
+/* owner 2026-12-18: the window reopens where it was closed. A geometry that
+   no longer fits the current display (a monitor unplugged) falls back to a
+   window clamped into the matching display's work area. */
+function restoreBounds(): { x: number; y: number; width: number; height: number } | null {
+  const b = getWindowBounds()
+  if (!b || b.maximized) return null
+  const wa = screen.getDisplayMatching({ x: b.x, y: b.y, width: 1, height: 1 }).workArea
+  const width = Math.min(Math.max(b.width, 1100), wa.width)
+  const height = Math.min(Math.max(b.height, 720), wa.height)
+  const x = Math.min(Math.max(b.x, wa.x), wa.x + wa.width - width)
+  const y = Math.min(Math.max(b.y, wa.y), wa.y + wa.height - height)
+  return { x, y, width, height }
+}
+
 function createWindow(): void {
+  const saved = restoreBounds()
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    ...(saved ?? { width: 1280, height: 800 }),
     minWidth: 1100,
     minHeight: 720,
     title: 'purr',
@@ -136,7 +150,17 @@ function createWindow(): void {
   }
 
   win.once('ready-to-show', () => {
+    // owner 2026-12-18: a window closed maximized reopens maximized
+    if (getWindowBounds()?.maximized && !win.isMaximized()) win.maximize()
     if (!hiddenTestMode) win.show()
+  })
+
+  // owner 2026-12-18: the geometry lands in the store on close; both quit
+  // holds wait for pendingStoreWrites, so it reaches the disk
+  win.on('close', () => {
+    if (win.isDestroyed()) return
+    const { x, y, width, height } = win.getBounds()
+    void setWindowBounds({ x, y, width, height, maximized: win.isMaximized() })
   })
 
   // Nicio fereastra/pagina deschisa din renderer; link-urile externe merg in browser.
@@ -638,8 +662,15 @@ if (singleInstance) void app.whenReady().then(async () => {
   initMemoryDir(app.getPath('userData'))
   // warm the settings cache before any probe or agent run reads it; audit 55
   // zone 3 (F7): awaited before the window exists, so no settings/projects
-  // IPC can write over the file before it was read (loadState never throws)
-  await loadState()
+  // IPC can write over the file before it was read.
+  try {
+    await loadState()
+  } catch {
+    dialog.showErrorBox('Could not unlock saved credentials',
+      'Unlock your system keyring and restart purr. If you moved this profile from another account, restore it with the original account. Your saved data has not been replaced.')
+    app.quit()
+    return
+  }
   // row 84 part 1: sync 'Open purr when you log in' with the OS; the stored
   // value is the truth (settings:get / settings:set carry it) and every
   // later settings save applies a change (the same listener the update

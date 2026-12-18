@@ -80,6 +80,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Fast regression tests
+        run: npm test
+
       - name: Build
         run: npm run build
 
@@ -91,6 +94,8 @@ jobs:
           # Ubuntu 23.10+ restricts unprivileged user namespaces, which the
           # Chromium sandbox of the packaged app (smoke test below) needs
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a npm run test:history
+          xvfb-run -a npm run test:long-coding:ui
           xvfb-run -a node scripts/run-unit-gates.mjs --skip-ui --retry-failed
 
       # Row 78: until then the unit gates ran on Linux only. The
@@ -159,6 +164,9 @@ jobs:
         run: |
           node node_modules/electron/install.js
           node -e "const p = require('electron'); if (!require('fs').existsSync(p)) { console.error('Electron binary missing: ' + p); process.exit(1); } console.log('Electron binary: ' + p);"
+
+      - name: Fast regression tests
+        run: npm test
 
       - name: Build
         run: npm run build

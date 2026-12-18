@@ -33,6 +33,8 @@ export async function send(): Promise<void> {
       // row 80: the note shows in the run's activity ('You: <note>'), never
       // as a chat bubble; it shows AT ONCE (the next event may be far)
       steerTo.msg.notes.push(text)
+      steerTo.msg.userInstructions ??= []
+      steerTo.msg.userInstructions.push({ id: `${steerTo.runId}:steering:${steerTo.msg.userInstructions.length + 1}`, text, source: 'steering' })
       renderMessages()
       schedulePersist()
       toast('Note delivered: the task reads it on its next step')

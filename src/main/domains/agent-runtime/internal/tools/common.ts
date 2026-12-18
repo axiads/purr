@@ -5,6 +5,8 @@ import { isProtectedPath, noSymlinkBelow, protectedBelowRoot, type ContainmentCo
 
 export interface ToolResult {
   ok: boolean
+  executed?: boolean
+  exitCode?: number | null
   /** what the model sees as the next user message */
   observation: string
   error?: string

@@ -1,5 +1,6 @@
 /* chat: the timeline (message push, the bubbles, reasoning block, stats
    line, the empty and offline states) */
+import { MessageHistory } from './messageHistory'
 import { renderTrajectory } from './trajectory'
 import type { TextMsg, Msg, MsgStats } from './types'
 import { $, LOGO_SVG, on } from '../../../shell'
@@ -155,11 +156,22 @@ function offlineEmptyState(): HTMLElement {
 }
 
 // row 87 item 3: the 'Try an example prompt' link of a fresh profile's empty
-// chat is gone (owner decision 2026-12-17): the empty chat shows nothing but
-// the engine's own card / offline notice.
+// chat is gone (owner decision 2026-12-17). Owner 2026-12-18 brings back a
+// greeting in its place: the centered mark and one line below (chatHero).
+
+/** Owner 2026-12-18: the empty chat's greeting, centered in the column. */
+function chatHero(): HTMLElement {
+  const hero = document.createElement('div')
+  hero.className = 'chat-hero'
+  hero.innerHTML = `<div class="chat-hero-logo">${LOGO_SVG}</div>
+    <div class="chat-hero-title">Hi, how can I help you?</div>
+    <div class="chat-hero-sub">Write a request below; every step it takes shows up in Trajectory.</div>`
+  return hero
+}
 
 // the shown session changes: the slash menu never follows it (row 45 part 9)
-on('session:leaving', () => { closeSlashMenu() })
+let messageHistory: MessageHistory<Msg> | null = null
+on('session:leaving', () => { closeSlashMenu(); messageHistory?.reset() })
 // the probe flipped the engine's online state: an empty current session
 // re-renders (Row 44 review F1: the offline notice must not stick)
 on('engine:online-changed', () => {
@@ -171,9 +183,10 @@ on('engine:rendered', () => { syncThinkUI(); syncRunMetaVram() })
 
 export function renderMessages(): void {
   const box = $('#messages')
-  box.innerHTML = ''
   const s = cur()
   if (!s.messages.length) {
+    messageHistory?.reset()
+    box.innerHTML = ''
     // row 44 part 2 (owner request 2026-12-15): an empty session shows no
     // message at all - the old greeting named suggestions that row 42 part 5
     // removed. Only when the engine is offline a one-line notice stays, with
@@ -184,27 +197,30 @@ export function renderMessages(): void {
     // connect an external API (Settings > Connections, the add wizard)
     // row 83: the engine purr manages is off: its card (Start, or a model
     // that is ready now) instead of the plain offline notice
+    // owner 2026-12-18: the empty chat greets (the mark and one line, centered);
+    // the engine card or the offline notice stays below it
+    box.appendChild(chatHero())
     const offCard = engineOffCard()
     if (offCard) box.appendChild(offCard)
     else if (!engine.online) box.appendChild(offlineEmptyState())
     // row 87 item 3: the 'Try an example prompt' link is removed; an empty
     // chat shows only the engine's card or the offline notice above
   }
-  const summary = activeSummary(s)
-  s.messages.forEach((m, i) => {
-    const el = renderMessage(m)
-    // owner 2026-12-17: the streamed message is re-rendered alone (below)
-    el.dataset.msgIndex = String(i)
-    box.appendChild(el)
-    // row 29 (plan 2.6 item 8): the marker sits after message coveredCount - 1
-    if (summary && i === summary.coveredCount - 1) box.appendChild(summaryMarkerEl(summary, s))
-  })
-  // row 83: a chat with messages shows the off card after them
   if (s.messages.length) {
-    const offCard = engineOffCard()
-    if (offCard) box.appendChild(offCard)
+    const summary = activeSummary(s)
+    messageHistory ??= new MessageHistory<Msg>(box)
+    messageHistory.render({
+      sessionId: s.id,
+      messages: s.messages,
+      render: (message, index) => {
+        const element = renderMessage(message)
+        element.dataset.msgIndex = String(index)
+        return element
+      },
+      marker: summary ? { after: summary.coveredCount, element: summaryMarkerEl(summary, s) } : undefined,
+      tail: engineOffCard(),
+    })
   }
-  box.scrollTop = box.scrollHeight
   // owner 2026-12-17: the Trajectory tab follows the chat
   renderTrajectory()
 }

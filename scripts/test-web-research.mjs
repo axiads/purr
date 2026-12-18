@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
  * Unit tests for row 63 (web-research): the three read-only research
  * helpers (wikipedia_lookup, github_search, stackoverflow_search) through
@@ -28,6 +29,7 @@ const scriptDir = fileURLToPath(new URL('.', import.meta.url))
    in dialog / BrowserWindow); the tests never call them. The pattern of
    scripts/test-fetch-url.mjs. */
 const STUB = `
+${fakeSecretStorageSource}
 export const app = { getPath: () => '/tmp/purr-stub-userdata' }
 export const dialog = {}
 export const BrowserWindow = { fromWebContents: () => null, getAllWindows: () => [] }

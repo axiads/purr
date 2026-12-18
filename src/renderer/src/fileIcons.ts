@@ -28,6 +28,7 @@ export type FileIconFamily =
   | 'folder'      // closed folder glyph
   | 'folder-open' // open folder glyph
   | 'chat'        // row 46 part 4: the General group's speech bubbles
+  | 'route'       // owner 2026-12-18: the Trajectory tab's path glyph
 
 export interface FileIcon {
   family: FileIconFamily
@@ -207,6 +208,11 @@ function iconBody(icon: FileIcon): string {
       // row 46 part 4: two overlapping speech bubbles, folder-glyph stroke
       return '<path d="M1.8 3.9c0-.66.54-1.2 1.2-1.2h6c.66 0 1.2.54 1.2 1.2v2.6c0 .66-.54 1.2-1.2 1.2H6.3l-1.9 1.8V7.7H3c-.66 0-1.2-.54-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>'
         + '<path d="M6.9 7.9c0-.66.54-1.2 1.2-1.2h4.4c.66 0 1.2.54 1.2 1.2v2.6c0 .66-.54 1.2-1.2 1.2h-2.4l1.9 1.8v-1.8H8.1c-.66 0-1.2-.54-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>'
+    case 'route':
+      // owner 2026-12-18: a path between two stops, the Trajectory tab's glyph
+      return '<circle cx="3.4" cy="12.6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.1"/>'
+        + '<circle cx="12.6" cy="3.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.1"/>'
+        + '<path d="M4.6 11.4c1.9-.5 2.9-1.7 3.3-3.6.4-1.9 1.4-3.1 3.3-3.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>'
     default:
       return ''
   }
@@ -216,6 +222,13 @@ function iconBody(icon: FileIcon): string {
     is a fixed literal from the table, escaped anyway). */
 export function fileIconSvg(icon: FileIcon, size = 16): string {
   return `<svg viewBox="0 0 16 16" width="${size}" height="${size}" style="color:var(${icon.colorVar});flex:none;" aria-hidden="true">${iconBody(icon)}</svg>`
+}
+
+/** Owner 2026-12-18: the same glyph drawn in the button's own colour
+    (currentColor), for the right panel's tabs and the Choose-folder
+    buttons, whose colour follows their state. */
+export function plainIconSvg(icon: FileIcon, size = 14): string {
+  return `<svg viewBox="0 0 16 16" width="${size}" height="${size}" style="flex:none;" aria-hidden="true">${iconBody(icon)}</svg>`
 }
 
 /** The tree's folder chevron (row part 1): points right closed, rotates

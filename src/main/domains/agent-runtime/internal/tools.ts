@@ -44,6 +44,7 @@ function researchOptions(ctx: ContainmentContext): WebResearchOptions {
     take the run back; without one the tools behave exactly as before. */
 export async function executeTool(call: ToolCall, ctx: ContainmentContext, checkpoint?: RunCheckpoint): Promise<ToolResult> {
   try {
+    ctx.signal?.throwIfAborted()
     switch (call.name) {
       case 'list_files': return await listFiles(ctx, call.args)
       case 'read_document': return await readDocument(ctx, call.args)

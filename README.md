@@ -52,7 +52,7 @@ machine or with a cloud API you connect yourself. It runs on Linux, Windows and 
 - **Documents**: attach PDF, DOCX, XLSX, CSV, Markdown, text or images; purr parses them locally,
   with its own parsers, and the agent can search, extract tables and write reports.
 - **Coding agent**: one agent with file, edit, shell, plan and web tools, working inside the folder
-  you choose. Destructive steps ask for your approval first, every run can be undone, and a
+  you choose. Destructive steps ask for your approval first, built-in file changes can be undone, and a
   built-in explorer, editor and source control panel show what changed.
 - **Canvas**: pages, documents, SVG and code the model produces open in a side canvas with a live,
   sandboxed preview and version history.

@@ -231,8 +231,11 @@ const REASONING_V28 = 'REASON-V28-TOKEN The user wants a short answer; I will ke
 // system message; the .mjs fake cannot import the .ts module, so the branch is
 // keyed off the prompt's first line. It answers a fixed summary text (the
 // recording above already captured the whole body, so the check can read it).
-const SUMMARY_PROMPT_MARKER = 'Summarize the material below for your own later use.';
-const FIXED_SUMMARY = 'V24-SUMMARY-TEXT the goal, the decisions and the learned facts are kept as bullets.';
+// the summary prompt became a coding checkpoint with fixed sections
+// (src/shared/summary.ts SUMMARY_PROMPT); cleanSummary refuses an answer
+// without them, so the fixed answer carries them around the marker text
+const SUMMARY_PROMPT_MARKER = 'Write a coding checkpoint of the transcript below.';
+const FIXED_SUMMARY = ['## GOAL', '- V24-SUMMARY-TEXT the goal, the decisions and the learned facts are kept as bullets.', '## COMPLETED', '- none', '## PENDING', '- none', '## CURRENT_STATE', '- summarized', '## NEXT_STEP', '- continue', '## FILES', '- none', '## CHECKS', '- none', '## DECISIONS', '- none'].join('\n');
 
 const server = createServer((req, res) => {
   // row 69 (part 7): the fake also stands in for `ollama serve` started by the

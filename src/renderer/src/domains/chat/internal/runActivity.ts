@@ -5,11 +5,13 @@ import { esc, schedulePersist, toast } from '../../../shell'
 import type { RunCallView } from '../../../agentView'
 import { computeStages, fmtStageTime } from './runStages'
 import { openTrajectory } from './trajectory'
+
 import { engine, renderEngine } from '../../providers'
 import { state } from '../../workspace'
 import { renderMessages } from './messages'
 import { updateSendState } from './composer'
 import { startAgentRun } from './agentRuns'
+import { TOOL_ICON_KINDS } from './runSteps'
 export function progressOf(m: RunMsg): number {
   const done = m.steps.filter((s) => s.state === 'done').length
   return Math.round((done / m.steps.length) * 100)
@@ -57,19 +59,8 @@ export const ACTIVITY_ICONS: Record<string, string> = {
   other: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>',
 }
 
-/** The icon kind and colour per tool: each action family gets its own glyph
-    and a theme colour, so the Trajectory rows read at a glance. Unknown
-    tools keep their family's icon and colour. */
-const TOOL_ICON_KINDS: Record<string, string> = {
-  read_file: 'read', read_document: 'read', read_skill_file: 'read',
-  list_files: 'list',
-  search_code: 'search', search_in_documents: 'search', web_search: 'search',
-  github_search: 'search', stackoverflow_search: 'search', wikipedia_lookup: 'search',
-  fetch_url: 'web',
-  edit_file: 'edit', write_file: 'edit', write_report: 'edit', export_document: 'edit',
-  move_file: 'edit', rename_file: 'edit',
-  run_shell: 'run', start_process: 'run', stop_process: 'run', process_output: 'run',
-}
+/* owner 2026-12-18: the tool -> glyph family mapping lives in the pure
+   runSteps.ts, so the card's live sentence and the rows share one table. */
 
 const ICON_COLORS: Record<string, string> = {
   read: 'var(--text-2)',

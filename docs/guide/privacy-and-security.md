@@ -31,6 +31,7 @@ is unpacked or used. Updates are checked the same way, and on macOS also by thei
 | What | Where (inside purr's data folder) |
 | --- | --- |
 | Sessions, projects, settings, connections and their API keys | `purr-data.json` |
+| Run checkpoints and original tool results used for recovery | `agent-history/` |
 | Memory facts | `memory.json` |
 | Global skills | `skills/` |
 | Engines purr installed, and their logs | `engines/` |
@@ -41,23 +42,38 @@ is unpacked or used. Updates are checked the same way, and on macOS also by thei
 The data folder is `~/.config/purr` on Linux, `%APPDATA%\purr` on Windows and
 `~/Library/Application Support/purr` on macOS.
 
-**API keys and tokens** (cloud keys, the Hugging Face token, the GitHub token, MCP headers) are
-stored in these files without encryption. purr never shows them again after you save them and
-never writes them to logs or error messages, but anyone who can read your user account's files
-can read them. Protect your account with a password and do not share the data folder.
+**API keys and tokens** (cloud keys, the Hugging Face token, the GitHub token, MCP environment
+values and headers) are encrypted before they are saved, using your system's credential storage
+through Electron safeStorage. purr never sends stored values back to the interface. New data
+files are accessible only to your user on systems that support Unix file permissions.
+
+Unlock your system keyring before saving credentials. On Linux, configure GNOME Keyring or
+KWallet; the unprotected `basic_text` fallback is refused. If secure storage is unavailable,
+purr reports an error instead of saving secrets as plain text. A profile containing encrypted
+credentials is not overwritten when those credentials cannot be decrypted.
+
+Older profiles with plain text credentials remain readable and are encrypted on their next
+successful save. Old backups may still contain plain text; protect or remove those separately.
+Encryption depends on your operating system account and does not protect against programs
+already running with your account's access. Do not share the data folder.
 
 ## What protects you while the agent works
 
 - **Work folder**: file tools only work inside the session's work folder (or your home folder
   with Computer access on).
-- **Protected folders**: `~/.ssh`, `~/.gnupg`, browser profiles, keyrings, purr's own data and
-  any folder you add are refused in every mode. See
+- **Protected folders**: built-in file tools refuse `~/.ssh`, `~/.gnupg`, browser profiles,
+  keyrings, purr's own data and any folder you add, in every mode. See
   [Computer access and protected folders](coding-agent.md#computer-access-and-protected-folders).
 - **Approvals**: in **Ask** mode, edits, moves, renames, commands and MCP tools wait for your
   **Approve**. See [Permissions](coding-agent.md#permissions-ask-auto-accept-edits-bypass).
-- **No shell tricks**: commands run as a plain program with arguments, without a shell, so
-  `;`, `|` and `$(...)` are not interpreted.
-- **Undo**: every file change of a run is recorded and can be reversed with **Undo changes**.
+- **Commands**: the command launcher passes arguments directly to a program, so it does not
+  expand shell operators such as `;`, `|` and `$(...)`. A program, script or interpreter you
+  approve still runs with your user account's permissions. Its working folder is not an OS
+  sandbox: it can access files outside the project, including protected folders, or use the
+  network. The argument checks do not restrict what the program itself can do. Review commands
+  before approving them; Bypass mode skips that approval.
+- **Undo**: changes made through the built-in file tools can be reversed with **Undo changes**.
+  Changes made by commands or MCP servers are not covered.
 - **Safe previews**: web pages in the canvas run in a closed box without internet or file
   access; SVG pictures and charts are cleaned of scripts before they are shown.
 - **Engines on localhost**: engines purr starts listen only on `127.0.0.1`, and llama.cpp, Basalt

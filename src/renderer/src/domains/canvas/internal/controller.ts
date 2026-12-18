@@ -246,11 +246,14 @@ setArtifactHooks({
     wrap.style.gap = '6px'
     const frame = document.createElement('iframe')
     frame.setAttribute('sandbox', 'allow-scripts')
-    frame.title = `Artifact preview: ${meta.title}`
+    // owner 2026-12-18: aria-label, not title: the title attribute popped a
+    // browser tooltip over the canvas on hover
+    frame.setAttribute('aria-label', `Artifact preview: ${meta.title}`)
     // row 45 part 6 (owner fix 2026-12-15): the preview iframe IS the ONE
     // frame of an html artifact - it keeps its own edge, the toolbar above
     // it stays unbordered
-    frame.style.border = '1px solid var(--border-2)'
+    // owner 2026-12-18: the preview iframe keeps no frame line
+    frame.style.border = 'none'
     frame.style.borderRadius = '8px'
     frame.style.width = '100%'
     frame.style.height = '320px'
