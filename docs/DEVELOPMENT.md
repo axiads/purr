@@ -225,6 +225,7 @@ npm run dev          # electron-vite dev server with hot reload
 | `npm run typecheck` | `tsc --noEmit` for the node and web tsconfigs |
 | `npm run build` | production build into `out/` |
 | `npm run test:runtime` | electron-vite build + `electron-builder --linux dir` + the runtime suite against `release/linux-unpacked/purr`, hidden, on its own temporary HOME |
+| `npm run test:impact` | before the runtime suite: lists the runtime checks, fake servers and screenshot scripts that still use an element id, class or user-visible text the change removed from `src/` (since the last `release:` commit, uncommitted changes included); read and update those first, then run the suite once |
 | `npm run dist:linux` | build + electron-builder: AppImage, tar.gz and deb (x64) in `release/` |
 | `npm run dist:win` | build + electron-builder: NSIS installer and zip (x64) in `release/` |
 | `npm run dist:mac` | build + electron-builder: `.dmg` and `.zip` (arm64 and x64) in `release/` |

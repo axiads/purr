@@ -406,8 +406,15 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // a user request already in the sent history (or the current prompt
     // itself) is not repeated; a summarized or trimmed one, and every
     // steering note, is. The full list stays in st.recovery.instructions.
-    const promptInstructions = (list: UserInstruction[]): UserInstruction[] => list.filter((item) => item.source !== 'user'
-      || (item.text !== req.prompt.trim() && !history.some((m) => m.role === 'user' && m.content.includes(item.text))))
+    // When the block has something to add, it still ends with the current
+    // request, so 'newer instructions take precedence' never makes an older
+    // request look like the newest one.
+    const isCurrent = (item: UserInstruction): boolean => item.source === 'user' && item.text.trim() === req.prompt.trim()
+    const promptInstructions = (list: UserInstruction[]): UserInstruction[] => {
+      const kept = list.filter((item) => item.source !== 'user' || isCurrent(item)
+        || !history.some((m) => m.role === 'user' && m.content.includes(item.text)))
+      return kept.some((item) => !isCurrent(item)) ? kept : []
+    }
     const instructionText = userInstructionsBlock(promptInstructions(instructions), Math.floor(budget.windowTokens * 0.15 * TOKEN_ESTIMATE_DIVISOR))
     // a run that ended 'done' left its answer in the session history: its
     // checkpoint (which quotes that answer, artifact sources included) is not
