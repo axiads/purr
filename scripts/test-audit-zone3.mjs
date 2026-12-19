@@ -403,35 +403,33 @@ await check('F14a the editor save path uses the same helper', () => {
   assert.doesNotMatch(src, /await fs\.writeFile\(abs, content/)
 })
 
-/* ---------------- F16 memory eviction ---------------- */
+/* ---------------- F16 memory budget (row 88 removed the eviction cap) --------- */
 
-await check('F16 a duplicate id in memory.json does not make one eviction delete two facts', async () => {
-  const memory = await import('../src/main/domains/memory/internal/memory.ts')
-  const dir = mkdtempSync(join(tmpdir(), 'purr-audit3-mem-'))
-  memory.initMemoryDir(dir)
-  const fact = (id, text, updatedAt) => ({ id, fact: text, scope: 'global', source: 'explicit', updatedAt })
-  const facts = [fact('mem-dup', 'old duplicate', 1000), fact('mem-dup', 'new duplicate', 90000)]
-  for (let i = 0; i < 38; i++) facts.push(fact(`mem-u${i}`, `fact ${i}`, 100000 + i))
-  writeFileSync(join(dir, 'memory.json'), JSON.stringify({ version: 1, facts }))
-  await memory.addFact('brand new fact', 'global', 'explicit')
-  const disk = JSON.parse(readFileSync(join(dir, 'memory.json'), 'utf8')).facts
-  assert.equal(disk.length, 40, `kept ${disk.length}`)
-  const dups = disk.filter((f) => f.id === 'mem-dup')
-  assert.equal(dups.length, 1)
-  assert.equal(dups[0].fact, 'new duplicate')
-  assert.ok(disk.some((f) => f.fact === 'brand new fact'))
-})
-await check('F16 positive control: with unique ids the oldest fact is the one evicted', async () => {
+await check('F16 row 88: addFact keeps every fact, the old 40-fact eviction cap is gone', async () => {
   const memory = await import('../src/main/domains/memory/internal/memory.ts')
   const dir = mkdtempSync(join(tmpdir(), 'purr-audit3-mem-'))
   memory.initMemoryDir(dir)
   const facts = []
-  for (let i = 0; i < 40; i++) facts.push({ id: `mem-${i}`, fact: `f${i}`, scope: 'global', source: 'explicit', updatedAt: 1000 + i })
-  writeFileSync(join(dir, 'memory.json'), JSON.stringify({ version: 1, facts }))
-  await memory.addFact('newest', 'global', 'explicit')
+  for (let i = 0; i < 41; i++) facts.push({ id: `mem-${i}`, fact: `f${i}`, scope: 'global', target: 'notes', source: 'explicit', updatedAt: 1000 + i })
+  writeFileSync(join(dir, 'memory.json'), JSON.stringify({ version: 2, facts }))
+  const res = await memory.addFact('newest fact', 'notes', 'global', 'explicit')
   const disk = JSON.parse(readFileSync(join(dir, 'memory.json'), 'utf8')).facts
-  assert.equal(disk.length, 40)
-  assert.ok(!disk.some((f) => f.id === 'mem-0'))
+  assert.equal(res.status, 'added')
+  assert.equal(disk.length, 42, `kept ${disk.length}`) // 41 kept + 1 new; nothing evicted
+  assert.ok(disk.some((f) => f.id === 'mem-0'), 'the oldest entry must survive')
+  assert.ok(disk.some((f) => f.fact === 'newest fact'))
+})
+await check('F16 row 88 positive control: the same text in the same store refreshes in place, it is not added twice', async () => {
+  const memory = await import('../src/main/domains/memory/internal/memory.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'purr-audit3-mem-'))
+  memory.initMemoryDir(dir)
+  const first = await memory.addFact('likes dark mode', 'notes', 'global', 'explicit')
+  const again = await memory.addFact('likes dark mode', 'notes', 'global', 'explicit')
+  const disk = JSON.parse(readFileSync(join(dir, 'memory.json'), 'utf8')).facts
+  assert.equal(first.status, 'added')
+  assert.equal(again.status, 'duplicate')
+  assert.equal(disk.length, 1, `kept ${disk.length}`)
+  assert.equal(disk[0].id, first.fact.id, 'the id stays on a refresh')
 })
 
 /* ---------------- F5 reload race (main side) ---------------- */

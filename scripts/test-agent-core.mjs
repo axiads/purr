@@ -228,6 +228,27 @@ await check('C48-5d: decideTurn - prose ending stop is the answer; length is the
   assert.equal(decideTurn(broken, TOOLS).kind, 'invalid')
 })
 
+await check('C48-5g: a native write_file / edit_file cut at length is cut_write; the name decides, not the content', async () => {
+  const nativeCut = (name, args, tokens = {}, finishReason = 'length') => {
+    const st = createTurnState()
+    feedTurnChunk(st, { requestId: 'r', done: false, toolCalls: [{ name, arguments: args }] })
+    feedTurnChunk(st, { requestId: 'r', done: false, finishReason })
+    return decideTurn(st, TOOLS, tokens)
+  }
+  // B1: the truncated native arguments never reach state.text, so the NAME of
+  // the native call is what marks the cut a write cut; before the fix this
+  // returned the plain 'cut' and the cut_write retry never fired
+  const w = nativeCut('write_file', '{"path": "big.ts", "content": "xxxx', { evalCount: 4096 })
+  assert.equal(w.kind, 'cut_write')
+  assert.match(w.message, /cut off at 4096 tokens while writing a file/)
+  assert.equal(nativeCut('edit_file', '{"path": "a.ts", "oldText": "x').kind, 'cut_write')
+  // positive controls: a non-write native call cut at length is the plain cut
+  assert.equal(nativeCut('read_file', '{"path": "a.ts').kind, 'cut')
+  assert.equal(nativeCut('list_files', '{"depth": ').kind, 'cut')
+  // a native write call whose arguments parse is the reply, never a cut
+  assert.equal(nativeCut('write_file', '{"path": "big.ts", "content": "full"}', {}, 'stop').kind, 'reply')
+})
+
 await check('C48-5e: cutOffMessage names the tokens only when reported; cutMessage keeps its shape', async () => {
   assert.match(cutOffMessage({}), /^The reply was cut off while writing a file\. /)
   assert.match(cutOffMessage({ evalCount: 2048 }), /^The reply was cut off at 2048 tokens while writing a file\. /)
@@ -442,11 +463,11 @@ await check('C48-1a: initialPlanUnified is the mode-less plan: 4 steps without f
   assert.deepEqual(noFiles.map((s) => s.id), ['s1', 's2', 's3', 's4'])
 })
 
-await check('C48-1b: ALL_TOOLS is the union of 28 tools and the prompt offers every schema', async () => {
+await check('C48-1b: ALL_TOOLS is the union of 29 tools and the prompt offers every schema', async () => {
   // row 63: the three research helpers joined the union; row 62 added system_info (22 -> 26);
-  // row 64 part 2: export_document (27); 2026-12-17: list_facts (28)
-  assert.equal(prompts.ALL_TOOLS.length, 28)
-  for (const name of ['start_process', 'process_output', 'stop_process', 'system_info', 'read_file', 'search_code', 'write_file', 'run_shell', 'edit_file', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'update_plan', 'use_skill', 'read_skill_file', 'remember_fact', 'forget_fact', 'list_facts', 'export_document']) {
+  // row 64 part 2: export_document (27); 2026-12-17: list_facts (28); row 90: search_sessions (29)
+  assert.equal(prompts.ALL_TOOLS.length, 29)
+  for (const name of ['start_process', 'process_output', 'stop_process', 'system_info', 'read_file', 'search_code', 'write_file', 'run_shell', 'edit_file', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'update_plan', 'use_skill', 'read_skill_file', 'remember_fact', 'forget_fact', 'list_facts', 'search_sessions', 'export_document']) {
     assert.ok(prompts.ALL_TOOLS.includes(name), `ALL_TOOLS lost ${name}`)
   }
   const p = prompts.systemPrompt({ workFolder: '/tmp/x', attachedFiles: [] })

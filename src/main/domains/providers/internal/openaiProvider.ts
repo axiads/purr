@@ -312,14 +312,20 @@ export async function streamChat(
     if (calls.length > 0) send({ requestId: req.requestId, done: false, toolCalls: calls })
 
     const totalMs = performance.now() - t0
-    const elapsedSec = Math.max(totalMs / 1000, 0.001)
     const estTokens = Math.ceil(fullText.length / 4)
+    const tokCount = completionTokens || estTokens
+    // tok/s e viteza de DECODE: tokenii impartiti la timpul de la primul
+    // token, nu la timpul total (citirea promptului nu e generare; aceeasi
+    // regula obisnuita: statistica serverului cand exista, altfel output
+    // / timp de generare). Fara prim token generat nu exista viteza.
+    const decodeMs = firstTokenMs > 0 ? Math.max(totalMs - firstTokenMs, 0) : 0
     const stats: ChatStats = {
-      evalCount: completionTokens || estTokens,
+      evalCount: tokCount,
       evalDurationNs: 0,
       ttftMs: firstTokenMs,
       totalMs,
-      tokPerSec: completionTokens > 0 ? completionTokens / elapsedSec : estTokens / elapsedSec,
+      decodeMs,
+      tokPerSec: tokCount > 0 && decodeMs > 0 ? tokCount / (decodeMs / 1000) : 0,
       ...(promptTokens !== undefined ? { promptTokens } : {}),
     }
     send({ requestId: req.requestId, done: true, stats })

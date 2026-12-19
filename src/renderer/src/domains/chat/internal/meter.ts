@@ -25,7 +25,7 @@ import { toHistorySource } from './agentRuns'
 export function systemPromptBase(): string {
   // row 52: the text lives in shared/chatPrompt.ts (the eval script and the
   // unit checks build the very same string); the artifact fence rule and the
-  // shared MEMORY_PROMPT_NOTE are part of it
+  // shared MEMORY_GUIDANCE are part of it
   return chatSystemPrompt(settings.systemPrompt)
 }
 

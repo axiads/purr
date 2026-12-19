@@ -42,6 +42,8 @@ export const ALL_TOOL_NAMES: ToolName[] = [
   'forget_fact',
   // 2026-12-17: the read-only memory listing (every mode, not destructive)
   'list_facts',
+  // row 90: the read-only search over earlier sessions (not destructive)
+  'search_sessions',
   // row 05: the files-mode shell/edit tools
   'run_shell',
   'edit_file',

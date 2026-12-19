@@ -164,6 +164,10 @@ export interface Settings {
       on); off, main extracts no fact by itself (an explicit 'remember ...'
       and remember_fact still save) */
   memoryAuto: boolean
+  /** row 89: the Settings > Memory migration notice ('Older automatic facts
+      were removed...; a copy is in memory.v1.json') has been dismissed by the
+      user; default false, so the notice shows while a memory.v1.json exists */
+  memoryMigrationDismissed: boolean
 }
 
 /** Row 49 part 2: an address typed with the API path (http://host:1234/v1)
@@ -332,6 +336,7 @@ export const DEFAULT_SETTINGS: Settings = {
   engineStartOnOpen: {},
   engineDefaultModel: {},
   memoryAuto: true,
+  memoryMigrationDismissed: false,
 }
 
 function clampInt(v: unknown, def: number, min: number, max: number): number {
@@ -713,6 +718,7 @@ export function normalizeSettings(raw: unknown): Settings {
     engineStartOnOpen: normalizeEngineStartOnOpen(src.engineStartOnOpen),
     engineDefaultModel: normalizeEngineDefaultModel(src.engineDefaultModel),
     memoryAuto: typeof src.memoryAuto === 'boolean' ? src.memoryAuto : true,
+    memoryMigrationDismissed: typeof src.memoryMigrationDismissed === 'boolean' ? src.memoryMigrationDismissed : false,
   }
 }
 

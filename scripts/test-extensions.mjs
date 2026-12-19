@@ -512,8 +512,9 @@ check('wiring: the chat prompt and the agent prompt both carry the artifact fenc
   assert.ok(/artifact <kind>|```artifact/.test('put it in a fence opening with ```artifact <kind> <title>'))
   // row 42 part 24: the run card answer renders through the rich renderer
   // (streaming + done), never as one escaped <p>
-  assert.ok(/if \(m\.status === 'running'\) renderStreamingInto\(ans, m\.answer\)/.test(renderer), 'the run card answer must stream through renderStreamingInto')
-  assert.ok(/else renderRichInto\(ans, m\.answer\)/.test(renderer), 'the finished run card answer must render through renderRichInto')
+  // owner 2026-12-19: the streaming branch reads the paced reveal (reveal.ts)
+  assert.ok(/if \(m\.status === 'running'\) renderStreamingInto\(ans, shownAnswer\)/.test(renderer), 'the run card answer must stream through renderStreamingInto')
+  assert.ok(/else renderRichInto\(ans, m\.answer( \?\? '')?\)/.test(renderer), 'the finished run card answer must render through renderRichInto')
   const oldPlain = /ans\.innerHTML = `<p>\$\{esc\(m\.answer\)\}/
   // control pozitiv: pattern-ul respins tot mai prinde forma veche
   assert.ok(oldPlain.test('ans.innerHTML = `<p>${esc(m.answer)}</p>`'), 'the old-shape control is broken')
@@ -742,6 +743,24 @@ check('X6: global + project discovery; the project skill overrides the global on
     JSON.stringify(found.invalid))
 })
 
+check('X6 (2026-12-19): a DISABLED project skill does not override the global skill of the same name', async () => {
+  const base = path.join(skillsTmp, 'x6-disabled-override')
+  const globalDir = path.join(base, 'global-skills')
+  const projectRoot = path.join(base, 'project')
+  writeSkill(globalDir, 'shared-name', 'name: shared-name\ndescription: the GLOBAL shared')
+  writeSkill(projectRoot, '.purr/skills/shared-name', 'name: shared-name\ndescription: the PROJECT shared')
+  // the project skill disabled in Settings: the global one stays, enabled
+  const found = await discoverSkillsDetailed(globalDir, projectRoot, ['project:shared-name'])
+  const byScope = Object.fromEntries(found.skills.map((s) => [s.scope, s.enabled]))
+  assert.equal(byScope.global, true, 'disabling the project skill must not disable the global one')
+  assert.equal(byScope.project, false)
+  assert.equal(found.skills.find((s) => s.scope === 'global').description, 'the GLOBAL shared')
+  assert.ok(!found.invalid.some((i) => /overridden/.test(i.error)), JSON.stringify(found.invalid))
+  // positive control: enabled, the same project skill DOES override (X6 above)
+  const enabled = await discoverSkillsDetailed(globalDir, projectRoot)
+  assert.equal(enabled.skills.find((s) => s.name === 'shared-name').scope, 'project')
+})
+
 check('X6: invalid skills are reported with the reason and never listed', async () => {
   const base = path.join(skillsTmp, 'x6-invalid')
   const globalDir = path.join(base, 'global-skills')
@@ -917,11 +936,20 @@ check('row 25 prompt: the skills block lists the enabled skills with the caps of
   assert.ok(block.includes('- bravo: the bravo skill'))
   assert.ok(block.includes('When a task matches a skill, call use_skill first and follow its instructions.'))
   assert.ok(block.length <= SKILLS_PROMPT_MAX_CHARS)
-  // the 20-skill cap: the 21st never appears
+  // the 20-skill cap: the 21st never appears as a line
   const many = Array.from({ length: 25 }, (_, i) => ({ name: `s${i}`, description: 'd' }))
   const manyBlock = prompts.skillsPromptBlock(many)
   assert.ok(manyBlock.includes('- s19: d'))
   assert.ok(!manyBlock.includes('- s20: d'))
+  // 2026-12-19: the capped skills are NAMED (use_skill still loads them)
+  assert.ok(manyBlock.includes('use_skill loads them by name'), manyBlock)
+  assert.ok(manyBlock.includes('s20') && manyBlock.includes('s24'), manyBlock)
+  assert.ok(manyBlock.length <= SKILLS_PROMPT_MAX_CHARS)
+  // a list too long for any description line still names the skills
+  const longAll = Array.from({ length: 20 }, (_, i) => ({ name: `skill-${i}`, description: 'x'.repeat(900) }))
+  const longAllBlock = prompts.skillsPromptBlock(longAll)
+  assert.ok(longAllBlock.length <= SKILLS_PROMPT_MAX_CHARS)
+  assert.ok(longAllBlock.includes('skill-1'), longAllBlock)
   // the 2400-char cap: a long list never passes it, the order is kept
   const long = Array.from({ length: 20 }, (_, i) => ({ name: `skill-${i}`, description: 'x'.repeat(900) }))
   const longBlock = prompts.skillsPromptBlock(long)
@@ -952,12 +980,12 @@ check('row 25 wiring (row 48): the one tool list offers the two skills tools; th
   // twenty-two (start_process, process_output, stop_process)
   // row 63: the research helpers and row 62's system_info grew it to
   // twenty-six; row 64 part 2: export_document to twenty-seven;
-  // 2026-12-17: list_facts to twenty-eight
-  assert.equal(guards.ALL_TOOL_NAMES.length, 28)
-  // positive controls: the old twenty-seven and twenty-six-name lists fail
+  // 2026-12-17: list_facts to twenty-eight; row 90: search_sessions to twenty-nine
+  assert.equal(guards.ALL_TOOL_NAMES.length, 29)
+  // positive controls: the old twenty-eight and twenty-seven-name lists fail
   // the same length check
-  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 27).length, 28))
-  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 26).length, 28))
+  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 28).length, 29))
+  assert.throws(() => assert.equal(guards.ALL_TOOL_NAMES.slice(0, 27).length, 29))
   // positive control: the same includes() rejects a name no tool has
   assert.ok(!prompts.ALL_TOOLS.includes('use_skill_x'))
   // the single-shot chat prompt (the renderer's systemPromptBase) is the

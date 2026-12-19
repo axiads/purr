@@ -107,13 +107,13 @@ process.on('exit', () => {
 await check('A: folderless, access off, no attachments: exactly the read-only set', () => {
   const tools = prompts.toolsForSession({ hasWorkFolder: false, attachedFiles: 0 })
   // row 63 merge: the research helpers join the web tools
-  assert.deepEqual(tools, ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'use_skill', 'read_skill_file'])
+  assert.deepEqual(tools, ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'search_sessions', 'use_skill', 'read_skill_file'])
 })
 
 await check('A: folderless with attachments adds only the document readers', () => {
   const tools = prompts.toolsForSession({ hasWorkFolder: false, attachedFiles: 2 })
   assert.deepEqual(tools, [
-    'system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'use_skill', 'read_skill_file',
+    'system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'search_sessions', 'use_skill', 'read_skill_file',
     'read_document', 'search_in_documents', 'extract_table',
   ])
 })

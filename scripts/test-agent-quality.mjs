@@ -129,10 +129,10 @@ await check('agent prompt: carries the artifact decision rule (every session is 
   assert.ok(agentP.includes('```artifact <kind> <title>'), 'artifact rule missing')
 })
 
-await check('agent prompt: stays compact for small models (< 11000 chars with no MCP, skills or memory; raised from 9000 on 2026-12-16 to carry the artifact rule, to 11000 on 2026-12-17 for the list_facts memory schema)', () => {
-  assert.ok(agentP.length < 11000, `agent prompt is ${agentP.length} chars`)
+await check('agent prompt: stays compact for small models (< 12000 chars with no MCP, skills or memory; raised from 9000 on 2026-12-16 to carry the artifact rule, to 11000 on 2026-12-17 for the list_facts memory schema, to 12000 on 2026-12-18 for the row 90 search_sessions tool)', () => {
+  assert.ok(agentP.length < 12000, `agent prompt is ${agentP.length} chars`)
   // positive control: the same bound fails on a doubled prompt
-  assert.ok(!((agentP + agentP).length < 11000))
+  assert.ok(!((agentP + agentP).length < 12000))
 })
 
 const chatP = chatSystemPrompt(DEFAULT_SYSTEM_PROMPT)

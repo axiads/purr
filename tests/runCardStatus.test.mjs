@@ -25,7 +25,7 @@ function guards(rx, text, sample) {
 test('header has no stage pills left', () => {
   guards(/rs-pill|data-stage-time|CHECK_ICON/, runCard, '<span class="rs-pills"><span class="rs-time"></span></span>')
   assert.ok(/class="agent-mark run-mark"/.test(runCard), 'the purr mark stays in the header')
-  assert.ok(/tok\/s/.test(runCard), 'tok/s stays on the right')
+  assert.ok(/tok\/s/.test(runCard), 'the tok/s figure lives in the footer row (owner 2026-12-19 moved it off the header)')
   // owner 2026-12-17: the cat glyph shows once - the static logo next to the
   // wordmark was removed so the animated one is the only cat on the card
   assert.equal((runCard.match(/\$\{LOGO_SVG\}/g) ?? []).length, 1, 'the cat glyph appears once in the card header')

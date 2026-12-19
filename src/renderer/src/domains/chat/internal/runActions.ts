@@ -1,11 +1,13 @@
-/* chat: the run card actions (undo, card update in place, stop) */
+/* chat: the run card actions (undo, card update in place, stop, regenerate,
+   delete) */
 import type { RunMsg } from './types'
 import { state } from '../../workspace'
 import { toast, api, flushPersist, $$, schedulePersist } from '../../../shell'
-import { localVramGb, engine, renderEngine } from '../../providers'
-import { runMetaStats } from '../../../../../shared/uxBatch4a'
+import { engine, renderEngine } from '../../providers'
 import { renderMessages } from './messages'
 import { progressOf, visiblePlanSteps, stepInner } from './runActivity'
+import { startAgentRun } from './agentRuns'
+import { queueWhileBooting } from './engineStates'
 /**
  * Row 10 (§4.4): the Undo changes click. The run id and the session id go
  * to main; main reads the work folder from the persisted session, the
@@ -65,12 +67,6 @@ function updateRunCard(m: RunMsg): void {
   if (!card) return
   const fill = card.querySelector('.run-bar > div')
   if (fill) (fill as HTMLElement).style.width = progressOf(m) + '%'
-  // row 56 part 2: the figures are found by role (the memory one exists
-  // only for a local engine)
-  for (const st of runMetaStats({ speed: m.speed, tokens: m.tokens, vramGb: localVramGb() })) {
-    const b = card.querySelector(`.run-meta b[data-role="${st.role}"]`)
-    if (b) b.textContent = st.value
-  }
   // row 48 part 8: the stepper carries the plan steps only (the same filter
   // renderRun applies), so the row mapping stays index-aligned
   const planSteps = visiblePlanSteps(m)
@@ -95,6 +91,66 @@ function updateRunCard(m: RunMsg): void {
 /* ---------------- multi-step run (offline demo) ---------------- */
 
 const RUNNING = new Map<string, { aborted: boolean }>()
+
+/** Owner 2026-12-19: the ended card's footer regenerate - the card is replaced
+    by a new run of the same request (the same text the card carries in its
+    retryText, the user's images included), so the answer comes back at the
+    same place instead of stacking below it. */
+export function regenerateRun(m: RunMsg): void {
+  const s = state.sessions.find((x) => x.messages.includes(m))
+  if (!s) {
+    toast('Could not regenerate: the session is gone.', '!')
+    return
+  }
+  // review row 48 (S3): one run at a time, as the composer's send path
+  if (engine.running) {
+    toast('A run is active; stop it first or wait for it to end.', '!')
+    return
+  }
+  const text = m.retryText ?? m.title
+  const i = s.messages.indexOf(m)
+  if (i < 0 || !text) {
+    toast('Could not regenerate: the request is gone.', '!')
+    return
+  }
+  // the user message before the card feeds the new run (its images included)
+  let j = i - 1
+  while (j >= 0 && !(s.messages[j].kind === 'text' && s.messages[j].role === 'user')) j--
+  const prev = j >= 0 ? s.messages[j] : undefined
+  const images = prev && prev.kind === 'text' ? prev.images ?? [] : []
+  const upTo = j >= 0 ? j : s.messages.length
+  const dropCard = (): void => {
+    s.messages.splice(i, 1)
+    renderMessages()
+    schedulePersist()
+  }
+  // row 83: the engine purr manages is starting: the run waits and goes out
+  // when the model answers, as the composer's send does
+  if (queueWhileBooting(s, text, upTo, images, startAgentRun)) {
+    dropCard()
+    return
+  }
+  // with no model connected the card stays: a regenerate that cannot run must
+  // not delete the answer it was asked to replace
+  if (!engine.online) {
+    toast('No model connected', '!')
+    return
+  }
+  dropCard()
+  void startAgentRun(s, text, upTo, images)
+}
+
+/** Owner 2026-12-19: the ended card's footer delete - the card leaves the
+    session history for good; the debounced persist writes the shorter list. */
+export function deleteRun(m: RunMsg): void {
+  const s = state.sessions.find((x) => x.messages.includes(m))
+  if (!s) return
+  const i = s.messages.indexOf(m)
+  if (i < 0) return
+  s.messages.splice(i, 1)
+  renderMessages()
+  schedulePersist()
+}
 
 export function stopRun(m: RunMsg): void {
   if (m.agentRunId) {

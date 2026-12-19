@@ -9,7 +9,7 @@
 import type { AllowedToolName, ToolName } from '../../../../shared/contracts/agent'
 import { isMcpToolName, parseMcpToolName } from '../../../../shared/mcp'
 import { mcpToolPromptLine } from '../../extensions/pure'
-import { formatFactsBlock, MEMORY_PROMPT_NOTE } from '../../../../shared/memory'
+import { MEMORY_GUIDANCE } from '../../../../shared/memory'
 // row 58 part 1 (c): the one artifact-edit rule, shared with the chat prompt
 import { ARTIFACT_DECISION_RULE, ARTIFACT_EDIT_RULE } from '../../../../shared/chatPrompt'
 import { DEFAULT_SYSTEM_PROMPT } from '../../../../shared/settings'
@@ -46,6 +46,8 @@ export const ALL_TOOLS: ToolName[] = [
   'forget_fact',
   // 2026-12-17: the read-only memory listing (ids the other two need)
   'list_facts',
+  // row 90: the read-only search over earlier sessions (what memory refuses)
+  'search_sessions',
   'fetch_url',
   'update_plan',
   'web_search',
@@ -81,12 +83,14 @@ const TOOL_SCHEMAS: Record<ToolName, string> = {
   move_file: '{"tool": "move_file", "args": {"from": "existing file", "to": "destination file inside the work folder"}}',
   rename_file: '{"tool": "rename_file", "args": {"path": "file to rename", "newName": "new file name, without folders"}}',
   write_report: '{"tool": "write_report", "args": {"path": "file name (.md, .csv or .txt)", "content": "the full file content"}}',
-  // row 03 (decision (a)): the model only ever sees "global" or "project";
-  // the session project id is resolved in main, never handed to the model.
-  remember_fact: '{"tool": "remember_fact", "args": {"fact": "one short durable fact about the user or project", "scope": "optional global|project; default: the session project, else global", "id": "optional: an existing memory id from list_facts - its text is then REPLACED (update), not added"}}',
+  // row 88 (verbatim): a new fact needs its target; the scope is notes-only
+  // and the session project id is resolved in main, never handed to the model.
+  remember_fact: '{"tool": "remember_fact", "args": {"fact": "one short declarative fact", "target": "user = who the user is (name, language, style, preferences); notes = environment, conventions, tool quirks", "scope": "notes only: optional global|project", "id": "optional: an existing memory id from list_facts - its text is then REPLACED"}}',
   forget_fact: '{"tool": "forget_fact", "args": {"id": "the memory id", "orFact": "optional: fact text; a normalized substring removes every fact containing it"}}',
   // 2026-12-17: the read-only listing the memory tools manage against
   list_facts: '{"tool": "list_facts", "args": {}}. Read-only: every fact the session can see (global + the session project) with its id, text, scope and source.',
+  // row 90: the read-only search over earlier sessions
+  search_sessions: '{"tool": "search_sessions", "args": {"query": "required, 2-200 chars; every term must occur", "limit": "optional 1-5, default 3"}}. Read-only: finds earlier sessions by text.',
   // row 05 (plan 2.2, contract unchanged): run_shell takes one command line;
   // edit_file replaces an exact snippet inside one text file of the work folder.
   run_shell: '{"tool": "run_shell", "args": {"command": "single command line to run in the work folder; no shell is involved, so ; | && $() and backticks stay literal"}}',
@@ -242,7 +246,7 @@ export function toolsForSession(opts: { hasWorkFolder: boolean; attachedFiles: n
   if (opts.hasWorkFolder) return [...ALL_TOOLS]
   // row 63: the research helpers join web_search and fetch_url (the same
   // 'Allow web access' gate refuses them at run time when it is off)
-  const base: ToolName[] = ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'use_skill', 'read_skill_file']
+  const base: ToolName[] = ['system_info', 'fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'remember_fact', 'forget_fact', 'list_facts', 'search_sessions', 'use_skill', 'read_skill_file']
   if (opts.attachedFiles > 0) base.push('read_document', 'search_in_documents', 'extract_table')
   return base
 }
@@ -304,9 +308,10 @@ export function systemPrompt(
     systemPrompt?: string
     /** row 02: .purr/instructions.md of the session's project; capped at 4000 chars */
     projectInstructions?: string
-    /** row 03: selected memory facts (texts); the block goes right after the
-        project instructions (plan 1.3); empty or absent gives no block */
-    memoryFacts?: string[]
+    /** row 88: the pre-built memory blocks (USER PROFILE + NOTES), frozen per
+        session; the block goes right after the project instructions; empty or
+        absent gives no block */
+    memoryBlock?: string
     /** row 25 (plan §3): the ENABLED skills for the run (name + description
         only, progressive disclosure); the block goes after the memory facts,
         capped at SKILLS_PROMPT_MAX_SKILLS skills and SKILLS_PROMPT_MAX_CHARS
@@ -347,9 +352,9 @@ export function systemPrompt(
     // engine's reused prompt prefix stays valid); the time needs a tool.
     todayLine(ctx.now ?? new Date()),
     NEVER_INVENT_RULE,
-    // row 42 part 19: the model knows it has a memory (the one shared note,
-    // the same the plain chat systemPromptBase carries)
-    MEMORY_PROMPT_NOTE,
+    // row 88: the model knows it has a memory and what belongs in it (the one
+    // shared guidance, the same the plain chat systemPromptBase carries)
+    MEMORY_GUIDANCE,
     // row 62: the folderless shape gets its own brief (the union brief
     // names tools the read-only set does not have)
     fullSet ? AGENT_BRIEF : FOLDERLESS_BRIEF,
@@ -375,11 +380,10 @@ export function systemPrompt(
     lines.push('Project instructions (from .purr/instructions.md):')
     lines.push(projectInstructions)
   }
-  // row 03: the memory facts block, right after the project instructions
-  // (plan 1.3); the ONE formatter from shared/memory.ts (decision (d)), so
-  // every prompt path injects the identical block.
-  const memoryBlock = formatFactsBlock(ctx.memoryFacts ?? [])
-  if (memoryBlock) lines.push(memoryBlock)
+  // row 88: the memory blocks (USER PROFILE + NOTES), right after the project
+  // instructions; the loop builds them once per session (frozen snapshot) and
+  // passes the pre-built string here.
+  if (ctx.memoryBlock) lines.push(ctx.memoryBlock)
   // row 25 (plan §3): the skills block, right after the memory facts
   const skillsBlock = skillsPromptBlock(ctx.skills ?? [])
   if (skillsBlock) lines.push(skillsBlock)
@@ -440,9 +444,14 @@ export function systemPrompt(
   // neither update_plan nor a mutating tool)
   if (tools.includes('update_plan')) lines.push(PLAN_RULE)
   if (MUTATING_TOOLS.some((t) => tools.includes(t))) lines.push(VERIFY_RULE)
+  // row 90: earlier work is searched, not asked for again
+  if (tools.includes('search_sessions')) lines.push('When the user refers to earlier work or a past conversation, call search_sessions before asking them to repeat it.')
   if (tools.includes('read_file')) lines.push('Original results referenced as purr-history:<runId>:<event> are read with read_file path, confined to this session. Use offset/limit for lines, or charOffset for a long single line. Never repeat a mutating command just to recover its output. Check the current project before relying on old results or repeating an interrupted action.')
   lines.push(
     'STRICT CONTRACT: when you call a tool, reply with ONE JSON object and nothing else: {"tool": "<name>", "args": {...}}. No prose, no markdown, no code fences around it.',
+    // owner 2026-12-19: a run ended on "Done - the file has been renamed"
+    // with nothing renamed; the model must never claim unexecuted work
+    'Never claim an action you have not called: if you sent no tool call, nothing ran - do not write Done or "the file has been renamed" for work you did not execute, send the tool call instead.',
     // row 48 part 5: a direct reply needs no JSON when no tool is called
     'When you call no tool, your reply IS the final answer: write it as plain text (or Markdown), no JSON wrapper needed.',
     'After each tool call you receive an observation as the next user message; use it to decide the next step.',
@@ -460,21 +469,47 @@ export function systemPrompt(
     per skill, `- <name>: <description>`, capped at SKILLS_PROMPT_MAX_SKILLS
     skills and SKILLS_PROMPT_MAX_CHARS chars for the whole list (a skill
     whose line does not fit is dropped; the order of the rest never changes),
-    with the activation line the plan fixes. Empty input gives '' (no block). */
+    with the activation line the plan fixes. Empty input gives '' (no block).
+    2026-12-19: the skills the caps hide are no longer silent - the block
+    names them on one line, because use_skill resolves every enabled skill
+    (ctx.skills, not the prompt list): a model that sees the name can still
+    load the body. The names line fits the same char budget and shrinks
+    (names dropped from its end, then the line itself) when nothing fits. */
 export function skillsPromptBlock(skills: { name: string; description: string }[]): string {
   if (skills.length === 0) return ''
   const activation = 'When a task matches a skill, call use_skill first and follow its instructions.'
   const header = 'Skills available:'
   let budget = SKILLS_PROMPT_MAX_CHARS - header.length - 1 - activation.length
   const kept: string[] = []
-  for (const s of skills.slice(0, SKILLS_PROMPT_MAX_SKILLS)) {
-    const line = `- ${s.name}: ${s.description}`
-    if (line.length + 1 > budget) continue // does not fit: dropped, order kept
-    budget -= line.length + 1
-    kept.push(line)
+  const dropped: string[] = []
+  for (const s of skills) {
+    if (kept.length < SKILLS_PROMPT_MAX_SKILLS) {
+      const line = `- ${s.name}: ${s.description}`
+      if (line.length + 1 <= budget) {
+        budget -= line.length + 1
+        kept.push(line)
+        continue
+      }
+    }
+    dropped.push(s.name)
   }
-  if (kept.length === 0) return ''
-  return [header, ...kept, activation].join('\n')
+  const lines = [header, ...kept]
+  if (dropped.length > 0) {
+    const note = (names: string[], more: number): string =>
+      `Also installed but not listed (use_skill loads them by name): ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`
+    let names = dropped.slice(0, 16)
+    let line = note(names, dropped.length - names.length)
+    while (line.length + 1 > budget && names.length > 1) {
+      names = names.slice(0, -1)
+      line = note(names, dropped.length - names.length)
+    }
+    if (line.length + 1 <= budget) {
+      budget -= line.length + 1
+      lines.push(line)
+    }
+  }
+  lines.push(activation)
+  return lines.join('\n')
 }
 
 /** Max chars of a run_shell command shown in the confirm preview (row 05). */

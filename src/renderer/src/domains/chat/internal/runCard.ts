@@ -2,18 +2,21 @@
    changed, confirm) */
 import type { RunMsg } from './types'
 import { esc, api, schedulePersist, basename, dirname, toast, LOGO_SVG } from '../../../shell'
-import { localVramGb } from '../../providers'
+
 import { renderStreamingInto, renderRichInto } from '../../../richRender'
 import { renderCodeTokens } from '../../../highlight'
 import { setConfirmAnswer } from '../../../agentView'
 import { fileIconSvg, fileIcon } from '../../../fileIcons'
-import { openEditorFile, openRunDiff } from '../../workspace'
-import { undoRunChanges } from './runActions'
+import { openEditorFile, openRunDiff, cur } from '../../workspace'
+import { openRunFileInCanvas } from '../../canvas'
+import { undoRunChanges, regenerateRun, deleteRun } from './runActions'
 import { restartManaged } from '../../providers'
 import { ACTIVITY_ICONS, retryRun, markRunInactive } from './runActivity'
 import { currentStepText, openStepCall, stepKind } from './runSteps'
 import { computeStages, fmtStageTime } from './runStages'
 import { renderMessages } from './messages'
+import { formatTokSpeed } from '../../../../../shared/speedText'
+import { revealedAnswer } from './reveal'
 import { exportRunCsv, exportRunPdf, saveRunToFolder } from './exports'
 
 /** Row 56 part 2: the cards on screen follow the connection - the memory
@@ -32,21 +35,18 @@ export function renderRun(m: RunMsg): HTMLElement {
   // the run's state on the card itself (running / done / error / stopped):
   // the live line appears only once the run reports what it does
   card.dataset.status = m.status ?? 'running'
-  // owner 2026-12-17: one compact header - the purr mark, the run's live
-  // status in the middle (while it works: a bobbing cat, a rotating mood
-  // line, the open call in muted grey; once it ends: only the status word)
-  // and only tok/s on the right; a 2 px accent line. The summary chip's
+  // owner 2026-12-17: one compact header - the purr mark and the run's live
+  // status (while it works: a bobbing cat, a rotating mood line; once it
+  // ends: only the status word); a 2 px accent line. The summary chip's
   // total comes from one timeline (runStages.ts), so it always agrees.
+  // owner 2026-12-19: the tok/s figure moved to the footer row under the
+  // answer; the header carries no speed of its own.
   const promptTokens = m.wait?.promptTokens
   if (typeof promptTokens === 'number' && promptTokens > (m.ctxTokens ?? 0)) m.ctxTokens = promptTokens
   const now = Date.now()
   const sv = computeStages(m, now)
   const top = document.createElement('div')
   top.className = 'run-top run-head'
-  const metrics: string[] = []
-  // owner 2026-12-17: no ctx figure on the card, only tok/s
-  const liveSpeed = m.status === 'running' ? (m.wait?.tokPerSec ?? m.speed) : m.speed
-  if (liveSpeed && liveSpeed > 0) metrics.push(`<span><b data-role="speed">${esc(liveSpeed >= 10 ? liveSpeed.toFixed(0) : liveSpeed.toFixed(1))}</b> tok/s</span>`)
   // the header's middle: while the run works the playful status (the mood
   // rotates in place, the open call sits in muted grey; the mark's logo bobs
   // in CSS while the card runs); once it ends, only the status word
@@ -65,8 +65,7 @@ export function renderRun(m: RunMsg): HTMLElement {
   }
   top.innerHTML = `
     <span class="agent-mark run-mark">${LOGO_SVG}</span>
-    ${mid}
-    <span class="run-meta mono">${metrics.join('<span class="rs-sep">·</span>')}</span>`
+    ${mid}`
   // row 80: Stop lives in ONE place, the composer's Stop button (Esc)
   card.appendChild(top)
 
@@ -148,17 +147,20 @@ export function renderRun(m: RunMsg): HTMLElement {
     partialNote.textContent = 'Partial answer: the run stopped before it finished.'
     card.appendChild(partialNote)
   }
-  if (m.answer) {
+  // owner 2026-12-19: a streaming answer shows its paced reveal (reveal.ts)
+  const shownAnswer = m.status === 'running' ? revealedAnswer(m) : m.answer
+  if (shownAnswer) {
     const ans = document.createElement('div')
     ans.className = 'agent-text agent-answer'
     // row 42 part 24: the answer is rendered like a chat answer - while the
-    // run streams, renderStreamingInto (the closed fenced blocks + the plain
-    // tail + the caret); when the run is done, renderRichInto (paragraphs,
-    // lists, headings, inline code, fenced code with highlight.ts, tables).
-    // Both build the DOM with createElement/textContent only; model text
-    // never becomes innerHTML (plan §2.1).
-    if (m.status === 'running') renderStreamingInto(ans, m.answer)
-    else renderRichInto(ans, m.answer)
+    // run streams, renderStreamingInto (the closed fenced blocks + the open
+    // tail through the same block renderer + the caret, owner 2026-12-19);
+    // when the run is done, renderRichInto (paragraphs, lists, headings,
+    // inline code, fenced code with highlight.ts, tables). Both build the
+    // DOM with createElement/textContent only; model text never becomes
+    // innerHTML (plan §2.1).
+    if (m.status === 'running') renderStreamingInto(ans, shownAnswer)
+    else renderRichInto(ans, m.answer ?? '')
     card.appendChild(ans)
   }
   // row 48 part 9c: the banner belongs to RUN-ENDING errors only - a
@@ -381,12 +383,19 @@ export function renderRun(m: RunMsg): HTMLElement {
       openBtn.title = 'Open the file'
       openBtn.setAttribute('aria-label', `Open ${fc.path}`)
       openBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>'
+      // owner 2026-12-19: a folder-less chat has no Explorer or editor: the
+      // row and its button open the file in the canvas
+      const s = cur()
+      const inChat = !!s && !s.workFolder && fc.tag !== 'deleted' && fc.tag !== 'moved' && !!m.agentRunId
+      if (inChat) openBtn.title = 'Open in canvas'
       openBtn.addEventListener('click', (ev) => {
         ev.stopPropagation()
-        void openEditorFile(fc.path)
+        if (inChat && s) void openRunFileInCanvas(s.id, m.agentRunId ?? '', fc.path)
+        else void openEditorFile(fc.path)
       })
       row.appendChild(openBtn)
       row.addEventListener('click', () => {
+        if (inChat && s) { void openRunFileInCanvas(s.id, m.agentRunId ?? '', fc.path); return }
         // the diff opens in an editor tab (row 48 part 9a); a run without an
         // id (older persisted runs) cannot offer it
         if (!m.agentRunId) {
@@ -442,10 +451,57 @@ export function renderRun(m: RunMsg): HTMLElement {
     card.appendChild(actions)
   }
 
+  // owner 2026-12-19: the footer row at the end of an ended card - copy,
+  // regenerate and delete the answer, with the run's own tok/s and token
+  // figures on the right, like the chat apps the owner pointed at
+  if (m.status !== 'running') card.appendChild(runFootRow(m))
+
   // row 48 part 10: the GUIDE box is gone from the run card. Steering lives
   // in the main composer: while the run is active the send button becomes
   // 'Steer' and Enter delivers the text as a user note at the next turn.
   return card
+}
+
+/* ---------------- owner 2026-12-19: the ended card's footer row ---------------- */
+
+const FOOT_COPY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+const FOOT_REGEN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.86-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+const FOOT_DELETE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>'
+
+/** The ended card's footer: copy, regenerate, delete and the run's figures.
+    The buttons ride the existing .icon-btn look; delete adds .trash-btn so the
+    hover turns red like the other trash buttons. Copy stays disabled while the
+    card carries no answer (a run stopped before generation). */
+function runFootRow(m: RunMsg): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'run-foot'
+  const mk = (svg: string, title: string, fn: () => void, extra: string): HTMLButtonElement => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'icon-btn' + extra
+    b.title = title
+    b.setAttribute('aria-label', title)
+    b.innerHTML = svg
+    b.addEventListener('click', fn)
+    return b
+  }
+  const copy = mk(FOOT_COPY_SVG, 'Copy the answer', () => {
+    void navigator.clipboard.writeText(m.answer ?? '').then(
+      () => toast('Answer copied to clipboard'),
+      () => toast('Could not copy to clipboard', '!'),
+    )
+  }, '')
+  copy.disabled = !m.answer
+  row.appendChild(copy)
+  row.appendChild(mk(FOOT_REGEN_SVG, 'Regenerate the answer', () => regenerateRun(m), ''))
+  row.appendChild(mk(FOOT_DELETE_SVG, 'Delete this answer', () => deleteRun(m), ' trash-btn'))
+  const stats = document.createElement('span')
+  stats.className = 'run-foot-stats mono'
+  const bits = [m.speed > 0 ? `${formatTokSpeed(m.speed)} tok/s` : '', m.tokens > 0 ? `${m.tokens.toLocaleString('en-US')} tokens` : '']
+  stats.textContent = bits.filter(Boolean).join(' · ')
+  if (!stats.textContent) stats.style.display = 'none'
+  row.appendChild(stats)
+  return row
 }
 
 /* ---------------- row 80: the status ticker ---------------- */

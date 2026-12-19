@@ -149,9 +149,10 @@ const server = createServer((req, res) => {
         .map((m) => String(m.content ?? ''))
         .join('\n')
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      if (sys.includes('JSON array of operations')) {
-        // raspunsul pe care parseOps il transforma in doua fapte
-        const factsAnswer = '```json\n["the user likes terse answers","the user works on the purr app"]\n```'
+      if (sys.includes('Reply with a JSON array and nothing else')) {
+        // row 88: grounded add-only shape - parseOps only keeps items whose
+        // from names a user line (U1, U2) of the conversation
+        const factsAnswer = '```json\n[{"target":"notes","fact":"the user likes terse answers","from":"U2"},{"target":"user","fact":"the user works on the purr app","from":"U1"}]\n```'
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: factsAnswer } }] })}\n\n`)
       } else {
         res.write('data: {"choices":[{"delta":{"content":"salut"}}]}\n\n')
@@ -367,9 +368,9 @@ await check('row 33: extragerea automata din memorie vede Authorization: Bearer'
   assert.ok(chat.length >= 1, 'extraction made no model call')
   assert.equal(chat.at(-1).auth, `Bearer ${KEY}`)
   const payload = JSON.parse(chat.at(-1).body)
-  // the curator prompt (2026-12-17) and the Current memory block it manages
+  // the curator prompt (row 88, grounded add-only) and the Current memory block it manages
   assert.ok(
-    String(payload.messages?.[0]?.content ?? '').includes('JSON array of operations'),
+    String(payload.messages?.[0]?.content ?? '').includes('Reply with a JSON array and nothing else'),
     'the request was not the extraction prompt',
   )
   assert.ok(

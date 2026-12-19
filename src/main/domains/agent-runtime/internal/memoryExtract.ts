@@ -15,7 +15,7 @@ import { isForgetSession } from './tools/skillMemoryTools'
 import { streamFor } from '../../providers/index'
 import {
   EXTRACT_MAX_TOKENS, EXTRACT_PROMPT,
-  applyOps, curatorEditableIds, extractThrottleAllows, formatMemoryBlock, getSettings,
+  applyOps, buildConversation, extractThrottleAllows, formatMemoryBlock, getSettings,
   listFacts, loadState, meetsExtractThreshold, parseOps,
 } from '../../memory/index'
 
@@ -38,10 +38,6 @@ const lastExtractCount = new Map<string, number>()
    like the two maps above. */
 const inFlight = new Set<string>()
 
-/* The conversation cap for one extraction request: a very long session must
-   not overflow the local model's context. The newest messages win. */
-const CONVERSATION_MAX_CHARS = 12_000
-
 interface SessionMessage {
   role?: unknown
   kind?: unknown
@@ -56,22 +52,6 @@ function countedMessages(raw: unknown): SessionMessage[] {
     && (m as { kind?: unknown }).kind === 'text'
     && ((m as { role?: unknown }).role === 'user' || (m as { role?: unknown }).role === 'agent'),
   )
-}
-
-/** "user: ... / agent: ..." lines, newest kept when over the cap. */
-function buildConversation(messages: SessionMessage[]): string {
-  const lines = messages.map((m) => {
-    const role = m.role === 'user' ? 'user' : 'agent'
-    const text = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim() : ''
-    return `${role}: ${text}`
-  })
-  let text = lines.join('\n')
-  if (text.length > CONVERSATION_MAX_CHARS) {
-    const tail = text.slice(text.length - CONVERSATION_MAX_CHARS)
-    const nl = tail.indexOf('\n')
-    text = nl === -1 ? tail : tail.slice(nl + 1)
-  }
-  return text
 }
 
 /** One model call with the extraction prompt; collects the reply text, never throws. */
@@ -154,9 +134,9 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
       if (!conversation.trim()) return { extracted: 0 }
 
       // scope: the session's project when it resolves to an existing project,
-      // else global. The curator also sees the current memory of that scope
-      // (2026-12-17), so its update/delete operations can only name the facts
-      // it was shown.
+      // else global. 'notes' adds land here; 'user' adds always land in
+      // global. The pass also sees the current memory of that scope (2026-12-17)
+      // so it can skip facts already saved.
       const projectIdRaw = typeof session.projectId === 'string' ? session.projectId : null
       const projectExists = projectIdRaw !== null
         && (persisted?.projects ?? []).some((p) => !!p && typeof p === 'object' && (p as { id?: unknown }).id === projectIdRaw)
@@ -182,11 +162,11 @@ export async function extractFactsForSession(sessionId: unknown): Promise<Extrac
       const requestId = `extract-${sessionId}-${now}`
       const text = await callExtractor(provider, model, userContent, requestId)
 
-      // the curator manages the memory it was shown: adds, updates and
-      // deletes, capped per run; update/delete only on the auto facts of the
-      // block above (owner 2026-12-18: the user's explicit facts are kept)
-      const ops = parseOps(text, curatorEditableIds(memoryFacts))
-      return { extracted: await applyOps(ops, scope) }
+      // row 88: add-only and grounded - parseOps keeps an item only when its
+      // from names a user line of this conversation; a full budget writes
+      // nothing, silently
+      const grounds = parseOps(text, conversation)
+      return { extracted: await applyOps(grounds, scope) }
     } finally {
       inFlight.delete(sessionId)
     }

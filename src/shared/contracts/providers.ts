@@ -94,6 +94,10 @@ export interface ChatStats {
   ttftMs: number
   /** timpi totali, in ms */
   totalMs: number
+  /** timpul petrecut generand tokenii, in ms: eval_duration-ul serverului cand
+      exista (Ollama), altfel totalMs - ttftMs. tokPerSec se imparte la acest
+      timp, nu la totalMs: citirea promptului nu e viteza de decode. */
+  decodeMs?: number
   /** tok/s: din estadistica providerului cand exista, altfel estimare wallclock */
   tokPerSec: number
   /** row 23 (extensions design §2.1): tokenii de prompt reali, doar cand

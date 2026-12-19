@@ -11,8 +11,9 @@ import { engine, renderEngine, markRequestResult } from '../../providers'
 import { buildHistoryContext } from '../../../../../shared/history'
 import { isTerminalAgentEvent, runIdsOfSession } from '../../../../../shared/runLifecycle'
 import { flushPersist, api, schedulePersist, toast, on } from '../../../shell'
-import { renderMessages, rerenderOneMessage } from './messages'
-import { syncMessageArtifacts } from '../../canvas'
+import { renderMessages, rerenderOneMessage, repaintRunAnswer } from './messages'
+import { paceAnswer } from './reveal'
+import { syncMessageArtifacts, openRunFileInCanvas } from '../../canvas'
 import { setServerCtx, scheduleComposerMeter, historyWindow } from './meter'
 import { updateSendState } from './composer'
 import { autoCompactSession, coveredCount, activeSummary, stopManualCompaction } from './summary'
@@ -130,6 +131,20 @@ function renderRunNow(runId: string): void {
 let lastTokenRenderAt = 0
 let tokenTrailing: ReturnType<typeof setTimeout> | null = null
 setDomUpdater((runId: string, ev?: { kind?: string }) => {
+  // owner 2026-12-19: the answer of the run on screen flows in (reveal.ts):
+  // new text is folded at once and revealed over the next frames, repainting
+  // only the answer element; the first token (no answer element yet) and
+  // every other event still re-render the whole card
+  if (ev?.kind === 'token' || ev?.kind === 'answer_replace') {
+    const run = agentRuns.get(runId)
+    const view = getView(runId)
+    if (run && view && state.currentId === run.sessionId) {
+      syncRunMsgFromView(run.msg, view)
+      const msg = run.msg
+      paceAnswer(runId, msg, () => { if (!repaintRunAnswer(msg)) renderRunNow(runId) })
+      return
+    }
+  }
   if (ev?.kind === 'token') {
     const now = performance.now()
     if (now - lastTokenRenderAt < 120) {
@@ -320,11 +335,24 @@ function handleAgentEvent(ev: AgentEvent): void {
       // registers its artifact fences into the session here; the single-shot
       // stream's done handler used to do it for text messages (row 24). The
       // view was folded above and the updater synced run.msg.answer already.
-      if (run.msg.answer && run.msg.answer.includes('```artifact')) {
-        syncMessageArtifacts(s, { id: run.msg.id, text: run.msg.answer })
+      // owner 2026-12-19: in a folder-less chat the answer that draws
+      // something or makes a canvas file (an artifact fence, an ordinary
+      // html block) opens the canvas on its last such block, while the
+      // session is the one on screen; a project session keeps its Explorer
+      if (run.msg.answer && /```(artifact|html)/i.test(run.msg.answer)) {
+        const autoOpenCanvas = state.currentId === s.id && !s.workFolder
+        syncMessageArtifacts(s, { id: run.msg.id, text: run.msg.answer }, { autoOpenCanvas })
         // the registration changed the artifact state the card's version
         // label reads (v{n}/{total}): re-render so the card shows it at once
         if (state.currentId === s.id) renderMessages()
+      }
+      // owner 2026-12-19: a folder-less chat's run that wrote files and drew
+      // nothing opens its last written file in the canvas (quietly: a file
+      // the canvas cannot show just stays in Files changed)
+      const hasCanvasBlock = !!run.msg.answer && /```(artifact|html)/i.test(run.msg.answer)
+      const written = (getView(ev.runId)?.filesChanged ?? run.msg.filesChanged ?? []).filter((f) => f.tag !== 'deleted' && f.tag !== 'moved')
+      if (!hasCanvasBlock && written.length > 0 && state.currentId === s.id && !s.workFolder) {
+        void openRunFileInCanvas(s.id, ev.runId, written[written.length - 1].path, { quiet: true })
       }
       // row 50 (owner addition 7): a finished run = the model answered
       markRequestResult(engine.selectedProvider, true)
@@ -361,7 +389,11 @@ function handleAgentEvent(ev: AgentEvent): void {
   }
   renderEngine()
   updateSendState()
-  schedulePersist()
+  // owner 2026-12-19: the live answer stream is provisional; a token or an
+  // answer_replace event renders the card but does not reset the persist
+  // debounce, so a run that answers quickly still lands its 'running' state
+  // on disk (the message-history check waits for exactly that state)
+  if (ev.kind !== 'token' && ev.kind !== 'answer_replace') schedulePersist()
 }
 
 /* row 55 (audit zone 4, F2): deleting a session stops its agent runs, the

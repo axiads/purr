@@ -1,6 +1,7 @@
 /* Refactor C2: the skills tools and the memory tools, moved verbatim from tools.ts. */
 import { join } from 'node:path'
-import { addFact, listFacts, normalizeFactKey, removeFact, updateFact } from '../../../memory/index'
+import { addFact, listFacts, normalizeFactKey, removeFact, updateFact, type BudgetRefusal, type MemoryTarget } from '../../../memory/index'
+import { MEMORY_BUDGETS, formatFill } from '../../../../../shared/memory'
 import { type ContainmentContext } from '../../../safety/index'
 import { listSkillFiles, readSkillBody, readSkillFileText, resolveSkillFilePath, type SkillMeta } from '../../../extensions/pure'
 import { type ToolResult } from './common'
@@ -17,7 +18,15 @@ import { type ToolResult } from './common'
 function findSkill(ctx: ContainmentContext, name: unknown): SkillMeta {
   const n = typeof name === 'string' ? name.trim() : ''
   if (!n) throw new Error('Missing or invalid argument "name"')
-  const skill = (ctx.skills ?? []).find((s) => s.name === n && s.enabled)
+  const skills = ctx.skills ?? []
+  // 2026-12-19: skill names are lowercase by the format rule, but the model
+  // writes what it read in the prompt ('PDF', 'Pdf-Tools'); an exact miss
+  // falls back to a case-insensitive match instead of a dead-end error
+  let skill = skills.find((s) => s.name === n && s.enabled)
+  if (!skill) {
+    const lower = n.toLowerCase()
+    skill = skills.find((s) => s.enabled && s.name === lower)
+  }
   if (!skill) throw new Error(`Unknown or disabled skill "${n.slice(0, 64)}"; the Skills list in the system prompt names the ones available`)
   return skill
 }
@@ -74,17 +83,42 @@ export function clearForgetSession(sessionId: string | undefined): void {
 }
 
 /** 2026-12-17: the read-only listing - every fact the session can see, with
-    the ids remember_fact (update) and forget_fact (remove) work against. */
+    the ids remember_fact (update) and forget_fact (remove) work against.
+    Row 88: each line carries the target and the scope, and one fill line
+    per (target, scope) store follows the list. */
 export async function listFactsTool(ctx: ContainmentContext, _args: Record<string, unknown>): Promise<ToolResult> {
   const facts = await listFacts(ctx.projectId ?? 'global')
   if (facts.length === 0) {
     return { ok: true, observation: 'The memory is empty: no facts to list. remember_fact adds one.' }
   }
-  const lines = facts.map((f) => `${f.id}\t[${f.scope === 'global' ? 'global' : 'project'}]\t(${f.source})\t${f.fact}`)
+  const lines = facts.map((f) => `${f.id}  [${f.target}, ${f.scope === 'global' ? 'global' : 'project'}]  (${f.source})  ${f.fact}`)
+  // one fill line per store, in a stable order: user first, then notes by scope
+  const stores = new Map<string, { target: MemoryTarget; scope: string; used: number }>()
+  for (const f of facts) {
+    const key = `${f.target}|${f.scope}`
+    const store = stores.get(key)
+    if (store) store.used += f.fact.length
+    else stores.set(key, { target: f.target, scope: f.scope, used: f.fact.length })
+  }
+  const ordered = [...stores.values()].sort((a, b) =>
+    a.target === b.target ? a.scope.localeCompare(b.scope) : a.target === 'user' ? -1 : 1)
+  const fillLines = ordered.map((s) => {
+    const budget = MEMORY_BUDGETS[s.target]
+    return `${s.target} (${s.scope === 'global' ? 'global' : 'project'}): ${formatFill(s.used, budget)}`
+  })
   return {
     ok: true,
-    observation: `Memory facts (${facts.length}):\n${lines.join('\n')}\nRemove one with forget_fact {"id": ...} (or {"orFact": ...} for every fact containing a text); replace one with remember_fact {"id": ..., "fact": ...}.`,
+    observation: `Memory facts (${facts.length}):\n${lines.join('\n')}\nStore fills:\n${fillLines.join('\n')}\nRemove one with forget_fact {"id": ...} (or {"orFact": ...} for every fact containing a text); replace one with remember_fact {"id": ..., "fact": ...}.`,
   }
+}
+
+/** The error observation of a budget refusal (row 88): the store's fill and
+    its entries, so the model can shorten or remove them and retry. Both a
+    refused add and a refused edit (2026-12-18) use it. */
+function refusalError(r: BudgetRefusal): string {
+  const scopeLabel = r.scope === 'global' ? 'global' : 'project'
+  const entryLines = r.entries.map((e) => `${e.id}\t${e.fact}`).join('\n')
+  return `Memory "${r.target}" (${scopeLabel}) is full: ${r.used}/${r.budget} chars. Shorten or remove entries first, then retry:\n${entryLines}`
 }
 
 export async function rememberFact(ctx: ContainmentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -94,18 +128,33 @@ export async function rememberFact(ctx: ContainmentContext, args: Record<string,
   // gets its text replaced in place (id and scope stay, updatedAt refreshes)
   const id = typeof args['id'] === 'string' ? (args['id'] as string).trim() : ''
   if (id) {
-    const updated = await updateFact(id, fact)
-    if (!updated) {
+    const res = await updateFact(id, fact)
+    if (res.status === 'unknown-id') {
       throw new Error(`Unknown memory id "${id.slice(0, 80)}": no fact with that id; list_facts shows the existing ones`)
+    }
+    if (res.status === 'refused' && res.refusal) {
+      // 2026-12-18: the budget binds the edit too - the same error observation
+      // as a refused add, so the model shortens the text or removes entries
+      throw new Error(refusalError(res.refusal))
     }
     clearForgetSession(ctx.sessionId)
     return { ok: true, observation: `Updated memory fact ${id}: ${fact}` }
   }
+  // row 88: a new fact needs its target - 'user' (who the user is, always
+  // global) or 'notes' (environment, conventions, tool quirks).
+  const rawTarget = typeof args['target'] === 'string' ? (args['target'] as string).trim() : ''
+  if (rawTarget !== 'user' && rawTarget !== 'notes') {
+    throw new Error('Missing or invalid argument "target": a new fact needs "user" (who the user is) or "notes" (environment, conventions)')
+  }
+  const target: MemoryTarget = rawTarget
   // decision (a): the model only ever sees "global" or "project"; the session
-  // project id is resolved here in main, never handed to the model.
+  // project id is resolved here in main, never handed to the model. The scope
+  // is notes-only: a user fact always lands in global (addFact enforces it).
   const rawScope = typeof args['scope'] === 'string' ? (args['scope'] as string).trim() : ''
   let scope: string
-  if (!rawScope) {
+  if (target === 'user') {
+    scope = 'global'
+  } else if (!rawScope) {
     // omitted: the session's project when it has one, else global
     scope = ctx.projectId ?? 'global'
   } else if (rawScope === 'global') {
@@ -116,15 +165,22 @@ export async function rememberFact(ctx: ContainmentContext, args: Record<string,
   } else {
     throw new Error(`Unknown remember_fact scope "${rawScope.slice(0, 40)}"; use "global" or "project"`)
   }
-  const added = await addFact(fact, scope, 'explicit')
+  const res = await addFact(fact, target, scope, 'explicit')
   // 2026-12-17: an explicit write lifts the extraction guard (the user asked
   // to remember again, so auto-extraction may resume for this session)
   clearForgetSession(ctx.sessionId)
-  if (!added) {
-    // addFact returned null on a non-empty fact: an equivalent entry exists
-    // and was refreshed instead of duplicated (row 03 decision (a)).
+  if (res.status === 'refused' && res.refusal) {
+    // row 88: a full budget is an error observation carrying the store's
+    // entries, so the model can shorten or remove them and retry
+    throw new Error(refusalError(res.refusal))
+  }
+  if (res.status === 'duplicate') {
+    // an equivalent entry exists and was refreshed instead of duplicated
+    // (row 03 decision (a), kept).
     return { ok: true, observation: 'Already remembered: an equivalent fact exists (its timestamp was refreshed).' }
   }
+  const added = res.fact
+  if (!added) return { ok: true, observation: 'Nothing was saved: the fact was empty.' }
   return { ok: true, observation: `Remembered fact ${added.id} (${scope === 'global' ? 'global' : 'project'}): ${added.fact}` }
 }
 

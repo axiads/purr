@@ -377,10 +377,22 @@ await sleep(300);
 
 /* ---- 7. the center column keeps at least 640px with the right panel open ---- */
 
-const center = await evalJs(`(() => ({
-  rightOff: document.querySelector('#app').classList.contains('right-off'),
-  width: Math.round(document.querySelector('main').getBoundingClientRect().width),
-}))()`).catch((e) => ({ evalError: String(e) }));
+// owner 2026-12-19: a folder-less chat starts with the right panel off (the
+// panel button opens the canvas there), so the probe opens it, measures
+// after the grid's .2s transition and puts it back
+const center = await evalJs(`(async () => {
+  const app = document.querySelector('#app');
+  const opened = app.classList.contains('right-off');
+  if (opened) document.querySelector('#btnRightToggle').click();
+  await new Promise((r) => setTimeout(r, 450));
+  const out = {
+    rightOff: app.classList.contains('right-off'),
+    width: Math.round(document.querySelector('main').getBoundingClientRect().width),
+  };
+  if (opened) document.querySelector('#btnRightToggle').click();
+  await new Promise((r) => setTimeout(r, 300));
+  return out;
+})()`).catch((e) => ({ evalError: String(e) }));
 check('sidebar: the center column is at least 640px at 1280x800 with the right panel open',
   center.rightOff === false && center.width >= 640, JSON.stringify(center).slice(0, 160));
 

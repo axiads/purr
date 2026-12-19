@@ -6,25 +6,36 @@ Three ways to make purr more useful over time: it **remembers** facts about you,
 ## Memory
 
 purr can remember short facts ("I prefer answers in British English", "the invoices folder is
-`~/Documents/Invoices`") and gives them to the model in later sessions.
+`~/Documents/Invoices`") and gives them to the model in later sessions. Memory has two parts:
+
+- **User profile** - who you are and how you want answers ("User prefers short answers"). It is
+  always global, and its budget is 1,000 characters.
+- **Notes** - your environment and standing conventions ("the invoices folder is
+  `~/Documents/Invoices`"). Notes are global or belong to a **Project** (only sessions in that
+  project); each store has its own budget of 1,500 characters.
+
+**Settings > Memory** shows both groups and how full each is (`620 / 1,000 characters`), turning
+to the warning colour as a budget nears its limit. The **All**, **Global** and **Project** filters
+apply to Notes; User profile is always global. The trash icon deletes a fact; purr asks first
+("Delete this fact?" with **Delete** and **Keep**). Facts are stored in `memory.json` in purr's
+data folder, on your computer only.
 
 How facts get in:
 
 - **You ask for it**: write "remember" or "from now on" in a message. purr saves that message as
   a fact right away.
-- **The agent decides**: during a run, the model can save or forget a fact with its memory
-  tools.
-- **Automatically**: when you leave a session with at least four new messages, purr asks the
-  local model for one to three lasting facts from the conversation (at most once a minute). The
+- **The agent decides**: during a run, the model can save or forget a fact with its memory tools.
+- **Automatically**: when you leave a session with at least four new messages, purr asks the local
+  model for up to three lasting facts from the conversation (at most once a minute). The
   **Remember things automatically** switch in **Settings > Memory** (on by default) turns this
   off; a "remember ..." you write yourself is still saved.
 
-Facts are **Global** (every session) or belong to a **Project** (only sessions in that project).
-A fact made inside a project belongs to that project.
+What is **never** saved: what a task produced (a page, a design, a text, code), the business,
+person or name it was made for, task progress, finished work or anything easy to find again. Only
+facts that apply to every future session belong in memory.
 
-**Settings > Memory** lists every fact with filters **All**, **Global** and **Project**. The
-trash icon deletes a fact; purr asks first ("Delete this fact?" with **Delete** and **Keep**). Facts are stored in `memory.json` in
-purr's data folder, on your computer only.
+To look back at earlier work rather than memory, ask purr to search earlier sessions: it finds
+them by text (the `search_sessions` tool) and shows the matching sessions with short excerpts.
 
 ## Skills
 

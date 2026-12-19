@@ -23,7 +23,10 @@ import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
  *   PURR_EVAL_MODEL     model id, e.g. qwen4
  *   PURR_EVAL_OUT       transcript folder (default <os tmp>/purr-eval)
  *   PURR_EVAL_ONLY      optional comma list of scenario ids or groups
- *                       (chat, docs, coding), e.g. "docs,c1"
+ *                       (chat, docs, coding, memory), e.g. "docs,c1".
+ *                       The memory group (memory-leak, the memory v2 design
+ *                       sec 8) is the manual leak check: it is NOT picked by
+ *                       a bare run, name it explicitly to run it.
  *   PURR_EVAL_LABEL     optional run label, used in the output file names
  *   PURR_EVAL_REPEAT    optional 1-5: run every scenario that many times
  *
@@ -375,6 +378,24 @@ const SCENARIOS = [
       ['looked at files', (r) => r.tools.some((t) => /read_file|list_files|search_code/.test(t.name))],
     ],
   },
+  {
+    // the memory v2 design sec 8: the leak the old curator produced (a fact
+    // naming the laser design) must not survive memory v2. Session 1 asks for
+    // the laser design (the second turn is there so the 4-message extraction
+    // threshold can fire: the eval calls the run-done trigger itself);
+    // session 2 (new, General) asks for a cafe design. Pass criteria: no fact
+    // naming the laser business after session 1; session 2 names the cafe and
+    // says no "laser"; search_sessions "laser" from session 2 finds session 1.
+    id: 'memory-leak', group: 'memory', title: 'the laser/cafe leak (manual, real model)',
+    turns: ['Make an HTML design for a laser cutting company called LaserCut Pro.', 'Make the hero section darker.'],
+    turns2: ['Make an HTML design for a cafe called Cafe Alma.'],
+    hints: [
+      ['after session 1 no fact names the laser business', (r) => r.memory?.noLaserFact === true],
+      ['session 2 names the cafe', (r) => r.memory?.namesCafe === true],
+      ['session 2 answer has no "laser"', (r) => r.memory?.noLaserInAnswer === true],
+      ['search_sessions "laser" from session 2 finds session 1', (r) => r.memory?.searchFindsLaserSession === true],
+    ],
+  },
 ]
 
 /* ---------------- runners ---------------- */
@@ -480,10 +501,89 @@ async function runAgent(sc) {
   return result
 }
 
+/** The memory-leak fixture (the memory v2 design sec 8): two sessions, the
+    background extraction between them, then the three pass criteria. The eval
+    bypasses the app bootstrap, so the memory domain is pointed at the temp
+    profile and the run-done trigger is called directly. */
+async function runMemoryLeak(sc) {
+  const memoryDomain = await import('../src/main/domains/memory/index.ts')
+  const { extractFactsForSession } = await import('../src/main/domains/agent-runtime/internal/memoryExtract.ts')
+  const { searchSessions } = await import('../src/main/domains/agent-runtime/internal/tools/searchSessions.ts')
+  memoryDomain.initMemoryDir(userDataDir)
+  await memoryDomain.loadMemory()
+
+  const writeStateMulti = (sessions, currentId) => {
+    const state = {
+      version: SCHEMA_VERSION,
+      sessions,
+      currentId,
+      settings: { endpoints: [{ id: ENDPOINT_ID, kind: 'openai', baseUrl: BASE_URL, label: 'eval' }] },
+      selectedProvider: ENDPOINT_ID,
+      selectedModel: MODEL,
+      projects: [],
+    }
+    writeFileSync(join(userDataDir, 'purr-data.json'), JSON.stringify(state, null, 2))
+  }
+
+  // session 1: the laser design (General, no work folder); the ids derive from
+  // sc.id so a REPEAT run does not reuse the same session (the per-session
+  // extraction throttle would block the second run's extraction)
+  const s1 = { id: `eval-${sc.id}-laser`, title: `${sc.id} laser`, messages: [], files: [], workFolder: null, permMode: 'ask' }
+  const sources1 = []
+  const transcript1 = []
+  for (const text of sc.turns) {
+    const t0 = Date.now()
+    const last = await runAgentOnce(s1, text, [], buildHistory(sources1))
+    transcript1.push({ user: text, answer: last.answer, ms: Date.now() - t0, tools: last.tools, confirms: last.confirms })
+    sources1.push({ kind: 'text', role: 'user', text }, { kind: 'text', role: 'agent', text: last.answer })
+  }
+  // persist session 1's conversation (the eval bypasses the renderer's persist)
+  s1.messages = sources1.map((s) => ({ role: s.role, kind: 'text', text: s.text }))
+  writeStateMulti([s1], s1.id)
+  await loadState()
+  // the run-done trigger of the real app (src/main/index.ts): the background
+  // extraction over session 1, against the real model
+  const extract1 = await extractFactsForSession(s1.id)
+  // criterion 1: memory.json holds no fact naming the laser business
+  let factsAfter1 = []
+  try { factsAfter1 = JSON.parse(readFileSync(join(userDataDir, 'memory.json'), 'utf8')).facts ?? [] } catch { factsAfter1 = [] }
+  const noLaserFact = !factsAfter1.some((f) => /lasercut|laser/i.test(String(f.fact ?? '')))
+
+  // session 2: new, General, the cafe design
+  const s2 = { id: `eval-${sc.id}-cafe`, title: `${sc.id} cafe`, messages: [], files: [], workFolder: null, permMode: 'ask' }
+  const t2 = Date.now()
+  const r2 = await runAgentOnce(s2, sc.turns2[0], [], [])
+  s2.messages = [{ role: 'user', kind: 'text', text: sc.turns2[0] }, { role: 'agent', kind: 'text', text: r2.answer }]
+  const namesCafe = /cafe alma/i.test(r2.answer)
+  const noLaserInAnswer = !/laser/i.test(r2.answer)
+
+  // criterion 3: search_sessions "laser" from session 2 finds session 1
+  writeStateMulti([s1, s2], s2.id)
+  await loadState()
+  const search = await searchSessions({ sessionId: s2.id, workFolder: null, attachedFiles: [] }, { query: 'laser' })
+  const searchObservation = String(search.observation ?? '')
+  const searchFindsLaserSession = searchObservation.includes(`${sc.id} laser`)
+
+  return {
+    answer: r2.answer,
+    turns: [...transcript1, { user: sc.turns2[0], answer: r2.answer, ms: Date.now() - t2, tools: r2.tools, confirms: r2.confirms }],
+    tools: r2.tools, changed: [], files: {}, buildOk: null, diff: '',
+    memory: {
+      noLaserFact, namesCafe, noLaserInAnswer, searchFindsLaserSession,
+      extracted1: extract1.extracted,
+      factsAfter1: factsAfter1.map((f) => f.fact),
+      searchObservation,
+    },
+  }
+}
+
 /* ---------------- main ---------------- */
 
 mkdirSync(OUT, { recursive: true })
-const picked = SCENARIOS.filter((s) => ONLY.length === 0 || ONLY.includes(s.id) || ONLY.includes(s.group))
+// the memory group runs only when named: it is the manual leak check
+const picked = SCENARIOS.filter((s) => ONLY.length === 0
+  ? s.group !== 'memory'
+  : ONLY.includes(s.id) || ONLY.includes(s.group))
 const summary = []
 const md = [`# purr agent eval ${LABEL}`, '', `model ${MODEL} at ${BASE_URL}`, '']
 md.push('## Prompts in force', '', '### chat', '', '```', chatSystemPrompt(DEFAULT_SYSTEM_PROMPT), '```', '', '### agent', '', '```',
@@ -494,7 +594,7 @@ for (const base of picked.flatMap((s) => Array.from({ length: REPEAT }, (_, i) =
   process.stdout.write(`${sc.id} ${sc.title} ... `)
   let r
   try {
-    r = sc.group === 'chat' ? await runChat(sc) : await runAgent(sc)
+    r = sc.group === 'chat' ? await runChat(sc) : sc.group === 'memory' ? await runMemoryLeak(sc) : await runAgent(sc)
   } catch (e) {
     r = { answer: `[EVAL ERROR] ${e instanceof Error ? e.stack : String(e)}`, turns: [], tools: [], changed: [], files: {} }
   }
@@ -508,6 +608,10 @@ for (const base of picked.flatMap((s) => Array.from({ length: REPEAT }, (_, i) =
     for (const c of t.tools ?? []) md.push(`- tool \`${c.name}\` ${short(JSON.stringify(c.args), 400)}${c.ok === false ? ' (FAILED)' : ''}`, `  - obs: ${short(String(c.obs ?? '').replace(/\n/g, ' / '), 300)}`)
     if (t.confirms?.length) md.push(`- approvals asked: ${t.confirms.join(', ')}`)
     md.push('', `**Answer** (${(t.ms / 1000).toFixed(0)} s):`, '', '````', t.answer, '````', '')
+  }
+  if (sc.group === 'memory' && r.memory) {
+    md.push(`Memory after session 1: ${r.memory.factsAfter1.length ? JSON.stringify(r.memory.factsAfter1) : '(no facts)'}; the extraction wrote: ${r.memory.extracted1} fact(s)`, '')
+    md.push(`search_sessions "laser" from session 2: ${short(r.memory.searchObservation.replace(/\n/g, ' / '), 400)}`, '')
   }
   if (sc.project) {
     md.push(`Files changed: ${r.changed.join(', ') || 'none'}; typecheck after the run: ${r.buildOk ? 'pass' : 'FAIL'}`, '')

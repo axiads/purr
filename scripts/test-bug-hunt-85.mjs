@@ -774,26 +774,26 @@ await check('F31 memory: a fact whose write failed is not served from the cache'
   const mem = await import('../src/main/domains/memory/internal/memory.ts')
   const dir = mkdtempSync(join(tmpRoot, 'f31-'))
   mem.initMemoryDir(dir)
-  await mem.addFact('likes teal', 'global', 'explicit')
-  assert.ok(mem.factsForContext(null).some((f) => f.fact === 'likes teal'))
+  await mem.addFact('likes teal', 'notes', 'global', 'explicit')
+  assert.ok(mem.factsForScope(null).some((f) => f.fact === 'likes teal'))
   // memory.json can no longer be replaced: the atomic rename onto a folder fails
   rmSync(join(dir, 'memory.json'))
   mkdirSync(join(dir, 'memory.json'))
   writeFileSync(join(dir, 'memory.json', 'keep'), 'x')
-  await assert.rejects(() => mem.saveMemory({ version: 1, facts: [{ id: 'mem-f31', fact: 'never saved', scope: 'global', source: 'explicit', createdAt: 1, updatedAt: 1 }] }))
-  assert.ok(!mem.factsForContext(null).some((f) => f.fact === 'never saved'), 'the unsaved fact is served to the agent')
+  await assert.rejects(() => mem.saveMemory({ version: 2, facts: [{ id: 'mem-f31', fact: 'never saved', scope: 'global', target: 'notes', source: 'explicit', updatedAt: 1 }] }))
+  assert.ok(!mem.factsForScope(null).some((f) => f.fact === 'never saved'), 'the unsaved fact is served to the agent')
   // addFact: the folder is readable but no longer writable (the temp file of the atomic write fails)
   if (process.getuid?.() === 0) return
   const dir2 = mkdtempSync(join(tmpRoot, 'f31b-'))
   mem.initMemoryDir(dir2)
-  await mem.addFact('kept fact', 'global', 'explicit')
+  await mem.addFact('kept fact', 'notes', 'global', 'explicit')
   chmodSync(dir2, 0o500)
   try {
-    await assert.rejects(() => mem.addFact('lost fact', 'global', 'explicit'))
+    await assert.rejects(() => mem.addFact('lost fact', 'notes', 'global', 'explicit'))
   } finally {
     chmodSync(dir2, 0o700)
   }
-  const served = mem.factsForContext(null).map((f) => f.fact)
+  const served = mem.factsForScope(null).map((f) => f.fact)
   assert.ok(served.includes('kept fact'))
   assert.ok(!served.includes('lost fact'), 'addFact: the unsaved fact is served to the agent')
 })

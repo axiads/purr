@@ -21,7 +21,7 @@ import { setRichNotifier, setLinkOpener } from './richRender'
 import { folderMenuItems, type FolderAction } from '../../shared/layoutUx'
 // row 50 (ux-fixes): the pure rules of the owner's additions 1-8
 import { autoTitleFor, fixProjectSessionFolders } from '../../shared/uxFixes'
-import { api, toast, $, schedulePersist, flushPersist, settings, setSettings, setPersistBody, leaveExpandedEditor, closeEditorView, applySplitLayout, openEditorView, setEditorExpanded, editorExpanded, editorSplitRatio, initSplitDivider, chatDockWidth, applyRightPanelWidth, initRightPanelDrag, setLayoutHooks, setEditorSplitRatio, setChatDockWidth, setRenderAll, renderAll, initTooltips } from './shell'
+import { api, toast, $, schedulePersist, flushPersist, settings, setSettings, setPersistBody, leaveExpandedEditor, closeEditorView, applySplitLayout, openEditorView, setEditorExpanded, editorExpanded, editorSplitRatio, initSplitDivider, chatDockWidth, applyRightPanelWidth, initRightPanelDrag, setLayoutHooks, setEditorSplitRatio, setChatDockWidth, setRenderAll, renderAll, initTooltips, syncRightPanelVisibility } from './shell'
 import { cur, newSession, projectViewId, state, projects, activeProjectId, bumpUidPast, setActiveProjectId, setProjects, persistBody, currentSessionProject, currentSessionProjectRoot, attachPathsToSession, renderSessions, renderHeader, renderProjectView, syncNewSessionButton, explorerSession, ensureSessionForProjectView, folderLockedToProject, pickWorkFolder, chooseFolderAgain, closeWorkFolder, revealWorkFolder } from './domains/workspace'
 import type { Session } from './domains/workspace'
 // row 43 (explorer-editor) + row 45 part 4: the explorer tree, the internal
@@ -30,7 +30,7 @@ import { explorerSyncSession, initExplorerEditor, initSourceControl, scmSyncSect
 import { initTrajectory, rightTab, setRightTab } from './domains/chat'
 import { engine, selectedModel, renderEngine, refreshEngineStatus, initSettingsPanel, bootEngines } from './domains/providers'
 import { syncPermUI, syncThinkUI, renderMessages, renderActiveFiles, updateSendState, renderProcesses, scheduleComposerMeter, renderReasonMenu, setStopUi, startProcessesPoll } from './domains/chat'
-import { leaveExpandedCanvas, renderArtifactsList, setRightView, canvasViewOpen, canvasExpanded, applyCanvasViewport } from './domains/canvas'
+import { leaveExpandedCanvas, renderArtifactsList, setRightView, canvasViewOpen, canvasExpanded, applyCanvasViewport, toggleChatCanvas } from './domains/canvas'
 import { initOnboarding } from './domains/onboarding'
 // row 67: the update pill, dialog and About switch (main does the work)
 import { initUpdateView } from './updateView'
@@ -44,6 +44,11 @@ setLayoutHooks({
   canvasExpanded: () => canvasExpanded,
   rightPanelDragged: () => applyCanvasViewport(),
   projectViewShown: () => projectViewId !== null,
+  // owner 2026-12-19: a folder-less chat hides the right panel unless the
+  // canvas earns it
+  hasWorkFolder: () => !!explorerSession()?.workFolder,
+  canvasViewOpen: () => canvasViewOpen,
+  toggleCanvas: () => toggleChatCanvas(),
 })
 
 // richRender toasts through this hook (setDomUpdater pattern of agentView.ts)
@@ -224,6 +229,8 @@ async function boot(): Promise<void> {
   // row 48 part 6: the Processes strip polls while the app runs
   startProcessesPoll()
   await renderAll()
+  // owner 2026-12-19: the restored session decides the right panel's place
+  syncRightPanelVisibility()
   await refreshEngineStatus()
   setStopUi(false)
   // row 21 (README item (a)): decizia de a deschide wizard-ul se ia DOAR

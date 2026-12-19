@@ -121,8 +121,11 @@ export async function discoverSkillsDetailed(
     await scanSkillsDir(projectSkillsDir, 'project', disabled, projectOnly, invalid)
     // a project skill with the same name overrides the global one (§3);
     // the global list is emptied first so the loop never grows the array
-    // it iterates
-    const projectNames = new Set(projectOnly.map((s) => s.name))
+    // it iterates. 2026-12-19: only an ENABLED project skill overrides -
+    // a disabled one used to push the global skill out as 'overridden'
+    // too, so disabling the project skill silently killed both skills
+    // and the run saw neither
+    const projectNames = new Set(projectOnly.filter((s) => s.enabled).map((s) => s.name))
     const globalSkills = skills.splice(0, skills.length)
     for (const s of globalSkills) {
       if (projectNames.has(s.name)) {

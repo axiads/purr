@@ -19,7 +19,7 @@ import { RUN_ID_PATTERN, UNDO_DIR, UNDO_MAX_FILE_BYTES, type UndoEntry, type Und
 import { type FilesChangedRow, countLines, diffRunFile, lineDiffCounts } from './runDiff'
 export { PURR_GITIGNORE_CONTENT, PURR_GITIGNORE_NAME, RUN_ID_PATTERN, UNDO_DIR, UNDO_KEEP_RUNS, UNDO_MAX_FILE_BYTES, ensurePurrGitignore, isInternalPath, isPurrSegment, undoDir } from './undoPaths'
 export type { UndoEntry, UndoManifest } from './undoPaths'
-export { diffRunFile, lineDiffCounts, unifiedDiffText } from './runDiff'
+export { diffRunFile, lineDiffCounts, readRunFile, unifiedDiffText } from './runDiff'
 export type { FilesChangedRow } from './runDiff'
 export { pruneUndo, undoRun } from './undoRun'
 

@@ -596,6 +596,13 @@ export function applyAgentEvent(runId: string, ev: AgentEvent): RunView {
     case 'token':
       view.answer += ev.text
       break
+    case 'answer_replace':
+      // owner 2026-12-19: the live stream is provisional; a turn that is not
+      // the answer takes its text back, and the answer turn lands the exact
+      // final text over whatever was streamed
+      view.answer = ev.text
+      break
+
     case 'kpi': {
       const hit = view.kpis.find((k) => k.key === ev.key)
       if (hit) {

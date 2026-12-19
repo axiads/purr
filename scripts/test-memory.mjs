@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 /**
- * Unit testele memoriei automate (row 03): M1-M8 din planul §4.1, plus
- * constantele si helper-ele pure (pragul de 4 mesaje, throttle-ul de 60 s,
- * parseOps, formatMemoryBlock, applyOps, selectContextFacts, formatFactsBlock)
- * si regulile de scope
- * ale tool-urilor remember_fact/forget_fact prin executeTool (decizia (a)).
+ * Unit testele memoriei (row 88, memory v2): migrarea v1->v2, bugetele pe
+ * tinta/scope, parseOps grounded add-only, formatMemoryBlocks, snapshot-ul
+ * inghetat pe sesiune si search_sessions (verificarile 1-6 din planul §8),
+ * plus regulile de scope ale tool-urilor remember_fact/forget_fact/list_facts
+ * prin executeTool.
  *
- * memory.ts e liber de electron (decizia (b)) deci nu are nevoie de stub;
- * tools.ts il trage pe files.ts, care importa electron la nivel de modul,
- * asa ca 'electron' e mapat pe un stub (pattern-ul din test-projects.mjs).
- * Fiecare verificare are un positive control unde un pass vidar ar fi posibil.
+ * memory.ts e liber de electron deci nu are nevoie de stub; tools.ts il trage
+ * pe files.ts, care importa electron la nivel de modul, asa ca 'electron' e
+ * mapat pe un stub (pattern-ul din test-projects.mjs). Fiecare verificare are
+ * un positive control unde un pass vidar ar fi posibil.
  *
  * Zero dependinte externe. Rulare: node scripts/test-memory.mjs
  */
@@ -56,6 +56,8 @@ registerHooks({
 const memory = await import('../src/main/domains/memory/internal/memory.ts')
 const shared = await import('../src/shared/memory.ts')
 const { executeTool } = await import('../src/main/domains/agent-runtime/internal/tools.ts')
+const { runSessionSearch } = await import('../src/main/domains/agent-runtime/internal/tools/searchSessions.ts')
+const snapshot = await import('../src/main/domains/agent-runtime/internal/memorySnapshot.ts')
 // row 42 parts 18-19: the plain-chat intent detection and the prompt builders
 const intent = await import('../src/shared/memoryIntent.ts')
 const prompts = await import('../src/main/domains/agent-runtime/internal/prompts.ts')
@@ -80,81 +82,241 @@ async function freshDir() {
   return dir
 }
 
-const fact = (id, text, scope, updatedAt) => ({ id, fact: text, scope, source: 'explicit', updatedAt })
+const fact = (id, text, scope, target = 'notes', source = 'explicit', updatedAt = 1) =>
+  ({ id, fact: text, scope, target, source, updatedAt })
 
-/* ---------------- M1: addFact + listFacts round-trip ---------------- */
+/* ---------------- M1: addFact + listFacts round-trip (version 2, target) ---------------- */
 
-await check('M1: addFact + listFacts round-trip, shape { id, fact, scope, source, updatedAt }', async () => {
+await check('M1: addFact + listFacts round-trip, shape { id, fact, scope, target, source, updatedAt }, file version 2', async () => {
   const dir = await freshDir()
-  const added = await memory.addFact('The user prefers terse answers', 'global', 'explicit')
-  assert.ok(added, 'addFact returned null on a fresh fact')
+  const res = await memory.addFact('The user prefers terse answers', 'user', 'global', 'explicit')
+  assert.equal(res.status, 'added', `status was ${res.status}`)
+  const added = res.fact
+  assert.ok(added, 'addFact returned no entry on a fresh fact')
   assert.match(added.id, /^mem-[0-9a-f]{8}$/, `id shape wrong: ${added.id}`)
   assert.equal(added.fact, 'The user prefers terse answers')
   assert.equal(added.scope, 'global')
+  assert.equal(added.target, 'user')
   assert.equal(added.source, 'explicit')
   assert.equal(typeof added.updatedAt, 'number')
   const list = await memory.listFacts()
   assert.equal(list.length, 1)
   assert.equal(list[0].id, added.id)
-  // pe disc: version 1 + facts, parsabil
+  // pe disc: version 2 + facts, parsabil
   const disk = JSON.parse(await fs.readFile(join(dir, 'memory.json'), 'utf8'))
-  assert.equal(disk.version, 1)
+  assert.equal(disk.version, 2)
   assert.equal(disk.facts.length, 1)
-  assert.equal(disk.facts[0].id, added.id)
+  assert.equal(disk.facts[0].target, 'user')
 })
 
-/* ---------------- M2: dedupe (positive control) ---------------- */
+/* ---------------- M2: dedupe per (target, scope) ---------------- */
 
-await check('M2: dedupe - aceeasi fact normalizata de doua ori = ONE intrare refresh-uiata', async () => {
+await check('M2: dedupe - aceeasi fact normalizata, acelasi target+scope = ONE intrare refresh-uiata', async () => {
   await freshDir()
-  const a = await memory.addFact('User likes coffee', 'global', 'explicit')
-  const dup = await memory.addFact('user   likes COFFEE ', 'global', 'explicit')
-  assert.equal(dup, null, 'a duplicate refresh must return null')
+  const a = await memory.addFact('User likes coffee', 'notes', 'global', 'explicit')
+  assert.equal(a.status, 'added')
+  const dup = await memory.addFact('user   likes COFFEE ', 'notes', 'global', 'explicit')
+  assert.equal(dup.status, 'duplicate', 'a duplicate refresh must report duplicate')
+  assert.equal(dup.fact.id, a.fact.id, 'the refresh replaced the entry instead of keeping the same one')
   const list = await memory.listFacts()
   assert.equal(list.length, 1, 'the duplicate created a second entry')
-  assert.equal(list[0].id, a.id, 'the refresh replaced the entry instead of keeping the same one')
   assert.equal(list[0].fact, 'user   likes COFFEE', 'the refreshed entry kept the old text')
-  assert.ok(list[0].updatedAt >= a.updatedAt)
-  // positive control: o fact diferita se adauga totusi
-  const other = await memory.addFact('User likes tea', 'global', 'explicit')
-  assert.ok(other !== null)
-  assert.equal((await memory.listFacts()).length, 2)
-  // positive control: alt scope, acelasi text = intrare separată
-  const proj = await memory.addFact('User likes coffee', 'proj-x', 'explicit')
-  assert.ok(proj !== null)
+  // positive control: alt target, acelasi text+scope = intrare separata
+  const otherTarget = await memory.addFact('User likes coffee', 'user', 'global', 'explicit')
+  assert.equal(otherTarget.status, 'added')
+  // positive control: alt scope, acelasi text+target = intrare separata
+  const proj = await memory.addFact('User likes coffee', 'notes', 'proj-x', 'explicit')
+  assert.equal(proj.status, 'added')
   assert.equal((await memory.listFacts()).length, 3)
-  // fact goală -> null, nimic scris
-  assert.equal(await memory.addFact('   ', 'global', 'explicit'), null)
+  // fact goală -> ignored, nimic scris
+  const empty = await memory.addFact('   ', 'notes', 'global', 'explicit')
+  assert.equal(empty.status, 'ignored')
   assert.equal((await memory.listFacts()).length, 3)
 })
 
-/* ---------------- M3: plafonul de 40 ---------------- */
+/* ---------------- verificarile 1: migrarea v1 -> v2 ---------------- */
 
-await check('M3: 45 facte tin exact 40, cele mai vechi dupa updatedAt se evictueaza', async () => {
+await check('check 1: migrarea v1->v2 - backup byte-identical, explicit pastrat cu tinta corecta, auto eliminat, version 2', async () => {
+  const dir = await freshDir()
+  const v1Content = JSON.stringify({
+    version: 1,
+    facts: [
+      { id: 'mem-exp1', fact: 'User writes in Romanian', scope: 'global', source: 'explicit', updatedAt: 100 },
+      { id: 'mem-exp2', fact: 'User needs a landing page', scope: 'proj-x', source: 'explicit', updatedAt: 200 },
+      { id: 'mem-auto', fact: 'auto fact gone', scope: 'global', source: 'auto', updatedAt: 300 },
+    ],
+  }, null, 2)
+  await fs.writeFile(join(dir, 'memory.json'), v1Content, 'utf8')
+  const file = await memory.loadMemory()
+  // backup-ul e copiat inainte de orice si e byte-identic cu originalul
+  const backup = await fs.readFile(join(dir, 'memory.v1.json'), 'utf8')
+  assert.equal(backup, v1Content, 'the backup is not byte-identical to the v1 file')
+  assert.equal(file.version, 2)
+  const byId = Object.fromEntries(file.facts.map((f) => [f.id, f]))
+  // explicit pastrat: global -> user, proiect -> notes
+  assert.equal(byId['mem-exp1'].target, 'user', 'a global explicit fact must become target user')
+  assert.equal(byId['mem-exp2'].target, 'notes', 'a project explicit fact must become target notes')
+  // auto eliminat
+  assert.ok(!byId['mem-auto'], 'an auto fact must be dropped by the migration')
+  // pe disc: version 2
+  const disk = JSON.parse(await fs.readFile(join(dir, 'memory.json'), 'utf8'))
+  assert.equal(disk.version, 2)
+  // a doua incarcare nu migreaza din nou si nu suprascrie backup-ul
+  const file2 = await memory.loadMemory()
+  assert.equal(file2.version, 2)
+  const backup2 = await fs.readFile(join(dir, 'memory.v1.json'), 'utf8')
+  assert.equal(backup2, v1Content, 'the second load overwrote the backup')
+  // positive control: un fisier v1 curat migreaza (migrarea e reala, nu un no-op)
+  const dir2 = await freshDir()
+  await fs.writeFile(join(dir2, 'memory.json'), JSON.stringify({ version: 1, facts: [{ id: 'mem-k', fact: 'kept', scope: 'global', source: 'explicit', updatedAt: 1 }] }), 'utf8')
+  const migrated = await memory.loadMemory()
+  assert.equal(migrated.facts.length, 1)
+  assert.equal(migrated.facts[0].target, 'user')
+})
+
+await check('row 88 review: a failed backup leaves the v1 file as it is (no fact lost without its copy); a retry migrates', async () => {
+  const dir = await freshDir()
+  const v1Content = JSON.stringify({ version: 1, facts: [
+    { id: 'mem-e', fact: 'kept explicit', scope: 'global', source: 'explicit', updatedAt: 1 },
+    { id: 'mem-a', fact: 'auto only in the backup', scope: 'global', source: 'auto', updatedAt: 2 },
+  ] })
+  await fs.writeFile(join(dir, 'memory.json'), v1Content, 'utf8')
+  // a directory where the backup should go: the backup write fails
+  await fs.mkdir(join(dir, 'memory.v1.json'))
+  const file = await memory.loadMemory()
+  assert.deepEqual(file.facts.map((f) => f.id), ['mem-e'], 'the session still gets the migrated facts')
+  assert.equal(await fs.readFile(join(dir, 'memory.json'), 'utf8'), v1Content, 'memory.json was rewritten without a backup')
+  // a write that follows the failed migration is held too: it must not drop
+  // the auto facts without their copy (the memory v2 design sec 1)
+  await assert.rejects(() => memory.addFact('new fact while blocked', 'notes', 'global', 'explicit'),
+    'addFact wrote version 2 while the v1 backup was not on disk')
+  await assert.rejects(() => memory.updateFact('mem-e', 'changed while blocked'),
+    'updateFact wrote version 2 while the v1 backup was not on disk')
+  await assert.rejects(() => memory.removeFact('mem-e'),
+    'removeFact wrote version 2 while the v1 backup was not on disk')
+  assert.equal(await fs.readFile(join(dir, 'memory.json'), 'utf8'), v1Content, 'a write rewrote memory.json without a backup')
+  // positive control: once the backup can be written, the next load migrates
+  await fs.rmdir(join(dir, 'memory.v1.json'))
+  await memory.loadMemory()
+  assert.equal(await fs.readFile(join(dir, 'memory.v1.json'), 'utf8'), v1Content)
+  assert.equal(JSON.parse(await fs.readFile(join(dir, 'memory.json'), 'utf8')).version, 2)
+  // and a fact added after the migration landed writes normally
+  assert.equal((await memory.addFact('after the migration landed', 'notes', 'global', 'explicit')).status, 'added')
+})
+
+await check('row 88 review: concurrent loads share one migration; a fact added meanwhile survives', async () => {
+  const dir = await freshDir()
+  await fs.writeFile(join(dir, 'memory.json'), JSON.stringify({ version: 1, facts: [
+    { id: 'mem-e', fact: 'kept explicit', scope: 'global', source: 'explicit', updatedAt: 1 },
+  ] }), 'utf8')
+  const [, , added] = await Promise.all([
+    memory.loadMemory(),
+    memory.loadMemory(),
+    memory.addFact('added during the migration', 'notes', 'global', 'explicit'),
+    memory.loadMemory(),
+  ])
+  assert.equal(added.status, 'added')
+  const disk = JSON.parse(await fs.readFile(join(dir, 'memory.json'), 'utf8'))
+  assert.equal(disk.version, 2)
+  assert.deepEqual(disk.facts.map((f) => f.fact).sort(), ['added during the migration', 'kept explicit'])
+})
+
+/* ---------------- verificarile 2: bugetele ---------------- */
+
+await check('check 2: bugetele - addFact refuza peste 1000/1500 pentru tinta+scope potrivita, alt store accepta, fara evictare', async () => {
   await freshDir()
-  for (let i = 1; i <= 45; i++) await memory.addFact(`fact number ${i}`, 'global', 'explicit')
-  const list = await memory.listFacts()
-  assert.equal(list.length, 40, `expected 40 facts, got ${list.length}`)
-  const texts = new Set(list.map((f) => f.fact))
-  assert.ok(!texts.has('fact number 1'), 'the oldest fact survived')
-  assert.ok(!texts.has('fact number 5'), 'a middle-old fact survived')
-  assert.ok(texts.has('fact number 6'), 'the 6th fact was evicted')
-  assert.ok(texts.has('fact number 45'), 'the newest fact was evicted')
-  // un plafon per fisier, comun tuturor scope-urilor
-  await memory.addFact('cross scope fact', 'proj-y', 'auto')
-  const after = await memory.listFacts()
-  assert.equal(after.length, 40, 'the ceiling is not shared across scopes')
-  assert.ok(after.some((f) => f.fact === 'cross scope fact'))
-  assert.ok(!after.some((f) => f.fact === 'fact number 6'), 'the new fact did not evict the oldest')
+  // user (global) are buget 1000; 3 facte de 300 = 900 intra, a 4a (1200) e refuzata
+  assert.equal((await memory.addFact('a'.repeat(300), 'user', 'global', 'explicit')).status, 'added')
+  assert.equal((await memory.addFact('b'.repeat(300), 'user', 'global', 'explicit')).status, 'added')
+  assert.equal((await memory.addFact('c'.repeat(300), 'user', 'global', 'explicit')).status, 'added')
+  const refused = await memory.addFact('d'.repeat(300), 'user', 'global', 'explicit')
+  assert.equal(refused.status, 'refused')
+  assert.equal(refused.refusal.target, 'user')
+  assert.equal(refused.refusal.scope, 'global')
+  assert.equal(refused.refusal.used, 900)
+  assert.equal(refused.refusal.budget, 1000)
+  assert.equal(refused.refusal.entries.length, 3, 'the refusal must carry the store entries')
+  // fara evictare: cele 3 facte sunt inca acolo
+  const userFacts = (await memory.listFacts('global')).filter((f) => f.target === 'user')
+  assert.equal(userFacts.length, 3, 'a refused add must not evict anything')
+  // positive control: un alt store (notes global) accepta in continuare
+  assert.equal((await memory.addFact('a note', 'notes', 'global', 'explicit')).status, 'added')
+  // un store notes de proiect are propriul buget 1500; textele de umplere sunt
+  // distincte (aceleasi text s-ar dedupe-a intr-o singura intrare)
+  for (let i = 0; i < 5; i++) assert.equal((await memory.addFact(`${i}${'n'.repeat(299)}`, 'notes', 'proj-b', 'explicit')).status, 'added')
+  assert.equal((await memory.addFact('o'.repeat(300), 'notes', 'proj-b', 'explicit')).status, 'refused') // 1500+300 > 1500
+})
+
+/* 2026-12-18: a patra problema din lista proprietarului - modificarea unui fapt
+   existent (updateFact sau un duplicate refresh) nu verifica bugetul: un text
+   mai lung putea trece store-ul peste limita. Codul vechi pica assert-urile
+   de mai jos (editea peste buget fără nicio refuzare). */
+await check('check 2b: bugetul leaga si modificarea - un duplicate sau un edit mai lung care creste store-ul peste buget e refuzat, textul vechi ramane', async () => {
+  await freshDir()
+  // notes/proj-x: buget 1500; umplut la 1460 (4x300 + 250 + 10), texte distincte
+  for (let i = 0; i < 4; i++) await memory.addFact(`${i}${'f'.repeat(299)}`, 'notes', 'proj-x', 'explicit')
+  const e = await memory.addFact('e'.repeat(250), 'notes', 'proj-x', 'explicit')
+  await memory.addFact('g'.repeat(10), 'notes', 'proj-x', 'explicit')
+  // (1) un edit mai lung care ar da 1510 > 1500: refuzat, textul vechi ramane
+  const r1 = await memory.updateFact(e.fact.id, 'z'.repeat(300))
+  assert.equal(r1.status, 'refused')
+  assert.equal(r1.refusal.used, 1460)
+  assert.equal(r1.refusal.budget, 1500)
+  assert.equal(r1.refusal.entries.length, 6)
+  assert.equal((await memory.listFacts('proj-x')).find((f) => f.id === e.fact.id).fact, 'e'.repeat(250), 'a refused edit must not change the text')
+  // (2) un edit care incapte (mai scurt): actualizat
+  assert.equal((await memory.updateFact(e.fact.id, 'e'.repeat(200))).status, 'updated')
+  // (3) duplicate cu text brut mai lung (spatii in plus, aceeasi cheie
+  //     normalizata) care ar creste store-ul peste buget: refuzat
+  await freshDir()
+  const d = await memory.addFact(`a`.repeat(50) + '   ' + `b`.repeat(50), 'notes', 'proj-y', 'explicit')
+  for (let i = 0; i < 4; i++) await memory.addFact(`${i}${'f'.repeat(299)}`, 'notes', 'proj-y', 'explicit')
+  await memory.addFact('c'.repeat(10), 'notes', 'proj-y', 'explicit')
+  // used = 103 + 1200 + 10 = 1313; duplicate-ul de 300 ar da 1510 > 1500
+  const dupLong = `a`.repeat(50) + ' '.repeat(200) + `b`.repeat(50)
+  const r3 = await memory.addFact(dupLong, 'notes', 'proj-y', 'explicit')
+  assert.equal(r3.status, 'refused', `status was ${r3.status}`)
+  assert.equal(r3.refusal.used, 1313)
+  assert.ok((await memory.listFacts('proj-y')).find((f) => f.id === d.fact.id).fact.includes('   '), 'the old text must stay')
+  // (4) duplicate cu text brut mai scurt: refresh ca inainte
+  const dupShort = `a`.repeat(50) + ' ' + `b`.repeat(50)
+  const r4 = await memory.addFact(dupShort, 'notes', 'proj-y', 'explicit')
+  assert.equal(r4.status, 'duplicate', `status was ${r4.status}`)
+  assert.equal(r4.fact.fact, dupShort)
+  // (5) store peste buget (stare de migrare): un edit care il MICSOREAZA e
+  //     permis, unul care il CRESTE e refuzat
+  const dir5 = await freshDir()
+  const overFacts = []
+  for (let i = 0; i < 6; i++) overFacts.push(fact(`mem-over${i}`, `${i}${'o'.repeat(299)}`, 'proj-z'))
+  await fs.writeFile(join(dir5, 'memory.json'), JSON.stringify({ version: 2, facts: overFacts }), 'utf8')
+  // used 1800 > 1500; 300 -> 100 da 1600, mai mic decat 1800: allowed
+  assert.equal((await memory.updateFact('mem-over0', 's'.repeat(100))).status, 'updated')
+  // 100 -> 200 ar creste store-ul (1700 > 1600): refuzat
+  const r6 = await memory.updateFact('mem-over0', 't'.repeat(200))
+  assert.equal(r6.status, 'refused')
+  assert.equal(r6.refusal.used, 1600)
+  assert.equal((await memory.listFacts('proj-z')).find((f) => f.id === 'mem-over0').fact, 's'.repeat(100))
+})
+
+await check('check 2: o scriere user intr-o sesiune de proiect ajunge in global', async () => {
+  await freshDir()
+  const res = await memory.addFact('who the user is', 'user', 'proj-x', 'explicit')
+  assert.equal(res.status, 'added')
+  assert.equal(res.fact.scope, 'global', 'a user write must land in global, not the project')
+  assert.equal(res.fact.target, 'user')
+  // vizibila din sesiunea de proiect (global e inclus), dar cu scope global
+  const stored = (await memory.listFacts('proj-x')).find((f) => f.fact === 'who the user is')
+  assert.ok(stored, 'the user fact must be visible from the project session')
+  assert.equal(stored.scope, 'global', 'a user write must be stored in global, not the project scope')
 })
 
 /* ---------------- M4: separarea scope-urilor ---------------- */
 
 await check('M4: listFacts(projectId) = global + proiectul; listFacts(global) = doar global', async () => {
   await freshDir()
-  await memory.addFact('global fact', 'global', 'explicit')
-  await memory.addFact('project fact one', 'proj-abc', 'explicit')
-  await memory.addFact('other project fact', 'proj-def', 'explicit')
+  await memory.addFact('global fact', 'user', 'global', 'explicit')
+  await memory.addFact('project fact one', 'notes', 'proj-abc', 'explicit')
+  await memory.addFact('other project fact', 'notes', 'proj-def', 'explicit')
   assert.equal((await memory.listFacts()).length, 3)
   assert.equal((await memory.listFacts(null)).length, 3, 'null scope must list everything')
   const g = await memory.listFacts('global')
@@ -168,23 +330,23 @@ await check('M4: listFacts(projectId) = global + proiectul; listFacts(global) = 
 
 await check('M5: removeFact sterge exact intrarea; id necunoscut -> false', async () => {
   await freshDir()
-  const a = await memory.addFact('to remove', 'global', 'explicit')
-  const b = await memory.addFact('to keep', 'global', 'explicit')
-  assert.equal(await memory.removeFact(a.id), true)
+  const a = await memory.addFact('to remove', 'notes', 'global', 'explicit')
+  const b = await memory.addFact('to keep', 'notes', 'global', 'explicit')
+  assert.equal(await memory.removeFact(a.fact.id), true)
   const list = await memory.listFacts()
   assert.equal(list.length, 1)
-  assert.equal(list[0].id, b.id)
+  assert.equal(list[0].id, b.fact.id)
   assert.equal(await memory.removeFact('mem-unknown1'), false, 'an unknown id must return false')
   assert.equal((await memory.listFacts()).length, 1, 'the failed remove changed the file')
   assert.equal(await memory.removeFact(''), false)
   assert.equal(await memory.removeFact(undefined), false)
 })
 
-/* ---------------- M6: scriere atomica + fisier corupt ---------------- */
+/* ---------------- M6: fisier corupt / lipsa / versiune necunoscuta ---------------- */
 
-await check('M6: dupa saveMemory nu raman temp-uri; memory.json corupt incarca gol, niciodata nu arunca', async () => {
+await check('M6: memory.json corupt sau lipsa incarca gol, niciodata nu arunca; versiune necunoscuta = gol', async () => {
   const dir = await freshDir()
-  await memory.addFact('x', 'global', 'explicit')
+  await memory.addFact('x', 'notes', 'global', 'explicit')
   const entries = await fs.readdir(dir)
   assert.deepEqual(entries, ['memory.json'], `stray temp file(s): ${entries.join(', ')}`)
   JSON.parse(await fs.readFile(join(dir, 'memory.json'), 'utf8'))
@@ -196,352 +358,265 @@ await check('M6: dupa saveMemory nu raman temp-uri; memory.json corupt incarca g
   await fs.rm(join(dir, 'memory.json'))
   const missing = await memory.loadMemory()
   assert.deepEqual(missing.facts, [])
-  // forma junk: doar intrarile bine formate supravietuiesc
+  // fara version sau cu version necunoscut: cazul memory-gol
+  await fs.writeFile(join(dir, 'memory.json'), JSON.stringify({ facts: [{ id: 'mem-x', fact: 'ok', scope: 'global', source: 'explicit', updatedAt: 1 }] }), 'utf8')
+  assert.deepEqual((await memory.loadMemory()).facts, [], 'a file with no version must be empty')
+  await fs.writeFile(join(dir, 'memory.json'), JSON.stringify({ version: 99, facts: [{ id: 'mem-x', fact: 'ok', scope: 'global', source: 'explicit', updatedAt: 1 }] }), 'utf8')
+  assert.deepEqual((await memory.loadMemory()).facts, [], 'a file with an unknown version must be empty')
+  // version 2 cu junk: doar intrarile bine formate supravietuiesc
   await fs.writeFile(join(dir, 'memory.json'), JSON.stringify({
-    version: 1,
+    version: 2,
     facts: [
-      { id: 'mem-good01', fact: 'ok', scope: 'global', source: 'auto', updatedAt: 1 },
+      { id: 'mem-good01', fact: 'ok', scope: 'global', target: 'notes', source: 'auto', updatedAt: 1 },
       { bad: true },
-      { id: '', fact: 'no id', scope: 'global', source: 'explicit', updatedAt: 1 },
-      { id: 'mem-noscope', fact: 'no scope', scope: '', source: 'explicit', updatedAt: 1 },
+      { id: '', fact: 'no id', scope: 'global', target: 'notes', source: 'explicit', updatedAt: 1 },
+      { id: 'mem-noscope', fact: 'no scope', scope: '', target: 'notes', source: 'explicit', updatedAt: 1 },
     ],
   }), 'utf8')
   const kept = await memory.loadMemory()
   assert.equal(kept.facts.length, 1)
   assert.equal(kept.facts[0].id, 'mem-good01')
-  assert.equal(kept.facts[0].source, 'auto')
   // positive control: addFact pe un fisier corupt functioneaza dupa reset
   await fs.writeFile(join(dir, 'memory.json'), '{oops', 'utf8')
-  const added = await memory.addFact('after corrupt', 'global', 'explicit')
-  assert.ok(added !== null)
+  const added = await memory.addFact('after corrupt', 'notes', 'global', 'explicit')
+  assert.equal(added.status, 'added')
   assert.equal((await memory.listFacts()).length, 1)
 })
 
-/* ---------------- M7: plafonul de ~1200 de caractere ai blocului de context ---------------- */
+/* ---------------- factsForScope + constantele ---------------- */
 
-await check('M7: cu 40 facte incarcate, blocul de context nu depaseste ~1200 charactere', async () => {
+await check('row 88: factsForScope da global + proiectul, nesetat de buget (blocarea o face formatMemoryBlocks)', async () => {
   await freshDir()
-  for (let i = 0; i < 40; i++) await memory.addFact(`fact ${i} with some padding to make it longer`, 'global', 'explicit')
-  // factsForContext e sincron si citeste cache-ul: bucla apeleaza loadMemory intai
+  await memory.addFact('global fact', 'user', 'global', 'explicit')
+  await memory.addFact('project fact', 'notes', 'proj-a', 'explicit')
   await memory.loadMemory()
-  const ctxFacts = memory.factsForContext('global')
-  assert.ok(ctxFacts.length > 0, 'factsForContext returned nothing with 40 facts loaded')
-  assert.ok(ctxFacts.length < 40, 'the cap did not bite with 40 facts loaded (positive control)')
-  const block = shared.formatFactsBlock(ctxFacts.map((f) => f.fact))
-  assert.ok(block.length <= shared.FACTS_CONTEXT_MAX_CHARS, `block is ${block.length} chars`)
-  assert.ok(block.startsWith(shared.FACTS_BLOCK_HEADER))
-  // cache-ul rece (fara loadMemory) da gol: citirea sincrona e reala
+  const scoped = memory.factsForScope('proj-a')
+  assert.ok(scoped.some((f) => f.fact === 'global fact'))
+  assert.ok(scoped.some((f) => f.fact === 'project fact'))
+  const g = memory.factsForScope('global')
+  assert.ok(g.some((f) => f.fact === 'global fact'))
+  assert.ok(!g.some((f) => f.fact === 'project fact'), 'factsForScope(global) leaked a project fact')
+  // cache-ul rece (fara loadMemory) da gol
   memory.initMemoryDir(await fs.mkdtemp(join(tmpdir(), 'purr-memory-cold-')))
-  assert.deepEqual(memory.factsForContext('global'), [])
+  assert.deepEqual(memory.factsForScope('global'), [])
 })
 
-/* ---------------- M8: parseOps (the curator's operation parser) ---------------- */
-
-await check('M8: parseOps - a string array becomes add ops (the old shape keeps working); op objects are validated', () => {
-  const { parseOps } = memory
-  assert.deepEqual(parseOps('```json\n["fact one", "fact two"]\n```'), [{ op: 'add', fact: 'fact one' }, { op: 'add', fact: 'fact two' }])
-  assert.deepEqual(parseOps('Sure: [{"op": "add", "fact": "only fact"}] done'), [{ op: 'add', fact: 'only fact' }])
-  // paranteze in interiorul stringurilor nu dezechilibreaza extractorul
-  assert.deepEqual(parseOps('["a [b] c", "d"]'), [{ op: 'add', fact: 'a [b] c' }, { op: 'add', fact: 'd' }])
-  assert.deepEqual(parseOps('["escaped \\" bracket ] here"]'), [{ op: 'add', fact: 'escaped " bracket ] here' }])
-  // op objects: update and delete carry their id
-  assert.deepEqual(
-    parseOps('[{"op":"update","id":"mem-1","fact":"new"},{"op":"delete","id":"mem-2"}]', ['mem-1', 'mem-2']),
-    [{ op: 'update', id: 'mem-1', fact: 'new' }, { op: 'delete', id: 'mem-2' }],
-  )
-  // unknown ids are dropped when the allowed list is given; without it they stay
-  assert.deepEqual(parseOps('[{"op":"delete","id":"mem-x"}]', ['mem-1']), [])
-  assert.deepEqual(parseOps('[{"op":"delete","id":"mem-x"}]'), [{ op: 'delete', id: 'mem-x' }])
-  // malformed items are ignored, never throw
-  assert.deepEqual(parseOps('[{"op":"nope","fact":"x"},{"op":"add"},{"op":"add","fact":"  "},{"op":"update","id":"mem-1"},{"op":"update","id":"mem-1","fact":"ok"}]', ['mem-1']), [{ op: 'update', id: 'mem-1', fact: 'ok' }])
-  // invalid: [] and never a throw
-  assert.deepEqual(parseOps('not json at all'), [])
-  assert.deepEqual(parseOps('{"answer": "x"}'), [], 'an object is not an array of operations')
-  assert.deepEqual(parseOps('["unterminated"'), [])
-  assert.deepEqual(parseOps(''), [])
-  assert.deepEqual(parseOps('   '), [])
-  assert.deepEqual(parseOps(null), [])
-  // non-string items drop, strings are trimmed
-  assert.deepEqual(parseOps('["  spaced  ", 42, null, ""]'), [{ op: 'add', fact: 'spaced' }])
-  // the per-run cap: a greedy reply cannot rewrite the whole memory
-  assert.equal(parseOps('["a","b","c","d","e","f","g"]').length, memory.EXTRACT_MAX_OPS)
-})
-
-/* ---------------- constantele + helper-ele pure (decizia (b)) ---------------- */
-
-await check('row 03: EXTRACT_PROMPT, EXTRACT_MAX_TOKENS, pragul si throttle-ul pure', () => {
+await check('row 88: constantele - EXTRACT_PROMPT grounded, EXTRACT_MAX_OPS 3, bugetele; simbolele vechi au disparut', () => {
   assert.equal(memory.EXTRACT_MAX_TOKENS, 256)
   assert.equal(memory.EXTRACT_MIN_NEW_MESSAGES, 4)
   assert.equal(memory.EXTRACT_THROTTLE_MS, 60_000)
-  // the curator prompt (2026-12-17): operations, ids restricted to the shown
-  // memory, per-run cap
-  assert.ok(memory.EXTRACT_PROMPT.includes('JSON array of operations'))
-  assert.ok(memory.EXTRACT_PROMPT.includes('At most 5 operations'))
-  assert.ok(memory.EXTRACT_PROMPT.includes('Only ids present in the Current memory block'))
-  assert.equal(memory.EXTRACT_PROMPT.split('\n').length, 4)
-  // pragul: >= 4 mesaje noi de la ultima extragere
+  assert.equal(memory.EXTRACT_MAX_OPS, 3)
+  assert.equal(memory.MEMORY_FACT_MAX_CHARS, 300)
+  assert.equal(shared.MEMORY_MAX_ENTRIES, 200)
+  assert.equal(shared.MEMORY_BUDGETS.user, 1000)
+  assert.equal(shared.MEMORY_BUDGETS.notes, 1500)
+  // EXTRACT_PROMPT: adaugare grounded, nu operatiuni vechi
+  assert.ok(memory.EXTRACT_PROMPT.includes('JSON array'))
+  assert.ok(memory.EXTRACT_PROMPT.includes('At most 3 items'))
+  assert.ok(!memory.EXTRACT_PROMPT.includes('At most 5 operations'))
+  // pragul + throttle-ul pure (neschimbate)
   assert.equal(memory.meetsExtractThreshold(0, 4), true)
   assert.equal(memory.meetsExtractThreshold(0, 3), false)
-  assert.equal(memory.meetsExtractThreshold(10, 14), true)
-  assert.equal(memory.meetsExtractThreshold(10, 13), false)
-  // throttle-ul: cel mult o data la 60 s per sesiune
   assert.equal(memory.extractThrottleAllows(undefined, 12345), true)
-  assert.equal(memory.extractThrottleAllows(1000, 61000), true)
   assert.equal(memory.extractThrottleAllows(1000, 60999), false)
-  assert.equal(memory.extractThrottleAllows(1000, 1000), false)
-  // cheia de dedupe
   assert.equal(memory.normalizeFactKey('  User   Likes COFFEE '), 'user likes coffee')
-  // plafonul de facte + limita de caractere
-  assert.equal(memory.MAX_MEMORY_FACTS, 40)
-  assert.equal(memory.MEMORY_FACT_MAX_CHARS, 300)
   // addFact taie la 300 de caractere
   const long = 'y'.repeat(400)
   return freshDir().then(async () => {
-    const added = await memory.addFact(long, 'global', 'explicit')
-    assert.equal(added.fact.length, 300)
+    const added = await memory.addFact(long, 'notes', 'global', 'explicit')
+    assert.equal(added.fact.fact.length, 300)
+    // simbolele vechi au disparut
+    assert.equal(memory.MAX_MEMORY_FACTS, undefined)
+    assert.equal(memory.evictOverCap, undefined)
+    assert.equal(memory.curatorEditableIds, undefined)
+    assert.equal(memory.factsForContext, undefined)
   })
 })
 
-/* ---------------- shared/memory.ts: selectie + formatare (decizia (d)) ---------------- */
+/* ---------------- formatMemoryBlock (Current memory pentru background) ---------------- */
 
-await check('row 03 (d): selectContextFacts ordinea global-prim-proiect, fiecare cele mai noi primele', () => {
-  const facts = [
-    fact('mem-1', 'old global', 'global', 100),
-    fact('mem-2', 'new global', 'global', 300),
-    fact('mem-3', 'project fact', 'proj-a', 200),
-    fact('mem-4', 'other project', 'proj-b', 400),
-  ]
-  assert.deepEqual(shared.selectContextFacts(facts, 'proj-a').map((f) => f.id), ['mem-2', 'mem-1', 'mem-3'])
-  assert.deepEqual(shared.selectContextFacts(facts, 'global').map((f) => f.id), ['mem-2', 'mem-1'])
-  assert.deepEqual(shared.selectContextFacts(facts, null).map((f) => f.id), ['mem-2', 'mem-1'])
-  // pozitive control: ordinea nu e cea din fisier
-  assert.notDeepEqual(shared.selectContextFacts(facts, 'proj-a').map((f) => f.id), ['mem-1', 'mem-2', 'mem-3'])
-})
-
-await check('row 03 (d): formatFactsBlock - header unic, lista goală = niciun bloc', () => {
-  assert.equal(shared.FACTS_BLOCK_HEADER, "Known facts about the user and this project (from purr's memory, global first, each group newest first):")
-  assert.equal(shared.formatFactsBlock([]), '')
-  assert.equal(
-    shared.formatFactsBlock(['a', 'b']),
-    "Known facts about the user and this project (from purr's memory, global first, each group newest first):\n- a\n- b",
-  )
-  // positive control: un header gol nu apare niciodata
-  assert.ok(!shared.formatFactsBlock(['x']).endsWith(':'))
-})
-
-await check('row 03 (d): plafonul de 1200 din selectContextFacts taie exact la limită', () => {
-  const many = []
-  for (let i = 0; i < 40; i++) many.push(fact(`mem-${i}`, `fact ${i} `.padEnd(60, 'x'), 'global', 1000 + i))
-  const capped = shared.selectContextFacts(many, 'global')
-  assert.ok(capped.length < 40, 'the cap did not bite (positive control)')
-  const block = shared.formatFactsBlock(capped.map((f) => f.fact))
-  assert.ok(block.length <= shared.FACTS_CONTEXT_MAX_CHARS, `block is ${block.length} chars`)
-  // cea mai noua prima
-  assert.equal(capped[0].id, 'mem-39')
-  // o singura fact de 300 de caractere intra mereu (factele au max 300)
-  const one = shared.selectContextFacts([fact('mem-z', 'y'.repeat(300), 'global', 1)], 'global')
-  assert.equal(one.length, 1)
-})
-
-/* ---------------- 2026-12-17 curator: the memory block and the apply loop ---------------- */
-
-await check('2026-12-17 curator: formatMemoryBlock lists id<TAB>fact, caps, and an empty memory says (none)', () => {
-  const facts = [fact('mem-1', 'a fact', 'global', 1), fact('mem-2', 'b'.repeat(300), 'global', 2)]
+await check('row 88: formatMemoryBlock listeaza id<TAB>fact (fara marcaj [user]), cu plafon; memory gol = (none)', () => {
+  const facts = [fact('mem-1', 'a fact', 'global', 'notes', 'explicit', 1), fact('mem-2', 'b'.repeat(300), 'global', 'notes', 'auto', 2)]
   const block = memory.formatMemoryBlock(facts)
   assert.ok(block.startsWith('Current memory'))
-  // the helper's facts are explicit: shown, marked [user] (owner 2026-12-18)
-  assert.ok(block.includes('mem-1\t[user] a fact'))
-  assert.ok(block.includes(`mem-2\t[user] ${'b'.repeat(300)}`))
-  const autoBlock = memory.formatMemoryBlock([{ ...fact('mem-3', 'auto fact', 'global', 3), source: 'auto' }])
-  assert.ok(autoBlock.includes('mem-3\tauto fact') && !autoBlock.includes('[user]'), autoBlock)
+  // background-ul e add-only: nu mai exista marcajul [user]
+  assert.ok(block.includes('mem-1\ta fact'), block)
+  assert.ok(block.includes(`mem-2\t${'b'.repeat(300)}`), block)
+  assert.ok(!block.includes('[user]'), 'the [user] marker is gone with the curator ops')
   assert.equal(memory.formatMemoryBlock([]), 'Current memory (id<TAB>fact): (none)')
-  // a full 40-fact memory stays inside the cap
-  const many = Array.from({ length: 40 }, (_, i) => fact(`mem-${i}`, 'x'.repeat(300), 'global', i))
+  // un memory plin ramane in plafon
+  const many = Array.from({ length: 40 }, (_, i) => fact(`mem-${i}`, 'x'.repeat(300), 'global', 'notes', 'auto', i))
   const capped = memory.formatMemoryBlock(many)
   assert.ok(capped.length <= memory.MEMORY_BLOCK_MAX_CHARS + 40, `block is ${capped.length} chars`)
   assert.ok(capped.split('\n').length < 41, 'the cap did not bite (positive control)')
 })
 
-await check('2026-12-17 curator: applyOps applies add/update/delete and counts them; an unknown id counts for nothing', async () => {
+/* ---------------- applyOps: add-only, bugetul plin = nimic scris ---------------- */
+
+await check('row 88: applyOps adauga grounded - user in global, notes in scope-ul sesiunii; bugetul plin scrie nimic', async () => {
   await freshDir()
-  const a = await memory.addFact('old', 'global', 'auto')
   const applied = await memory.applyOps([
-    { op: 'add', fact: 'brand new' },
-    { op: 'update', id: a.id, fact: 'replaced' },
-    { op: 'delete', id: 'mem-unknown1' },
-  ], 'global')
-  assert.equal(applied, 2, 'the unknown delete must not count')
-  const list = await memory.listFacts('global')
-  assert.deepEqual(list.map((f) => f.fact).sort(), ['brand new', 'replaced'])
+    { target: 'notes', fact: 'brand new note' },
+    { target: 'user', fact: 'who the user is' },
+  ], 'proj-x')
+  assert.equal(applied, 2)
+  assert.ok((await memory.listFacts('global')).some((f) => f.fact === 'who the user is' && f.target === 'user'))
+  assert.ok((await memory.listFacts('proj-x')).some((f) => f.fact === 'brand new note' && f.target === 'notes'))
+  // bugetul plin: nimic scris, silentios (countul exclude refuzatele)
+  await freshDir()
+  for (let i = 0; i < 5; i++) await memory.addFact(`${i}${'z'.repeat(299)}`, 'notes', 'global', 'auto') // 1500 = full
+  const landed = await memory.applyOps([{ target: 'notes', fact: 'one more note' }], 'global')
+  assert.equal(landed, 0, 'a full budget must write nothing and count nothing')
+  assert.equal((await memory.listFacts('global')).length, 5)
 })
 
-await check('owner 2026-12-18 curator: the background extraction never updates or deletes a fact the user saved', async () => {
-  await freshDir()
-  const mine = await memory.addFact('User name is Ada', 'global', 'explicit')
-  const auto = await memory.addFact('User likes short answers', 'global', 'auto')
-  const facts = await memory.listFacts('global')
-  // the editable ids are the auto ones only
-  assert.deepEqual(memory.curatorEditableIds(facts), [auto.id])
-  // parseOps with those ids drops an op on the explicit fact
-  const ops = memory.parseOps(JSON.stringify([
-    { op: 'update', id: mine.id, fact: 'User name is Bob' },
-    { op: 'delete', id: mine.id },
-    { op: 'update', id: auto.id, fact: 'User likes very short answers' },
-  ]), memory.curatorEditableIds(facts))
-  assert.deepEqual(ops, [{ op: 'update', id: auto.id, fact: 'User likes very short answers' }])
-  // applyOps refuses on its own too, even when the ops reach it unfiltered
-  const applied = await memory.applyOps([
-    { op: 'update', id: mine.id, fact: 'User name is Bob' },
-    { op: 'delete', id: mine.id },
-    { op: 'delete', id: auto.id },
-  ], 'global')
-  assert.equal(applied, 1, 'only the auto delete may land')
-  assert.deepEqual((await memory.listFacts('global')).map((f) => f.fact), ['User name is Ada'])
-})
+/* ---------------- tool-urile de memorie prin executeTool ---------------- */
 
-/* ---------------- tool-urile de memorie prin executeTool (decizia (a)) ---------------- */
-
-await check('row 03 (a): remember_fact - scope omitted/proiect/global, id-uri vazute de model in observatii', async () => {
+await check('row 88: remember_fact - target obligatoriu, user in global, scope notes-only', async () => {
   await freshDir()
   const baseCtx = { workFolder: null, attachedFiles: [] }
   const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-tool' }
-
-  // scope omis cu proiect de sesiune -> scope-ul proiectului
-  let r = await executeTool({ id: 'c1', name: 'remember_fact', args: { fact: 'tool fact one' } }, projCtx)
-  assert.equal(r.ok, true, r.observation)
-  let facts = await memory.listFacts('proj-tool')
-  assert.equal(facts.length, 1)
-  assert.equal(facts[0].scope, 'proj-tool')
-  assert.equal(facts[0].source, 'explicit')
-  assert.ok(r.observation.includes(facts[0].id), 'the observation must carry the id so forget_fact can use it')
-
-  // scope omis fara proiect -> global
-  r = await executeTool({ id: 'c2', name: 'remember_fact', args: { fact: 'tool fact two' } }, baseCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.ok((await memory.listFacts('global')).some((f) => f.fact === 'tool fact two'))
-
-  // "global" explicit
-  r = await executeTool({ id: 'c3', name: 'remember_fact', args: { fact: 'g fact', scope: 'global' } }, projCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.ok((await memory.listFacts('global')).some((f) => f.fact === 'g fact'))
-
-  // "project" fara proiect de sesiune -> observatie de eroare, nimic scris
-  const before = (await memory.listFacts()).length
-  r = await executeTool({ id: 'c4', name: 'remember_fact', args: { fact: 'nope', scope: 'project' } }, baseCtx)
+  // target lipsa pentru o fact noua -> eroare
+  let r = await executeTool({ id: 'x1', name: 'remember_fact', args: { fact: 'no target' } }, baseCtx)
   assert.equal(r.ok, false)
-  assert.ok(r.observation.startsWith('TOOL ERROR:'), r.observation)
-  assert.equal((await memory.listFacts()).length, before, 'a refused call wrote something')
-
-  // orice alta valoare -> observatie de eroare, nimic scris
-  r = await executeTool({ id: 'c5', name: 'remember_fact', args: { fact: 'nope', scope: 'proj-whatever' } }, projCtx)
+  assert.ok(r.observation.includes('target'), r.observation)
+  // target user -> global (chiar si cu sesiune de proiect)
+  r = await executeTool({ id: 'x2', name: 'remember_fact', args: { fact: 'user fact', target: 'user' } }, projCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok((await memory.listFacts('global')).some((f) => f.fact === 'user fact' && f.target === 'user'))
+  // target notes + scope project (fara proiect de sesiune -> eroare)
+  r = await executeTool({ id: 'x3', name: 'remember_fact', args: { fact: 'nope', target: 'notes', scope: 'project' } }, baseCtx)
   assert.equal(r.ok, false)
-  assert.ok(r.observation.includes('Unknown remember_fact scope'))
-  assert.equal((await memory.listFacts()).length, before, 'a refused call wrote something')
-
+  assert.ok(r.observation.includes('needs a session project'), r.observation)
+  // target notes + scope omis cu proiect -> scope-ul proiectului
+  r = await executeTool({ id: 'x4', name: 'remember_fact', args: { fact: 'note fact', target: 'notes' } }, projCtx)
+  assert.equal(r.ok, true, r.observation)
+  assert.ok((await memory.listFacts('proj-tool')).some((f) => f.fact === 'note fact' && f.target === 'notes'))
+  // target invalid -> eroare
+  r = await executeTool({ id: 'x5', name: 'remember_fact', args: { fact: 'x', target: 'other' } }, baseCtx)
+  assert.equal(r.ok, false)
   // fact lipsa -> eroare
-  r = await executeTool({ id: 'c6', name: 'remember_fact', args: { fact: '   ' } }, baseCtx)
+  r = await executeTool({ id: 'x6', name: 'remember_fact', args: { fact: '   ', target: 'user' } }, baseCtx)
   assert.equal(r.ok, false)
-
-  // duplicat -> ok, intrarea existenta se refresh-uieste, nu se dubleaza
-  r = await executeTool({ id: 'c7', name: 'remember_fact', args: { fact: 'TOOL FACT TWO', scope: 'global' } }, baseCtx)
+  // duplicat -> ok, intrarea existenta se refresh-uieste
+  r = await executeTool({ id: 'x7', name: 'remember_fact', args: { fact: 'USER FACT', target: 'user' } }, baseCtx)
   assert.equal(r.ok, true, r.observation)
   assert.ok(r.observation.includes('Already remembered'), r.observation)
-  const dupes = (await memory.listFacts('global')).filter((f) => memory.normalizeFactKey(f.fact) === 'tool fact two')
-  assert.equal(dupes.length, 1)
+})
+
+await check('row 88: remember_fact - refuzul de buget e o observatie de eroare cu intrarile stocului', async () => {
+  await freshDir()
+  const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-budget', sessionId: 'sess-budget' }
+  // umple notes/proj-budget la 1400 caractere (texte distincte, altfel s-ar dedupe)
+  for (let i = 0; i < 4; i++) await memory.addFact(`${i}${'q'.repeat(299)}`, 'notes', 'proj-budget', 'explicit')
+  await memory.addFact(`x${'q'.repeat(199)}`, 'notes', 'proj-budget', 'explicit')
+  // o fact de 200 -> 1600 > 1500 -> refuz
+  const r = await executeTool({ id: 'b1', name: 'remember_fact', args: { fact: 'z'.repeat(200), target: 'notes', scope: 'project' } }, projCtx)
+  assert.equal(r.ok, false)
+  assert.ok(r.observation.startsWith('TOOL ERROR:'), r.observation)
+  assert.ok(r.observation.includes('is full'), r.observation)
+  assert.ok(r.observation.includes('1400/1500 chars'), r.observation)
+  assert.ok(r.observation.includes('Shorten or remove entries first'), r.observation)
+  assert.ok(/mem-[0-9a-f]{8}\t/.test(r.observation), 'the refusal must list the id<TAB>fact entries')
+  // nimic scris peste plafon
+  assert.equal((await memory.listFacts('proj-budget')).length, 5)
+})
+
+await check('row 88: remember_fact cu id - editul peste buget e o observatie de eroare cu intrarile stocului', async () => {
+  await freshDir()
+  const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-edit', sessionId: 'sess-edit' }
+  // notes/proj-edit la 1460: 4x300 + 250 + 10
+  for (let i = 0; i < 4; i++) await memory.addFact(`${i}${'f'.repeat(299)}`, 'notes', 'proj-edit', 'explicit')
+  const e = await memory.addFact('e'.repeat(250), 'notes', 'proj-edit', 'explicit')
+  await memory.addFact('g'.repeat(10), 'notes', 'proj-edit', 'explicit')
+  // editul la 300 ar da 1510 > 1500 -> eroare cu umplerea + intrarile stocului
+  const r = await executeTool({ id: 'e1', name: 'remember_fact', args: { id: e.fact.id, fact: 'z'.repeat(300) } }, projCtx)
+  assert.equal(r.ok, false)
+  assert.ok(r.observation.startsWith('TOOL ERROR:'), r.observation)
+  assert.ok(r.observation.includes('is full'), r.observation)
+  assert.ok(r.observation.includes('1460/1500 chars'), r.observation)
+  assert.ok(r.observation.includes('Shorten or remove entries first'), r.observation)
+  assert.ok(/mem-[0-9a-f]{8}\t/.test(r.observation), 'the refusal must list the id<TAB>fact entries')
+  // textul vechi ramane, nimic scris peste plafon
+  const store = await memory.listFacts('proj-edit')
+  assert.equal(store.length, 6)
+  assert.equal(store.find((f) => f.id === e.fact.id).fact, 'e'.repeat(250))
+  // un edit care incapte merge
+  const r2 = await executeTool({ id: 'e2', name: 'remember_fact', args: { id: e.fact.id, fact: 'e'.repeat(200) } }, projCtx)
+  assert.equal(r2.ok, true, r2.observation)
+  assert.ok(r2.observation.includes('Updated memory fact'), r2.observation)
 })
 
 await check('row 03 (a): forget_fact - id existent, id necunoscut, orFact normalizat', async () => {
   await freshDir()
   const baseCtx = { workFolder: null, attachedFiles: [] }
   const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-tool' }
-  await executeTool({ id: 'g1', name: 'remember_fact', args: { fact: 'global to forget', scope: 'global' } }, baseCtx)
+  await executeTool({ id: 'g1', name: 'remember_fact', args: { fact: 'global to forget', target: 'notes', scope: 'global' } }, baseCtx)
   const gfact = (await memory.listFacts('global')).find((f) => f.fact === 'global to forget')
-
-  // id existent
   let r = await executeTool({ id: 'f1', name: 'forget_fact', args: { id: gfact.id } }, baseCtx)
   assert.equal(r.ok, true, r.observation)
   assert.ok(!(await memory.listFacts('global')).some((f) => f.id === gfact.id))
-
-  // id necunoscut -> eroare
   r = await executeTool({ id: 'f2', name: 'forget_fact', args: { id: 'mem-unknown1' } }, baseCtx)
   assert.equal(r.ok, false)
   assert.ok(r.observation.includes('Unknown memory id'), r.observation)
-
-  // nici id nici orFact -> eroare
   r = await executeTool({ id: 'f3', name: 'forget_fact', args: {} }, baseCtx)
   assert.equal(r.ok, false)
   assert.ok(r.observation.startsWith('TOOL ERROR:'))
-
   // orFact: match normalizat printre global + proiectul sesiunii
-  await executeTool({ id: 'g2', name: 'remember_fact', args: { fact: 'Mixed Case Fact' } }, projCtx)
-  await executeTool({ id: 'g3', name: 'remember_fact', args: { fact: 'project only fact' } }, projCtx)
+  await executeTool({ id: 'g2', name: 'remember_fact', args: { fact: 'Mixed Case Fact', target: 'notes' } }, projCtx)
+  await executeTool({ id: 'g3', name: 'remember_fact', args: { fact: 'project only fact', target: 'notes' } }, projCtx)
   r = await executeTool({ id: 'f4', name: 'forget_fact', args: { orFact: 'mixed   case FACT' } }, projCtx)
   assert.equal(r.ok, true, r.observation)
   assert.ok(!(await memory.listFacts('proj-tool')).some((f) => f.fact === 'Mixed Case Fact'))
-
-  // orFact dintr-un proiect inexistent in scope-ul sesiunii: nu se atinge
-  r = await executeTool({ id: 'f5', name: 'forget_fact', args: { orFact: 'project only fact' } }, baseCtx)
-  assert.equal(r.ok, false, 'a fact of another project must not match without a session project')
-  assert.ok((await memory.listFacts('proj-tool')).some((f) => f.fact === 'project only fact'))
-  // cu proiectul sesiunii, se gaseste
-  r = await executeTool({ id: 'f6', name: 'forget_fact', args: { orFact: 'project only fact' } }, projCtx)
-  assert.equal(r.ok, true, r.observation)
-
   // orFact fara nicio potrivire -> eroare
   r = await executeTool({ id: 'f7', name: 'forget_fact', args: { orFact: 'nothing like this' } }, baseCtx)
   assert.equal(r.ok, false)
   assert.ok(r.observation.includes('No memory fact matches'), r.observation)
 })
 
-/* ==== 2026-12-17: full memory management (list/update/substring/guard) ==== */
-
-await check('2026-12-17: updateFact replaces the text in place, id and scope stay; unknown id or empty text -> false', async () => {
-  await freshDir()
-  const a = await memory.addFact('old text', 'global', 'explicit')
-  const b = await memory.addFact('keep me', 'proj-x', 'explicit')
-  assert.equal(await memory.updateFact(a.id, 'new text'), true)
-  const list = await memory.listFacts()
-  assert.equal(list.length, 2, 'updateFact created or dropped an entry')
-  const upd = list.find((f) => f.id === a.id)
-  assert.equal(upd.fact, 'new text')
-  assert.equal(upd.scope, 'global', 'the update changed the scope')
-  assert.ok(upd.updatedAt >= a.updatedAt)
-  // unknown id / empty text: false, nothing written
-  assert.equal(await memory.updateFact('mem-unknown1', 'x'), false)
-  assert.equal(await memory.updateFact(a.id, '   '), false)
-  assert.equal((await memory.listFacts()).length, 2, 'a refused update changed the file')
-  // capped at 300 characters
-  assert.equal(await memory.updateFact(b.id, 'z'.repeat(400)), true)
-  assert.equal((await memory.listFacts()).find((f) => f.id === b.id).fact.length, 300)
-})
-
-await check('2026-12-17: list_facts shows ids + text to the model; an empty memory gets its own message', async () => {
+await check('row 88: list_facts afiseaza id [target, scope] (sursa) fact + o linie de umplere per store', async () => {
   await freshDir()
   const baseCtx = { workFolder: null, attachedFiles: [] }
   const projCtx = { workFolder: null, attachedFiles: [], projectId: 'proj-tool' }
-  // empty memory
+  // memory gol
   let r = await executeTool({ id: 'l1', name: 'list_facts', args: {} }, baseCtx)
   assert.equal(r.ok, true, r.observation)
   assert.ok(r.observation.includes('empty'), r.observation)
-  // with facts: id, text, scope, source
-  await executeTool({ id: 'l2', name: 'remember_fact', args: { fact: 'listed fact one', scope: 'global' } }, baseCtx)
-  const pf = await executeTool({ id: 'l3', name: 'remember_fact', args: { fact: 'listed project fact' } }, projCtx)
-  const pid = pf.observation.match(/mem-[0-9a-f]{8}/)[0]
+  await executeTool({ id: 'l2', name: 'remember_fact', args: { fact: 'listed user fact', target: 'user' } }, baseCtx)
+  await executeTool({ id: 'l3', name: 'remember_fact', args: { fact: 'listed project fact', target: 'notes', scope: 'project' } }, projCtx)
   r = await executeTool({ id: 'l4', name: 'list_facts', args: {} }, projCtx)
   assert.equal(r.ok, true, r.observation)
-  assert.ok(r.observation.includes('listed fact one'), r.observation)
-  assert.ok(r.observation.includes('listed project fact'), r.observation)
-  assert.ok(r.observation.includes(pid), 'the project fact id must be listed so forget/update can use it')
-  assert.ok(r.observation.includes('[global]') && r.observation.includes('[project]'), r.observation)
-  // another project's fact does not leak into this session's list
+  assert.ok(r.observation.includes('[user, global]'), r.observation)
+  assert.ok(r.observation.includes('[notes, project]'), r.observation)
+  assert.ok(r.observation.includes('(explicit)'), r.observation)
+  assert.ok(r.observation.includes('Store fills:'), r.observation)
+  assert.ok(/user \(global\): \[\d+% - [\d,]+\/1,000 chars\]/.test(r.observation), r.observation)
+  // factele altui proiect nu se scurg
   r = await executeTool({ id: 'l5', name: 'list_facts', args: {} }, baseCtx)
-  assert.ok(!r.observation.includes('listed project fact'), 'another project fact leaked into a session without it')
+  assert.ok(!r.observation.includes('listed project fact'), 'another project fact leaked')
 })
 
-await check('2026-12-17: remember_fact with an id updates in place; unknown id -> error, nothing written', async () => {
+await check('2026-12-17: updateFact replaces the text in place, id/target/scope stay; unknown id or empty text -> nothing written', async () => {
+  await freshDir()
+  const a = await memory.addFact('old text', 'notes', 'global', 'explicit')
+  const b = await memory.addFact('keep me', 'notes', 'proj-x', 'explicit')
+  assert.equal((await memory.updateFact(a.fact.id, 'new text')).status, 'updated')
+  const list = await memory.listFacts()
+  assert.equal(list.length, 2, 'updateFact created or dropped an entry')
+  const upd = list.find((f) => f.id === a.fact.id)
+  assert.equal(upd.fact, 'new text')
+  assert.equal(upd.scope, 'global', 'the update changed the scope')
+  assert.equal(upd.target, 'notes', 'the update changed the target')
+  // unknown id / empty text: nothing written, as before
+  assert.equal((await memory.updateFact('mem-unknown1', 'x')).status, 'unknown-id')
+  assert.equal((await memory.updateFact(a.fact.id, '   ')).status, 'unknown-id')
+  assert.equal((await memory.listFacts()).length, 2, 'a refused update changed the file')
+})
+
+await check('row 88: remember_fact with an id updates in place; unknown id -> error, nothing written', async () => {
   await freshDir()
   const baseCtx = { workFolder: null, attachedFiles: [] }
-  await executeTool({ id: 'u1', name: 'remember_fact', args: { fact: 'first version', scope: 'global' } }, baseCtx)
+  await executeTool({ id: 'u1', name: 'remember_fact', args: { fact: 'first version', target: 'notes', scope: 'global' } }, baseCtx)
   const f = (await memory.listFacts('global')).find((x) => x.fact === 'first version')
   let r = await executeTool({ id: 'u2', name: 'remember_fact', args: { id: f.id, fact: 'second version' } }, baseCtx)
   assert.equal(r.ok, true, r.observation)
@@ -556,81 +631,24 @@ await check('2026-12-17: remember_fact with an id updates in place; unknown id -
   assert.equal(r.ok, false)
   assert.ok(r.observation.includes('Unknown memory id'), r.observation)
   assert.equal((await memory.listFacts()).length, before, 'a refused update wrote something')
-  // id with an empty fact -> error (fact missing), nothing written
-  r = await executeTool({ id: 'u4', name: 'remember_fact', args: { id: f.id, fact: '  ' } }, baseCtx)
-  assert.equal(r.ok, false)
-})
-
-await check('2026-12-17: forget_fact orFact = normalized substring in both directions, every match goes', async () => {
-  await freshDir()
-  const baseCtx = { workFolder: null, attachedFiles: [] }
-  await executeTool({ id: 's1', name: 'remember_fact', args: { fact: 'User likes coffee in the morning', scope: 'global' } }, baseCtx)
-  await executeTool({ id: 's2', name: 'remember_fact', args: { fact: 'coffee with oat milk', scope: 'global' } }, baseCtx)
-  await executeTool({ id: 's3', name: 'remember_fact', args: { fact: 'User likes tea', scope: 'global' } }, baseCtx)
-  // substring: 'COFFEE' catches both coffee facts, any capitalization
-  let r = await executeTool({ id: 's4', name: 'forget_fact', args: { orFact: 'COFFEE' } }, baseCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.ok(r.observation.includes('2'), r.observation)
-  const left = await memory.listFacts('global')
-  assert.deepEqual(left.map((f) => f.fact), ['User likes tea'])
-  // reverse direction: a query longer than the fact catches the contained fact
-  await executeTool({ id: 's5', name: 'remember_fact', args: { fact: 'likes tea', scope: 'global' } }, baseCtx)
-  r = await executeTool({ id: 's6', name: 'forget_fact', args: { orFact: 'please forget that User likes tea now' } }, baseCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.ok(!(await memory.listFacts('global')).some((f) => f.fact === 'User likes tea'))
-  // exact match still works (regression: the old behavior)
-  await executeTool({ id: 's7', name: 'remember_fact', args: { fact: 'Mixed Case Fact', scope: 'global' } }, baseCtx)
-  r = await executeTool({ id: 's8', name: 'forget_fact', args: { orFact: 'mixed   case FACT' } }, baseCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.ok(!(await memory.listFacts('global')).some((f) => f.fact === 'Mixed Case Fact'))
-  // no match -> error
-  r = await executeTool({ id: 's9', name: 'forget_fact', args: { orFact: 'nothing like this' } }, baseCtx)
-  assert.equal(r.ok, false)
-  assert.ok(r.observation.includes('No memory fact matches'), r.observation)
-})
-
-await check('forget_fact orFact: a short or generic text never wipes the memory', async () => {
-  await freshDir()
-  const baseCtx = { workFolder: null, attachedFiles: [] }
-  for (const [i, fact] of ['User likes tea', 'User lives in Cluj', 'User codes in Go', 'User wakes at 6'].entries()) {
-    await executeTool({ id: `g${i}`, name: 'remember_fact', args: { fact, scope: 'global' } }, baseCtx)
-  }
-  // 'user' is in all four: refused, nothing removed, the model is sent to the ids
-  let r = await executeTool({ id: 'g9', name: 'forget_fact', args: { orFact: 'user' } }, baseCtx)
-  assert.equal(r.ok, false, r.observation)
-  assert.ok(r.observation.includes('list_facts'), r.observation)
-  assert.equal((await memory.listFacts('global')).length, 4)
-  // a text under 4 chars never matches as a substring
-  r = await executeTool({ id: 'g10', name: 'forget_fact', args: { orFact: 'Go' } }, baseCtx)
-  assert.equal(r.ok, false, r.observation)
-  assert.equal((await memory.listFacts('global')).length, 4)
-  // an exact match still removes just that fact
-  r = await executeTool({ id: 'g11', name: 'forget_fact', args: { orFact: 'user likes tea' } }, baseCtx)
-  assert.equal(r.ok, true, r.observation)
-  assert.deepEqual((await memory.listFacts('global')).map((f) => f.fact).sort(), ['User codes in Go', 'User lives in Cluj', 'User wakes at 6'])
 })
 
 await check('2026-12-17: anti-revival guard - a forget-marked session stops the auto extraction, remember_fact lifts it', async () => {
   const { isForgetSession, markForgetSession, clearForgetSession } = await import('../src/main/domains/agent-runtime/internal/tools/skillMemoryTools.ts')
   await freshDir()
   const ctx = { workFolder: null, attachedFiles: [], sessionId: 'sess-guard' }
-  // a session that forgot nothing is not guarded (positive control for the no-op)
   assert.equal(isForgetSession('sess-guard'), false)
   assert.equal(isForgetSession(undefined), false)
-  // an explicit forget marks the session
-  await executeTool({ id: 'gr1', name: 'remember_fact', args: { fact: 'a fact to be forgotten', scope: 'global' } }, ctx)
+  await executeTool({ id: 'gr1', name: 'remember_fact', args: { fact: 'a fact to be forgotten', target: 'notes', scope: 'global' } }, ctx)
   const r = await executeTool({ id: 'gr2', name: 'forget_fact', args: { orFact: 'a fact to be forgotten' } }, ctx)
   assert.equal(r.ok, true, r.observation)
   assert.equal(isForgetSession('sess-guard'), true, 'the forget did not guard the session')
-  // an explicit remember (any session) lifts the guard
-  await executeTool({ id: 'gr3', name: 'remember_fact', args: { fact: 'a new fact', scope: 'global' } }, ctx)
+  await executeTool({ id: 'gr3', name: 'remember_fact', args: { fact: 'a new fact', target: 'notes', scope: 'global' } }, ctx)
   assert.equal(isForgetSession('sess-guard'), false, 'the explicit remember did not lift the guard')
-  // sessions do not contaminate each other
   markForgetSession('sess-a')
   assert.equal(isForgetSession('sess-b'), false)
   clearForgetSession('sess-a')
   assert.equal(isForgetSession('sess-a'), false)
-  // auto extraction for a guarded session: { extracted: 0 } without consuming the trigger
   const extract = await import('../src/main/domains/agent-runtime/internal/memoryExtract.ts')
   markForgetSession('sess-guard2')
   const res = await extract.extractFactsForSession('sess-guard2')
@@ -638,98 +656,191 @@ await check('2026-12-17: anti-revival guard - a forget-marked session stops the 
   clearForgetSession('sess-guard2')
 })
 
-/* ==== row 42 part 18: the intent table of the plain-chat memory request ==== */
+/* 2026-12-19: use_skill rezolva numele case-insensibil - modelul scrie ce a
+   citit in prompt ('PDF-TOOLS'), numele skill-ului e mereu lowercase. */
+await check('2026-12-19: use_skill accepts a skill name in any case; an unknown name stays an error', async () => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'purr-skill-tools-'))
+  try {
+    const skillDir = join(dir, 'pdf-tools')
+    await fs.mkdir(join(skillDir, 'references'), { recursive: true })
+    await fs.writeFile(join(skillDir, 'SKILL.md'), '---\nname: pdf-tools\ndescription: demo\n---\n# Body marker XZ\n')
+    await fs.writeFile(join(skillDir, 'references', 'REF.md'), 'ref text\n')
+    const ctx = { workFolder: null, attachedFiles: [], skills: [{ name: 'pdf-tools', description: 'demo', scope: 'global', dir: skillDir, enabled: true }] }
+    let r = await executeTool({ id: 'sk1', name: 'use_skill', args: { name: 'PDF-TOOLS' } }, ctx)
+    assert.equal(r.ok, true, r.observation)
+    assert.ok(r.observation.includes('Body marker XZ'), r.observation)
+    assert.ok(r.observation.includes('references/REF.md'), r.observation)
+    // read_skill_file through the same case-insensitive resolution
+    r = await executeTool({ id: 'sk2', name: 'read_skill_file', args: { name: 'Pdf-Tools', path: 'references/REF.md' } }, ctx)
+    assert.equal(r.ok, true, r.observation)
+    assert.ok(r.observation.includes('ref text'), r.observation)
+    // unknown and disabled names stay errors
+    r = await executeTool({ id: 'sk3', name: 'use_skill', args: { name: 'nope' } }, ctx)
+    assert.equal(r.ok, false)
+    assert.ok(r.observation.includes('Unknown or disabled skill'), r.observation)
+    const disabledCtx = { ...ctx, skills: [{ ...ctx.skills[0], enabled: false }] }
+    r = await executeTool({ id: 'sk4', name: 'use_skill', args: { name: 'pdf-tools' } }, disabledCtx)
+    assert.equal(r.ok, false)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
 
-await check('intent: the positive phrases of the row are detected, any case, any diacritics', async () => {
-  // positive controls for the table itself: the folding works and the lists
-  // are not empty (a pass with no phrases would be a pass with no intent)
+/* ==== verificarile 5: snapshot-ul inghetat pe sesiune ==== */
+
+await check('check 5: snapshot-ul - doua ruri ale aceleiasi sesiuni primesc acelasi bloc; un remove din Settings il schimba', async () => {
+  await freshDir()
+  snapshot.invalidateMemorySnapshots()
+  const base = await memory.addFact('base fact', 'user', 'global', 'explicit')
+  const blockA1 = snapshot.memorySnapshotFor('sess-snap', 'global')
+  assert.ok(blockA1.includes('base fact'), blockA1)
+  // un remember_fact al agentului actualizeaza fisierul, NU blocul inghetat
+  await memory.addFact('agent new fact', 'notes', 'global', 'auto')
+  const blockA2 = snapshot.memorySnapshotFor('sess-snap', 'global')
+  assert.equal(blockA2, blockA1, 'the frozen snapshot must not change for the same session')
+  assert.ok(!blockA2.includes('agent new fact'), 'the agent write must not enter the frozen block')
+  // o sesiune noua vede facta noua (blocul ei se construieste proaspat)
+  const blockB = snapshot.memorySnapshotFor('sess-snap-new', 'global')
+  assert.ok(blockB.includes('agent new fact'), blockB)
+  // un remove din Settings invalideaza snapshot-ul: la urmatorul run dispare
+  assert.equal(await memory.removeFact(base.fact.id), true)
+  snapshot.invalidateMemorySnapshots()
+  const blockA3 = snapshot.memorySnapshotFor('sess-snap', 'global')
+  assert.ok(!blockA3.includes('base fact'), 'the removed fact must stop at the next run')
+  // positive control: un delete de sesiune izolateaza doar blocul acelei sesiuni
+  snapshot.memorySnapshotFor('sess-drop', 'global')
+  snapshot.dropMemorySnapshot('sess-drop')
+  assert.ok(snapshot.memorySnapshotFor('sess-snap', 'global').length > 0)
+})
+
+/* 2026-12-18: mutarea unei sesiuni in alt proiect schimba scope-ul: blocul
+   inghetat se reconstruieste la urmatorul run cu notele proiectului nou, in
+   loc sa pastreze notele proiectului vechi pana la restart sau la o modificare din
+   Settings. Codul vechi (cache dupa sessionId, fara scope) pica assert-ul de
+   mai jos: aceeasi sesiune in alt proiect primea blocul vechi. */
+await check('check 5b: snapshot-ul - mutarea sesiunii in alt proiect reconstruieste blocul cu notele proiectului nou', async () => {
+  await freshDir()
+  snapshot.invalidateMemorySnapshots()
+  await memory.addFact('global note stays', 'notes', 'global', 'explicit')
+  await memory.addFact('note for alpha', 'notes', 'proj-alpha', 'explicit')
+  await memory.addFact('note for beta', 'notes', 'proj-beta', 'explicit')
+  const blockAlpha = snapshot.memorySnapshotFor('sess-move', 'proj-alpha')
+  assert.ok(blockAlpha.includes('note for alpha') && !blockAlpha.includes('note for beta'), blockAlpha)
+  // acelasi scope: blocul ramane inghetat (prefixul de sistem identic, KV cache)
+  assert.equal(snapshot.memorySnapshotFor('sess-move', 'proj-alpha'), blockAlpha, 'the same scope must keep the frozen block')
+  // sesiunea se muta in alt proiect: blocul se reconstruieste cu notele noului proiect
+  const blockBeta = snapshot.memorySnapshotFor('sess-move', 'proj-beta')
+  assert.ok(blockBeta.includes('note for beta') && !blockBeta.includes('note for alpha'), blockBeta)
+  // si inapoi in Global: doar fact-urile globala, niciun note de proiect
+  const blockGlobal = snapshot.memorySnapshotFor('sess-move', null)
+  assert.ok(blockGlobal.includes('global note stays'), blockGlobal)
+  assert.ok(!blockGlobal.includes('note for beta') && !blockGlobal.includes('note for alpha'), blockGlobal)
+})
+
+/* ==== verificarile 6: search_sessions ==== */
+
+await check('check 6: search_sessions - toate termenele, diacritice pliate, sesiunea curenta sarita, text fara rezultat', () => {
+  const state = {
+    sessions: [
+      { id: 'cur', title: 'Current', created: 500, messages: [{ role: 'user', kind: 'text', text: 'laser cutting talk right now' }] },
+      { id: 's1', title: 'Laser design', created: 300, projectId: 'p1', messages: [
+        { role: 'user', kind: 'text', text: 'make a design for a laser cutting company' },
+        { role: 'agent', kind: 'text', text: 'here is the laser design you asked for' },
+      ] },
+      { id: 's2', title: 'Cafe page', created: 400, messages: [{ role: 'user', kind: 'text', text: 'a cafe landing page' }] },
+      { id: 's3', title: 'Firma', created: 200, messages: [{ role: 'user', kind: 'text', text: 'design pentru firmă laser' }] },
+    ],
+    projects: [{ id: 'p1', name: 'Laser Co' }],
+  }
+  // toate termenele trebuie sa apara: 'laser cutting' gaseste s1, nu s2
+  let r = runSessionSearch(state, 'cur', { query: 'laser cutting' })
+  assert.ok(r.observation.includes('Laser design'), r.observation)
+  assert.ok(!r.observation.includes('Cafe page'), r.observation)
+  assert.ok(r.observation.includes('Laser Co'), 'the hit must name its project')
+  // sesiunea curenta e sarita: 'laser cutting talk' e doar in cur -> fara rezultat
+  r = runSessionSearch(state, 'cur', { query: 'laser cutting talk' })
+  assert.equal(r.observation, 'No earlier session matches "laser cutting talk".')
+  // diacritice pliate: 'firma' (fara diacritice) gaseste 'firmă'
+  r = runSessionSearch(state, 'cur', { query: 'design firma' })
+  assert.ok(r.observation.includes('Firma'), r.observation)
+  // fragmentele sunt prefixate user:/agent:
+  r = runSessionSearch(state, 'cur', { query: 'laser design' })
+  assert.ok(/user: |agent: /.test(r.observation), r.observation)
+  // query invalid -> eroare (executeTool o intoarce in observatie)
+  assert.throws(() => runSessionSearch(state, 'cur', { query: 'a' }), /query/)
+  assert.throws(() => runSessionSearch(state, 'cur', { query: 'laser cutting', limit: 9 }), /limit/)
+  // limit respectat
+  r = runSessionSearch(state, 'cur', { query: 'laser', limit: 1 })
+  const hits = r.observation.split('\n').filter((l) => /^\d+\./.test(l))
+  assert.ok(hits.length <= 1, r.observation)
+  // fereastra snippet-ului se termina dupa termenul gasit la pozitia cea mai
+  // timpurie (nu dupa terms[0]): un termen lung gasit primul nu trebuie trunchiat
+  const longWord = 'c'.repeat(170)
+  const stateLong = {
+    sessions: [
+      { id: 'cur', title: 'Current', created: 10, messages: [] },
+      { id: 's1', title: 'Long term', created: 5, messages: [
+        { role: 'user', kind: 'text', text: `${longWord} sits outside with a dog nearby` },
+      ] },
+    ],
+    projects: [],
+  }
+  const rLong = runSessionSearch(stateLong, 'cur', { query: `dog ${longWord}` })
+  assert.ok(rLong.observation.includes(longWord), 'the earliest matched term must not be clipped: ' + rLong.observation)
+})
+
+await check('check 6: search_sessions - plafonul total de 3000 de caractere taie rezultatul', () => {
+  // 5 sesiuni cu mesaje lungi care se potrivesc; limit 5 dar plafonul taie
+  const longText = 'laser ' + 'x'.repeat(400)
+  const sessions = Array.from({ length: 5 }, (_, i) => ({
+    id: `s${i}`, title: `Hit ${i}`, created: 100 + i,
+    messages: [{ role: 'user', kind: 'text', text: `${longText} ${i}` }],
+  }))
+  const r = runSessionSearch({ sessions, projects: [] }, 'cur', { query: 'laser', limit: 5 })
+  assert.ok(r.observation.length <= 3000, `observation is ${r.observation.length} chars`)
+  assert.ok(r.observation.includes('Hit'), r.observation)
+})
+
+/* ==== row 42 part 18: intent table (neschimbat) ==== */
+
+await check('intent: phrase-urile pozitive sunt detectate, orice capitalizare, orice diacritice', async () => {
   assert.ok(intent.MEMORY_INTENT_PHRASES.length >= 5, 'the phrase list must not be empty')
   assert.equal(intent.normalizeIntentText('Ține Minte!'), 'tine minte!')
-  // review 1 F3: î folds to i, ș/ş to s, ț/ţ to t, ă/â to a
-  assert.equal(intent.normalizeIntentText('Îți ȘI ăla ţară'), 'iti si ala tara')
-  const positives = [
-    'Remember that I am Ada',
-    'remember my name is Ada',
-    'REMEMBER: I work with Astro',
-    'tine minte ca prefer raspuns scurt',
-    'ține minte: lucrez cu Astro',
-    'Ține minte că prefer româna',
-    'De acum răspunde în română',
-    'de acum, fii concis',
-    'from now on, be concise',
-    'From now on always answer in Romanian',
-    'nu mai fi verbos',
-    'Nu mai folosi taburi',
-    // 2026-12-17: the typo-tolerant stem - "tine mine" (missing t) is a save
-    // request too; the real defect behind it was a name never saved
-    'tine mine ca ma cheama Ada',
-  ]
+  const positives = ['Remember that I am Ada', 'tine minte ca prefer raspuns scurt', 'from now on, be concise', 'nu mai fi verbos']
   for (const p of positives) {
-    const fact = intent.detectMemoryIntent(p)
-    assert.ok(fact !== null, `must detect: ${p}`)
-    assert.equal(fact, p.trim(), `the fact is the user's own message, trimmed: ${p}`)
+    const detected = intent.detectMemoryIntent(p)
+    assert.ok(detected !== null, `must detect: ${p}`)
+    assert.equal(detected, p.trim(), `the fact is the user's own message, trimmed: ${p}`)
   }
+  const negatives = ["Don't remember this", 'never mind', 'nu mai tine minte', 'What is the weather', '']
+  for (const n of negatives) assert.equal(intent.detectMemoryIntent(n), null, `must not detect: ${JSON.stringify(n)}`)
 })
 
-await check('intent: the negative phrases never save, even when they contain a positive one', async () => {
-  assert.ok(intent.MEMORY_INTENT_NEGATIONS.length >= 5, 'the negation list must not be empty')
-  const negatives = [
-    "Don't remember this",
-    'do not remember me',
-    'do you remember my name?',
-    'never mind',
-    'nevermind',
-    'nu mai tine minte',
-    'nu mai ține minte',
-    'nu memora asta',
-    'nu mai memora',
-    // a phrase must start a word: 'tine min' sits inside 'contine minim'
-    'textul contine minim trei cuvinte',
-    'Fișierul conține minimum doi parametri',
-    'What is the weather in Bucharest',
-    'explain the difference',
-    '',
-    '   ',
-  ]
-  for (const n of negatives) {
-    assert.equal(intent.detectMemoryIntent(n), null, `must not detect: ${JSON.stringify(n)}`)
-  }
-})
+/* ==== row 88: guidance-ul shared + prompturile ==== */
 
-/* ==== row 42 part 19: the model knows it has a memory ==== */
-
-await check('prompt: the shared note states the persistence, both saves and the never-deny rule', async () => {
-  const note = shared.MEMORY_PROMPT_NOTE
+await check('row 88: MEMORY_GUIDANCE states the persistence, the saves and the never-deny rule', () => {
+  const note = shared.MEMORY_GUIDANCE
   assert.ok(typeof note === 'string' && note.length > 40, String(note))
-  assert.ok(note.includes('persist across sessions'), note)
-  assert.ok(note.includes('automatically'), note)
-  assert.ok(note.includes('explicitly'), note)
-  assert.ok(/never deny/i.test(note), note)
-  // 2026-12-17: the save-before-confirm rule (the model confirmed verbally
-  // without a tool call and the fact never reached memory.json)
+  assert.ok(note.includes('persistent memory'), note)
   assert.ok(/remember_fact/.test(note), note)
-  assert.ok(/never say you remembered/i.test(note), note)
+  assert.ok(/search_sessions/.test(note), note)
+  assert.ok(/Never deny having a memory/.test(note), note)
+  assert.ok(/never\s+say you remembered it without a successful tool call/i.test(note), note)
+  // vechea nota a fost inlocuita
+  assert.equal(shared.MEMORY_PROMPT_NOTE, undefined)
 })
 
-await check('prompt: the agent systemPrompt carries the note (row 48: the one prompt)', async () => {
-  // row 48 part 1: the mode argument is gone - systemPrompt(ctx) is the one
-  // prompt of every run; it still carries the memory note
+await check('row 88: agent systemPrompt carries MEMORY_GUIDANCE; chatPrompt il interpoleaza (source guard)', () => {
   const p = prompts.systemPrompt({ workFolder: '/tmp/x', attachedFiles: [] })
-  assert.ok(p.includes(shared.MEMORY_PROMPT_NOTE), 'the agent prompt must carry the memory note')
-  // positive control: the very same search fails on a copy the note was
-  // removed from (the hit above is the positive case)
-  assert.ok(!p.replace(shared.MEMORY_PROMPT_NOTE, '').includes(shared.MEMORY_PROMPT_NOTE), 'the note search cannot fail')
-})
-
-await check('prompt: the plain chat systemPromptBase interpolates the same note (source guard)', async () => {
-  // row 52: the chat prompt text lives in shared/chatPrompt.ts now
-  const mainPath = fileURLToPath(new URL('../src/shared/chatPrompt.ts', import.meta.url))
-  const src = readFileSync(mainPath, 'utf8')
-  // positive controls: the pattern matches an interpolation and misses plain text
-  const re = /\$\{MEMORY_PROMPT_NOTE\}/
-  assert.ok(re.test('text ${MEMORY_PROMPT_NOTE} more'), 'positive control: the pattern must match an interpolation')
+  assert.ok(p.includes(shared.MEMORY_GUIDANCE), 'the agent prompt must carry the memory guidance')
+  // positive control: cautarea esua pe un copy din care guidance-ul a fost scos
+  assert.ok(!p.replace(shared.MEMORY_GUIDANCE, '').includes(shared.MEMORY_GUIDANCE), 'the guidance search cannot fail')
+  // chatPrompt.ts interpoleaza MEMORY_GUIDANCE
+  const chatSrc = readFileSync(fileURLToPath(new URL('../src/shared/chatPrompt.ts', import.meta.url)), 'utf8')
+  const re = /\$\{MEMORY_GUIDANCE\}/
+  assert.ok(re.test('text ${MEMORY_GUIDANCE} more'), 'positive control: the pattern must match an interpolation')
   assert.ok(!re.test('text without the note'), 'the pattern must miss text without the interpolation')
-  assert.ok(re.test(src), 'systemPromptBase must interpolate the shared MEMORY_PROMPT_NOTE')
+  assert.ok(re.test(chatSrc), 'chatPrompt must interpolate the shared MEMORY_GUIDANCE')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

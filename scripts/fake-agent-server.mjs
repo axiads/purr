@@ -48,6 +48,9 @@
 //   system message is the extraction prompt answers a [[MEMUI:<marker>]]-
 //   keyed fixture (empty array without a marker) and counts at GET
 //   /extract-count, so verify-runtime can observe the triggers.
+// Row 88 addition (V-memory-3): agent-search-vmem3 (one search_sessions call,
+//   then an answer echoing the observation, so the check reads from the run
+//   card which earlier session the search found).
 // Row 08 additions (§2.5 items 3-4): the scenario marker comes from the
 //   CURRENT prompt (the last user message that does not start with
 //   `OBSERVATION from`) and the turns count as the assistant messages AFTER
@@ -178,10 +181,23 @@ function decide(messages) {
   // extraction prompt as the system message; the marker in the conversation
   // keys the fixture, no marker answers an empty array
   const sysText = msgs.filter((m) => m.role === 'system').map((m) => String(m.content ?? '')).join('\n');
-  if (sysText.includes('JSON array of operations')) {
+  if (sysText.includes('Reply with a JSON array and nothing else')) {
     extractCount += 1;
     const marker = (prompt.match(/\[\[MEMUI:([A-Za-z0-9]+)\]\]/) ?? [])[1];
-    const facts = marker ? [`auto fact for ${marker}`, `second auto fact for ${marker}`] : [];
+    if (!marker) return '```json\n[]\n```';
+    // row 88: grounded add-only. A marker that is a conversation line
+    // reference (U1, A2) answers with a fact pointing at that line, so the
+    // grounding check can tell a valid from (U1) from an invalid one (A1).
+    if (/^[UA]\d+$/.test(marker)) {
+      const fact = { target: 'notes', fact: `grounded fact for ${marker}`, from: marker };
+      return '```json\n' + JSON.stringify([fact]) + '\n```';
+    }
+    // the labelled markers (V5-V7): two facts, both grounded in the first user
+    // line (U1) so they survive regardless of how many user lines there are
+    const facts = [
+      { target: 'notes', fact: `auto fact for ${marker}`, from: 'U1' },
+      { target: 'notes', fact: `second auto fact for ${marker}`, from: 'U1' },
+    ];
     return '```json\n' + JSON.stringify(facts) + '\n```';
   }
 
@@ -194,20 +210,27 @@ function decide(messages) {
 
   if (prompt.includes('agent-remember')) {
     // row 03 V5: one remember_fact call, then the answer
-    if (assistantTurns === 0) return '```json\n{"tool": "remember_fact", "args": {"fact": "the user prefers terse answers", "scope": "global"}}\n```';
+    if (assistantTurns === 0) return '```json\n{"tool": "remember_fact", "args": {"fact": "the user prefers terse answers", "scope": "global", "target": "user"}}\n```';
     return JSON.stringify({ answer: 'Done. I remembered your preference.' });
   }
   if (prompt.includes('agent-forget')) {
     // row 03 V6: remember, forget by id (taken from the observation), remember
     // again, forget by orFact text, then the answer
-    if (assistantTurns === 0) return '{"tool": "remember_fact", "args": {"fact": "the user works on Tuesdays"}}';
+    if (assistantTurns === 0) return '{"tool": "remember_fact", "args": {"fact": "the user works on Tuesdays", "target": "user"}}';
     if (assistantTurns === 1) {
       const m = String(lastObservation?.content ?? '').match(/mem-[0-9a-f]{8}/);
       return JSON.stringify({ tool: 'forget_fact', args: { id: m ? m[0] : 'mem-00000000' } });
     }
-    if (assistantTurns === 2) return '{"tool": "remember_fact", "args": {"fact": "the user likes dark mode"}}';
+    if (assistantTurns === 2) return '{"tool": "remember_fact", "args": {"fact": "the user likes dark mode", "target": "user"}}';
     if (assistantTurns === 3) return JSON.stringify({ tool: 'forget_fact', args: { orFact: 'The user likes dark mode' } });
     return JSON.stringify({ answer: 'Done. I forgot both facts.' });
+  }
+  if (prompt.includes('agent-search-vmem3')) {
+    // row 88 V-memory-3: one search_sessions call, then an answer echoing the
+    // observation so the check can see which earlier session the search found
+    if (assistantTurns === 0) return '{"tool": "search_sessions", "args": {"query": "laser"}}';
+    const obs = String(lastObservation?.content ?? '');
+    return JSON.stringify({ answer: 'Done. Observation: ' + obs.slice(0, 400) });
   }
 
   if (prompt.includes('agent-native-r52')) {

@@ -7,7 +7,7 @@
 import type { ChatChunk, ChatRequest, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ProviderKind, ServerInfoResult } from './providers'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView, UndoResult } from './agent'
 import type { Settings } from '../settings'
-import type { MemoryFact } from '../memory'
+import type { MemoryFact, MemoryTarget } from '../memory'
 import type { SessionCompactResult } from '../summary'
 import type { UpdateStatus } from '../updateCheck'
 import type { ApplyOptimizeResult, CatalogModel, EngineId, LocalModelInfo, ModelSearchResult, ModelSource, OptimizeReport, Recommendation, SetupProbeResult, SetupProgress, SetupTaskResult, TooLargeOption, EngineTuningPreview } from './setup'
@@ -27,6 +27,17 @@ export type { McpServerConfig } from '../settings'
 export type { McpTool, McpToolName, McpRunTool, McpServerStatus } from '../mcp'
 import type { McpServerStatus } from '../mcp'
 export type { MemoryFact } from '../memory'
+
+/** row 88 + 2026-12-18: the outcome of an explicit memory:add. The status
+    tells an added save from a duplicate refresh (silent) and from a refused
+    one (budget full: the chat names the zone and its fill instead of staying
+    silent); the refusal carries the store state, not its entries (those stay
+    main-side: they are the agent's observation payload). */
+export interface MemoryAddOutcome {
+  status: 'added' | 'duplicate' | 'refused' | 'ignored'
+  fact: MemoryFact | null
+  refusal: { target: MemoryTarget; scope: string; used: number; budget: number } | null
+}
 // row 29: the session-summary contract, re-exported here like the rest
 export type { SessionCompactResult, SessionSummary } from '../summary'
 // row 25: the skills contracts, re-exported here like the rest
@@ -278,6 +289,8 @@ export interface PurrApi {
     /** row 48 part 9a: the unified diff text of one file the run changed
         (pre-run backup vs current), for the 'Files changed' row's click */
     runDiff(req: { runId: string; sessionId: string; rel: string }): Promise<{ ok: boolean; diff: string | null; error?: string }>
+    /** owner 2026-12-19: a file the run wrote, as text (the folder-less chat's canvas) */
+    runFile(req: { runId: string; sessionId: string; rel: string }): Promise<{ ok: boolean; text: string | null; error?: string }>
     /** Row 48 part 6: the 'Processes' strip of the right panel */
     processes: {
       list(sessionId: string): Promise<ProcessInfoView[]>
@@ -480,8 +493,12 @@ export interface PurrApi {
     extract(req: { sessionId: string }): Promise<{ extracted: number }>
     /** row 42 part 18: salveaza o fapta la o cerere explicita in chat simplu
         (fara bucla de agent); projectId null (sau inexistent) = global, ca la
-        remember_fact; returneaza intrarea noua sau null (duplicat refresh-uit) */
-    add(req: { fact: string; projectId?: string | null }): Promise<MemoryFact | null>
+        remember_fact; 2026-12-18: returneaza outcome-ul complet (status +
+        intrarea + refuzul cu umplerea), ca rendererul sa poata arata refuzul */
+    add(req: { fact: string; projectId?: string | null }): Promise<MemoryAddOutcome>
+    /** row 89: backup-ul migrarii v1->v2 (existenta + calea completa) pentru
+        notice-ul din Settings; main-ul stie directorul memoriei */
+    backup(): Promise<{ exists: boolean; path: string }>
   },
   /** Sumarul sesiunii (row 29): main-ul citeste sesiunea persistata, poate
       face un singur apel de model si raspunde { summary } | { skipped };

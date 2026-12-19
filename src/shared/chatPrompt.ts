@@ -6,7 +6,7 @@
     and the unit checks use the very same text the app sends.
     Pure: no electron, no DOM, no I/O.
     ============================================================ */
-import { MEMORY_PROMPT_NOTE } from './memory'
+import { MEMORY_GUIDANCE } from './memory'
 
 /** Row 58 part 1 (c): the history shows artifacts only as reference lines
     and long messages may end in the truncation marker; an edit rewrites the
@@ -39,10 +39,10 @@ export const CHART_RULE =
 export function chatSystemPrompt(userPrompt: string): string {
   // row 24 (plan decision 3): the model is told the artifact fence rule; the
   // fence itself is parsed by parseRichBlocks (shared/artifacts)
-  // row 42 part 19: the one shared memory note (the agent prompt carries the
+  // row 88: the one shared memory guidance (the agent prompt carries the
   // same constant through prompts.ts's systemPrompt)
   return [
-    `You are purr, a local assistant running on the user machine. ${userPrompt} Be concise and concrete. Never send data to the cloud. ${MEMORY_PROMPT_NOTE}`,
+    `You are purr, a local assistant running on the user machine. ${userPrompt} Be concise and concrete. Never send data to the cloud. ${MEMORY_GUIDANCE}`,
     // row 52 (agent-quality): tone, refusals and the earlier turns
     'Answer directly and naturally, without filler, needless disclaimers or refusals of ordinary requests; keep using what earlier turns of the conversation said.',
     // row 52: the artifact decision, also when the user did not ask for one

@@ -5,6 +5,42 @@ import { type UndoManifest, undoDir } from './undoPaths'
 
 /* ---------------- row 48 part 9a: the changed-files summary ---------------- */
 
+/** Owner 2026-12-19: the largest file the canvas is handed (the canvas's
+    own artifact cap; a bigger file says so instead of loading). */
+export const RUN_FILE_MAX_BYTES = 512 * 1024
+
+/** Owner 2026-12-19: the current text of one file a run created or edited,
+    for the canvas of a folder-less chat (there is no Explorer or editor
+    there). Only a path the run's own manifest records (create or edit,
+    never a move or a delete), contained in the run root even through
+    symlinks, as text (no NUL byte) and under RUN_FILE_MAX_BYTES. Never
+    throws; the reason comes back in plain words. */
+export async function readRunFile(workFolder: string, runId: string, rel: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  try {
+    const manifest = JSON.parse(await fs.readFile(join(undoDir(workFolder, runId), 'manifest.json'), 'utf8')) as UndoManifest
+    const entries = Array.isArray(manifest?.entries) ? manifest.entries : []
+    const e = [...entries].reverse().find((x) => x && x.op !== 'move' && x.path === rel)
+    if (!e || (e.op !== 'create' && e.op !== 'edit')) return { ok: false, error: 'This run did not write that file.' }
+    if (isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return { ok: false, error: 'This run did not write that file.' }
+    const root = await fs.realpath(resolve(workFolder))
+    let real: string
+    try {
+      real = await fs.realpath(join(root, rel))
+    } catch {
+      return { ok: false, error: 'The file is no longer there.' }
+    }
+    if (real !== root && !real.startsWith(root + sep)) return { ok: false, error: 'This run did not write that file.' }
+    const st = await fs.stat(real)
+    if (!st.isFile()) return { ok: false, error: 'That is not a file.' }
+    if (st.size > RUN_FILE_MAX_BYTES) return { ok: false, error: 'The file is too large for the canvas.' }
+    const text = await fs.readFile(real, 'utf8')
+    if (text.includes('\u0000')) return { ok: false, error: 'The canvas shows text files only.' }
+    return { ok: true, text }
+  } catch {
+    return { ok: false, error: 'The file could not be read.' }
+  }
+}
+
 /** Row 48 part 9a: the unified diff text of one changed file of a run, read
     from the manifest on disk (works after a restart, like undoRun). The
     pre-run backup is the '-' side, the current file the '+' side. null when

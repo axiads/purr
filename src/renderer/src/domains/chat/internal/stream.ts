@@ -18,6 +18,10 @@ export let activeStream: {
   /** row 14: reasoning phase state for the live bubble */
   reasonStart?: number
   reasonClosed?: boolean
+  /** the moment the first content token arrived: the live tok/s is measured
+      from here, not from the request start (the prompt reading is not
+      generation; the same rule the providers and the agent loop use) */
+  firstContentAt?: number
   /** row 23: the live per-answer stats estimate + the streaming render
       throttle (the bubble is re-rendered at most every STREAM_RENDER_MS) */
   live?: MsgStats
@@ -117,14 +121,17 @@ api.engine.onChunk((chunk: ChatChunk) => {
     if (!engine.ttftMs) {
       engine.ttftMs = performance.now() - activeStream.t0
     }
-    // live tok/s estimate (the exact final value comes from stats on done)
-    const elapsed = (performance.now() - activeStream.t0) / 1000
-    if (elapsed > 0.4) engine.speed = activeStream.msg.text.length / 4 / elapsed
+    // live tok/s estimate (the exact final value comes from stats on done):
+    // the decode time starts at the first content token, so a slow prompt
+    // reading does not drag the figure down
+    if (activeStream.firstContentAt === undefined) activeStream.firstContentAt = performance.now()
+    const decodeElapsed = (performance.now() - activeStream.firstContentAt) / 1000
+    if (decodeElapsed > 0.4) engine.speed = activeStream.msg.text.length / 4 / decodeElapsed
     // row 23: the live per-answer estimate + the throttled streaming render
     // (closed fenced blocks as .codebox, the open tail plain, at most every
     // 150 ms); the scroll keeps its own 6-chunk cadence
     activeStream.live = {
-      tokPerSec: elapsed > 0 ? activeStream.msg.text.length / 4 / elapsed : 0,
+      tokPerSec: decodeElapsed > 0.4 ? activeStream.msg.text.length / 4 / decodeElapsed : 0,
       tokens: Math.ceil(activeStream.msg.text.length / 4),
       ttftMs: engine.ttftMs,
     }

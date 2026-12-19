@@ -4,7 +4,7 @@
  * din src/shared/types.ts. sandbox = true in fereastra principala.
  */
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
-import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmLog, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview, ModelDeletePlan, EngineLiveStats } from '../shared/contracts/types'
+import type { ApplyOptimizeResult, CatalogModel, ChatChunk, ChatRequest, EngineId, EngineProbeResult, EndpointStatusMap, EndpointTestResult, ExplorerEntry, ExplorerReadResult, ExplorerSaveResult, FileReadResult, FileInfo, GitChange, InvalidSkill, LocalModelInfo, MemoryAddOutcome, MemoryFact, ModelSearchResult, ModelSource, OptimizeReport, ParsedDocument, PersistedState, Project, ProviderKind, PurrApi, Recommendation, ServerInfoResult, TooLargeOption, SessionCompactResult, Settings, SetupProbeResult, SetupProgress, SetupTaskResult, SkillMeta, ScmDiffMode, ScmLog, ScmResult, ScmStatus, UndoResult, McpServerStatus, EngineTuningPreview, ModelDeletePlan, EngineLiveStats } from '../shared/contracts/types'
 import type { AgentEvent, AgentStartRequest, ProcessInfoView } from '../shared/contracts/agent'
 import type { UpdateStatus } from '../shared/updateCheck'
 
@@ -70,6 +70,7 @@ const api: PurrApi = {
     undo: (req: { runId: string; sessionId: string }) => ipcRenderer.invoke('agent:undo', req) as Promise<UndoResult>,
     // row 48 part 9a: the diff text of one changed file, for the editor tab
     runDiff: (req: { runId: string; sessionId: string; rel: string }) => ipcRenderer.invoke('agent:run-diff', req) as Promise<{ ok: boolean; diff: string | null; error?: string }>,
+    runFile: (req: { runId: string; sessionId: string; rel: string }) => ipcRenderer.invoke('agent:run-file', req) as Promise<{ ok: boolean; text: string | null; error?: string }>,
     // row 48 part 6: the 'Processes' strip of the right panel
     processes: {
       list: (sessionId: string) => ipcRenderer.invoke('agent:processes:list', sessionId) as Promise<ProcessInfoView[]>,
@@ -295,7 +296,9 @@ const api: PurrApi = {
     extract: (req: { sessionId: string }) => ipcRenderer.invoke('memory:extract', req) as Promise<{ extracted: number }>,
     // row 42 part 18: o cerere explicita de a memora, in chat simplu; null cand
     // o intrare echivalenta exista deja (a fost refresh-uit, nu duplicata)
-    add: (req: { fact: string; projectId?: string | null }) => ipcRenderer.invoke('memory:add', req) as Promise<MemoryFact | null>,
+    add: (req: { fact: string; projectId?: string | null }) => ipcRenderer.invoke('memory:add', req) as Promise<MemoryAddOutcome>,
+    // row 89: the v1 migration backup (existence + full path) for the Settings notice
+    backup: () => ipcRenderer.invoke('memory:backup') as Promise<{ exists: boolean; path: string }>,
   },
   session: {
     // row 29: the session-summary channel; main owns the decision and the

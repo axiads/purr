@@ -153,8 +153,12 @@ export function decideTurn(state: TurnState, allowedTools: AllowedToolName[], to
   }
   if (state.finishReason === 'length') {
     // G18 stays first: a turn that ended 'length' without a complete reply
-    // is the token limit's doing, whatever shape the half reply had
-    if (WRITE_ATTEMPT_RE.test(state.text)) {
+    // is the token limit's doing, whatever shape the half reply had. A write
+    // attempt counts in the content OR in a native call the server streamed:
+    // a native write_file / edit_file whose arguments were cut mid-JSON never
+    // reach state.text, so its name is what marks it a cut_write.
+    const nativeWrite = native !== undefined && (native.name === 'write_file' || native.name === 'edit_file')
+    if (WRITE_ATTEMPT_RE.test(state.text) || nativeWrite) {
       return { kind: 'cut_write', message: cutOffMessage({ evalCount: tokens.evalCount, reasoningTokens: state.reasoningTokens ?? tokens.reasoningTokens }) }
     }
     return { kind: 'cut', message: cutMessage({ evalCount: tokens.evalCount, reasoningTokens: state.reasoningTokens ?? tokens.reasoningTokens }) }
@@ -196,10 +200,131 @@ export const FAKE_RESULT_NUDGE =
   'You wrote a tool result yourself, so nothing ran: tools run only when you reply with ONE JSON object {"tool": "<name>", "args": {...}} and nothing else. ' +
   'Send that tool call now, or, if the task is complete, give the final answer.'
 
+/** Owner 2026-12-19: a reply that claims a completed action while no tool
+    call ran is a fabrication ('Done - the file has been renamed from
+    solar.html to solar-new.html.' with nothing renamed): the claim patterns
+    below catch the done-plus-verb and the passive-file forms. */
+// owner 2026-12-19: 'written' stays out of the done+verb form: "Done - the
+// file is written." is a present-tense passive the cut_write test uses as a
+// harmless answer, while the fabrication reads "has been renamed"
+const CLAIM_DONE_RE = /\b(?:done|finished|completed|successful?)\b[^\n]*\b(?:renamed|created|deleted|removed|moved|saved|updated|replaced|copied|appended|executed|ran)\b/i
+const CLAIM_PASSIVE_RE = /\b(?:file|folder|directory|path|document|snippet)\b[^\n]{0,60}\b(?:has been|have been|was|were|is now|now)\s+(?:renamed|created|deleted|removed|moved|written|saved|updated|replaced|copied|appended)\b/i
+
+// owner 2026-12-19: the run answered in Romanian ("Fișierul a fost
+// redenumită cu succes din solar.html în solar-new.html.") with nothing
+// renamed, so the claim forms cover Romanian too: the object plus an
+// auxiliary (a fost / am / ai) plus a past participle of a file operation
+const RO_OBJECT = '(?:fișier\\w*|folder\\w*|director\\w*|cale\\w*|document\\w*|fișă\\w*)'
+const RO_VERB = '(?:redenumit\\w*|creat\\w*|șters\\w*|ștears\\w*|mutat\\w*|salvat\\w*|actualizat\\w*|înlocuit\\w*|copiat\\w*|adăugat\\w*|executat\\w*|rulat\\w*)'
+const RO_CLAIM_RE = new RegExp(
+  '(?:\\b(?:am|ai|a|au)\\s+' + RO_VERB + '[^\\n]{0,80}\\b' + RO_OBJECT + '|' +
+  '\\b' + RO_OBJECT + '[^\\n]{0,80}(?:\\b(?:a fost|au fost|am|ai|a|au)\\s+)?\\b' + RO_VERB + ')', 'i')
+
+// owner 2026-12-19: a denial is not a claim. "Nu am șters nimic" / "I have not
+// renamed the file" contain the same verb forms as the fabrications above, so
+// a claim match whose operation is negated (a negation token right before the
+// match, or inside it before the verb) is not flagged.
+const NEGATION_RE = /\b(?:nu|nici|niciodată|not|never|didn'?t|doesn'?t|hasn'?t|haven'?t|wasn'?t|weren'?t|isn'?t|aren'?t|can'?t|couldn'?t|shouldn'?t|won'?t)\b/i
+const NEGATION_BEFORE_VERB_RE = /\b(?:nu|nici|not|never|didn'?t|hasn'?t|haven'?t|wasn'?t|weren'?t|isn'?t|aren'?t)\b[\s\S]*?\b(?:am|ai|a|au|fost|renamed|created|deleted|removed|moved|saved|updated|replaced|copied|appended|executed|ran|redenumit\w*|creat\w*|șters\w*|ștears\w*|mutat\w*|salvat\w*|actualizat\w*|înlocuit\w*|copiat\w*|adăugat\w*|executat\w*|rulat\w*)\b/i
+
+/** True when a negation governs the claim: a negation token within the few
+    words before the match, or inside the match before its operation verb. */
+function claimIsNegated(text: string, start: number, match: string): boolean {
+  if (NEGATION_RE.test(text.slice(Math.max(0, start - 16), start))) return true
+  return NEGATION_BEFORE_VERB_RE.test(match)
+}
+
+/** True when the reply claims an action purr never ran. A negated claim (a
+    denial) is not a claim. */
+export function claimsUnrunAction(text: string): boolean {
+  for (const re of [CLAIM_DONE_RE, CLAIM_PASSIVE_RE, RO_CLAIM_RE]) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`)
+    let m: RegExpExecArray | null
+    while ((m = g.exec(text)) !== null) {
+      if (!claimIsNegated(text, m.index, m[0])) return true
+      if (m.index === g.lastIndex) g.lastIndex++
+    }
+  }
+  return false
+}
+
+// owner 2026-12-19: lexical claim forms cover the languages purr knows; the
+// universal backstop is a one-word judge call for any language: the judge
+// gets the request, the proposed answer and the fact that no tool call ran
+export function claimJudgeMessages(userText: string, answerText: string): { system: string; user: string } {
+  return {
+    system: 'You are a strict verifier of one question. Answer with exactly one word: YES or NO. Nothing else.',
+    user: `TOOL CALLS EXECUTED IN THE RUN: none.\nUSER REQUEST:\n${userText.slice(0, 1500)}\nPROPOSED FINAL ANSWER:\n${answerText.slice(0, 1500)}\nDoes the proposed answer claim that an action was performed, or report results that could only come from tool calls (file listings, sizes, renames), in any language?`,
+  }
+}
+
+// owner 2026-12-19: the Qwen/Hermes tag shape ('<tool_call><function=name>')
+// is a tool call too and must never ride the live stream, like purr's JSON
+const TOOL_CALL_START_RE = /\{\s*"tool|<\s*tool_call|<\s*function\s*=/i
+// a '{' or '<' tail that can still grow into a call start: held for one delta
+const JSON_CANDIDATE_RE = /^\{\s*"?[A-Za-z]{0,5}$|^<[A-Za-z_=/\s]{0,12}$/
+
+export interface StreamVerdict {
+  /** the text to forward as a token delta now (empty when held or suppressed) */
+  forward: string
+  /** the prose before a JSON start, when the gate closes now (null otherwise) */
+  clear: string | null
+}
+
+/** Live-stream gate (owner 2026-12-19): the card shows the turn as it is
+    written, but a turn that turns out to be a tool-call JSON must never put
+    raw JSON on the card. A '{' tail that can still grow into '{"tool' is
+    held for one delta; when the JSON start lands, 'clear' carries the prose
+    before it so the run resets the card to the prose, not to the fragment. */
+export function createStreamGate(): (delta: string) => StreamVerdict {
+  let streamed = ''
+  let forwardedLen = 0
+  let heldIdx = -1
+  let suppressed = false
+  return (delta: string): StreamVerdict => {
+    if (suppressed) return { forward: '', clear: null }
+    streamed += delta
+    const start = TOOL_CALL_START_RE.exec(streamed)
+    if (start) {
+      suppressed = true
+      return { forward: '', clear: streamed.slice(0, start.index) }
+    }
+    if (heldIdx < 0) {
+      const brace = /[<{]/.exec(streamed)
+      if (brace && JSON_CANDIDATE_RE.test(streamed.slice(brace.index))) {
+        heldIdx = brace.index
+        const out = streamed.slice(forwardedLen, brace.index)
+        forwardedLen = brace.index
+        return { forward: out, clear: null }
+      }
+    } else if (JSON_CANDIDATE_RE.test(streamed.slice(heldIdx))) {
+      return { forward: '', clear: null }
+    } else {
+      heldIdx = -1
+    }
+    const out = streamed.slice(forwardedLen)
+    forwardedLen = streamed.length
+    return { forward: out, clear: null }
+  }
+}
+
+/** True when the judge's one-word reply says the answer claims unrun work. */
+export function judgeSaysClaim(replyText: string): boolean {
+  const first = replyText.trim().toLowerCase().replace(/^[`*"' ]+/, '').split(/[\s.,:;]/)[0] ?? ''
+  return ['yes', 'da', 'oui', 'si', 'clar', 'sigur', 'true', 'y'].includes(first)
+}
+
+export const CLAIM_NUDGE =
+  'You described a completed action but sent no tool call, so nothing ran and the file system is untouched. ' +
+  'Send that tool call now as ONE JSON object {"tool": "<name>", "args": {...}}, or, if the task is complete, give the final answer.'
+
 export function isAnnouncement(text: string): boolean {
   const t = withoutFakeToolResults(text).text.trim()
   if (t.length === 0 || t.length > 300) return false
   if (t.includes('```') || t.endsWith('?')) return false
   if (/^let me know\b/i.test(t)) return false
-  return /^(?:(?:ok(?:ay)?|sure|great|alright)[,.!]?\s+)?(?:(?:first|now|next)[,]?\s+)?(?:i['’]ll|i will|i am going to|i['’]m going to|let me|let['’]s|i need to|voi |o să |hai să |mai întâi )/i.test(t)
+  // owner 2026-12-19: present-continuous announcements ("I am exploring the
+  // project directory... Let me check...") ended a run on the preamble: the
+  // nudge only recognised the future forms, so the detector takes those too
+  return /^(?:(?:ok(?:ay)?|sure|great|alright)[,.!]?\s+)?(?:(?:first|now|next)[,]?\s+)?(?:i['’]ll|i will|i am going to|i['’]m going to|(?:i am|i['’]m) (?:exploring|checking|looking|reading|scanning|inspecting|searching|running|listing|verifying|reviewing|examining)|let me|let['’]s|i need to|voi |o să |hai să |mai întâi )/i.test(t)
 }

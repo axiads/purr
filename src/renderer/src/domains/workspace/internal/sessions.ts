@@ -1,6 +1,6 @@
 /* workspace: session switch, create, delete and the active project */
 import { state, activeProject, setProjectViewId, newSession, setActiveProjectId, activeProjectId } from './state'
-import { toast, api, emit, renderAll, schedulePersist, $, closeEditorView } from '../../../shell'
+import { toast, api, emit, renderAll, schedulePersist, $, closeEditorView, syncRightPanelVisibility } from '../../../shell'
 import { reusableEmptySession } from '../../../../../shared/uxFixes'
 import { setPop, setModelPop, setReasonMenu } from '../../providers'
 import { clearArtifactViewModes, clearChartViewModes } from '../../../richRender'
@@ -132,6 +132,9 @@ export function switchSession(id: string): void {
   // the chart cards' Preview/Code too)
   clearArtifactViewModes()
   clearChartViewModes()
+  // owner 2026-12-19: the new session's folder and canvas decide the right
+  // panel's place
+  syncRightPanelVisibility()
   void api.artifacts.serve({ sessionId: id, entries: [] }).catch(() => undefined)
   void renderAll()
   $('#leftPanel').classList.remove('open')

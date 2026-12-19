@@ -17,6 +17,27 @@ import { schedulePersist } from './persist'
     one line (it measured 252px of buttons + the section's 32px padding). */
 const RIGHT_PANEL_MIN_W = 310
 
+/** owner 2026-12-19: a folder-less chat shows the right panel only for the
+    canvas (the Explorer belongs to projects), and there the panel button is
+    the canvas toggle; a session with a work folder keeps the panel and the
+    button toggles it as before. */
+export function syncRightPanelVisibility(): void {
+  const app = $('#app')
+  if (!app) return
+  const folder = layoutHooks.hasWorkFolder()
+  if (folder) app.classList.remove('right-off')
+  else app.classList.toggle('right-off', !layoutHooks.canvasViewOpen())
+  const btn = $('#btnRightToggle')
+  if (btn) {
+    const tip = folder ? 'Files panel' : 'Canvas'
+    btn.removeAttribute('title')
+    btn.dataset.tip = tip
+    btn.setAttribute('aria-label', folder ? 'Toggle files panel' : 'Toggle canvas')
+  }
+  positionDragHandle()
+  applySplitLayout()
+}
+
 export function positionDragHandle(): void {
   const handle = $('#rightDragHandle')
   const app = $('#app')
@@ -183,6 +204,12 @@ function toggleLeft(): void {
   if (window.innerWidth <= 780) panel.classList.toggle('open')
 }
 function toggleRight(): void {
+  // owner 2026-12-19: in a folder-less chat the button opens and closes
+  // the canvas, never an empty Explorer
+  if (!layoutHooks.hasWorkFolder()) {
+    layoutHooks.toggleCanvas()
+    return
+  }
   const app = $('#app')
   const panel = $('#rightPanel')
   if (window.innerWidth <= 1150) panel.classList.toggle('open')

@@ -61,7 +61,9 @@ await check('part 1: the run card header carries the purr mark (the logo alone; 
   assert.ok(!/run-title/.test(runCard), 'no .run-title element is built any more')
   assert.ok(!/esc\(m\.title\)/.test(runCard), 'the prompt (m.title) is not rendered in the card')
   assert.ok(/class="agent-mark run-mark">\$\{LOGO_SVG\}<\/span>/.test(runCard), 'the agent mark carries the LOGO_SVG alone')
-  assert.ok(/class="run-meta mono"/.test(runCard), 'the stats stay in .run-meta (right side)')
+  // owner 2026-12-19: the tok/s figure left the header; the footer row on
+  // the ended card carries it (runCardFoot.test.mjs guards that row)
+  assert.ok(!/class="run-meta mono"/.test(runCard), 'the stats left the header (owner 2026-12-19)')
   assert.ok(/\.run-top \.agent-mark\{margin-bottom:0;\}/.test(html), 'the mark sits on the header line')
 })
 
@@ -81,7 +83,9 @@ await check('part 2: the card and its live update use the loopback rule (localVr
   // owner 2026-12-17: the redesigned run card shows only tok/s (no VRAM);
   // the copy-stats line keeps the loopback rule
   assert.ok(!/vramGb/.test(runCard), 'the run card shows a VRAM figure again')
-  assert.ok(/runMetaStats\(\{ speed: m\.speed, tokens: m\.tokens, vramGb: localVramGb\(\) \}\)/.test(runActions))
+  // owner 2026-12-19: the card update no longer builds header stats; the
+  // footer row formats its own figures with formatTokSpeed
+  assert.ok(!/runMetaStats\(/.test(runActions), 'the card update builds no header stats')
   assert.ok(!/vramUsedGb/.test(runCard) && !/vramUsedGb/.test(runActions), 'no unconditional VRAM figure left')
   const footer = src('src/renderer/src/domains/providers/internal/footer.ts')
   assert.ok(/export function localVramGb\(\): number \| null \{[\s\S]*?return known && isLoopbackConnection\(\) \? vramUsedGb\(\) : null/.test(footer))

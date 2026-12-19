@@ -8,6 +8,7 @@ import { isLoopbackConnection, refreshServerInfo, providerIsLocal } from './serv
 import { LOCAL_GROUP_ICON, CLOUD_GROUP_ICON } from './groupIcons'
 import { pop } from './popovers'
 import { ctlPill, renderEngineCtl } from './engineControl'
+import { formatTokSpeed } from '../../../../../shared/speedText'
 /** Row 50 (owner addition 7): the footer pill's view of the active provider. */
 function pillView(sel: ModelMeta | undefined): ReturnType<typeof footerPill> {
   const pid = engine.selectedProvider ?? sel?.providerId ?? null
@@ -102,7 +103,9 @@ export function renderEngine(): void {
   // KV in use itself; those figures replace the model-size estimate
   if (pop.classList.contains('open') && engine.online && isLoopbackConnection()) void refreshLiveStats()
   applyLiveStats(segs)
-  $('#speedText').textContent = engine.speed.toFixed(0)
+  // the figure follows the one display rule of the shared speed wording;
+  // '-' while nothing is being generated (no '0 tok/s' next to TTFT '-')
+  $('#speedText').textContent = engine.speed > 0 ? formatTokSpeed(engine.speed) : '-'
   $('#ttftText').textContent = engine.online && engine.ttftMs > 0 ? `${(engine.ttftMs / 1000).toFixed(2)} s` : '-'
   const h = engine.speedHistory
   const n = h.length

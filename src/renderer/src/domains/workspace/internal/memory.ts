@@ -46,21 +46,26 @@ export function maybeExtractCurrent(): void {
 }
 
 /* row 42 part 18: the deterministic intent detection (shared/memoryIntent)
-   saves the fact at once in the plain chat path, where no agent loop runs.
-   Fire-and-forget: the model's answer streams normally whatever the save
-   does; a duplicate refreshes the entry (addFact gives null) and stays
-   silent, a failure is best-effort. The scope follows remember_fact's rule:
-   the session's project when it has one, else global. */
+   saves the fact at once in the plain chat path. Fire-and-forget: the model's
+   answer streams normally whatever the save does. 2026-12-18: a refused add
+   (budget full) tells the user which zone is full instead of staying silent;
+   a duplicate refreshes the entry and stays silent, a failure is best-effort.
+   The scope follows remember_fact's rule: the session's project when it has
+   one, else global. */
 export function maybeSaveRemembered(s: Session, text: string): void {
   const fact = detectMemoryIntent(text)
   if (fact === null) return
   void (async () => {
     try {
-      const entry = await api.memory.add({
+      const res = await api.memory.add({
         fact,
         projectId: typeof s.projectId === 'string' && s.projectId ? s.projectId : null,
       })
-      if (entry) toast('Saved to memory')
+      if (res.status === 'added') toast('Saved to memory')
+      else if (res.status === 'refused' && res.refusal) {
+        const zone = res.refusal.target === 'user' ? 'User profile' : 'Notes'
+        toast(`${zone} is full (${res.refusal.used.toLocaleString('en-US')} / ${res.refusal.budget.toLocaleString('en-US')} characters); the fact was not saved`)
+      }
     } catch { /* best-effort: the answer still streams */ }
   })()
 }

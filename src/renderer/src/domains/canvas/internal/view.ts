@@ -1,7 +1,7 @@
 /* canvas: the canvas view state, the right panel's view switch, the
    Artifacts list and the Code/Preview render of a version */
 import type { Artifact, ArtifactVersion } from '../../../../../shared/artifacts'
-import { $$, $, applySplitLayout } from '../../../shell'
+import { $$, $, applySplitLayout, syncRightPanelVisibility } from '../../../shell'
 import { canvasExpanded, setCanvasExpanded, applyCanvasFill, applyCanvasViewport } from './viewport'
 import { explorerSyncSection, scmSyncSection, cur, projectViewId } from '../../workspace'
 import { renderHtmlCanvasPreview } from './serve'
@@ -19,6 +19,15 @@ interface CanvasState {
   mode: 'code' | 'preview'
 }
 export let canvasState: CanvasState | null = null
+
+/** Owner 2026-12-19: rows the canvas's list carries after the artifacts
+    (the controller adds the files this chat's runs wrote); returns how many
+    it added. The list stays above the canvas body, so an open file always
+    has the way back to the others. Set once. */
+let canvasExtraRows: ((list: HTMLElement) => number) | null = null
+export function setCanvasExtraRows(fn: (list: HTMLElement) => number): void {
+  canvasExtraRows = fn
+}
 export let canvasViewOpen = false
 
 /** Shows the canvas section and hides the normal right-panel sections;
@@ -52,6 +61,9 @@ export function setRightView(mode: 'normal' | 'canvas' | 'editor'): void {
   // row 43: the explorer section re-applies its work-folder rule (a view
   // hides it, the normal view shows it back when there is a work folder)
   explorerSyncSection()
+  // owner 2026-12-19: opening or closing the canvas is what earns the right
+  // panel its space in a folder-less chat
+  syncRightPanelVisibility()
   // row 45 part 4: the source-control panel re-applies its git-repo rule
   scmSyncSection()
 }
@@ -102,8 +114,11 @@ export function renderArtifactsList(): void {
     const list = $(sel)
     if (!list) continue
     list.textContent = ''
-    if (sel === '#canvasArtifacts') list.style.display = arts.length > 0 ? 'flex' : 'none'
     fillArtifactsList(list, arts)
+    if (sel === '#canvasArtifacts') {
+      const extra = projectViewId !== null ? 0 : canvasExtraRows?.(list) ?? 0
+      list.style.display = arts.length + extra > 0 ? 'flex' : 'none'
+    }
   }
 }
 
@@ -189,7 +204,7 @@ export function renderCanvas(): void {
     body.textContent = ''
     const hint = document.createElement('div')
     hint.className = 'empty-hint'
-    hint.textContent = 'No artifact open. Open one from an artifact card in the chat.'
+    hint.textContent = 'Nothing open yet. Drawings, pages and files from this chat open here.'
     body.appendChild(hint)
     applyCanvasViewport()
     return

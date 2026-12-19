@@ -26,6 +26,7 @@
    (undici docs/api/Client.md, read 2026-12-16): far above these,
    so purr's own timers always fire first.
    ============================================================ */
+import { formatTokSpeed } from './speedText'
 
 export const FIRST_BYTE_TIMEOUT_LOOPBACK_MS = 600_000
 export const FIRST_BYTE_TIMEOUT_REMOTE_MS = 60_000
@@ -118,7 +119,7 @@ export function waitingLine(w: RunWaitState | null | undefined, now: number): st
   if (w.phase === 'tool') return `${w.label || 'Running a tool'}... ${t}`
   if (w.phase === 'generating') {
     const parts = [`Writing... ${t}`]
-    if (typeof w.tokPerSec === 'number' && w.tokPerSec > 0) parts.push(`${w.tokPerSec.toFixed(1)} tok/s`)
+    if (typeof w.tokPerSec === 'number' && w.tokPerSec > 0) parts.push(`${formatTokSpeed(w.tokPerSec)} tok/s`)
     if (typeof w.tokens === 'number' && w.tokens > 0) parts.push(`${fmtInt(w.tokens)} tok`)
     return parts.join(' · ')
   }

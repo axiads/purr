@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { UndoResult } from '../../../../shared/contracts/agent'
 import type { PersistedState } from '../../../../shared/contracts/types'
-import { RUN_ID_PATTERN, diffRunFile, undoDir, undoRun } from '../../safety/index'
+import { RUN_ID_PATTERN, diffRunFile, readRunFile, undoDir, undoRun } from '../../safety/index'
 import { isSessionRunActive } from './loop'
 import { folderApproved, getApprovals, loadState, unapprovedFolderMessage } from '../../memory/index'
 import { effectiveWorkFolder } from '../../../../shared/uxFixes'
@@ -126,5 +126,29 @@ export async function handleRunDiffRequest(req: unknown): Promise<{ ok: boolean;
     return { ok: true, diff }
   } catch {
     return { ok: false, diff: null, error: 'Could not read the diff.' }
+  }
+}
+/** Owner 2026-12-19: a file the run wrote, as text for the canvas of a
+    folder-less chat (agent:run-file). The same checks as the diff request:
+    a purr run id, the persisted session, its run root approved; the read
+    itself is readRunFile's (the run's manifest, containment, size, text). */
+export async function handleRunFileRequest(req: unknown): Promise<{ ok: boolean; text: string | null; error?: string }> {
+  try {
+    const r = req && typeof req === 'object' ? (req as Record<string, unknown>) : {}
+    const runId = typeof r.runId === 'string' ? r.runId : ''
+    const sessionId = typeof r.sessionId === 'string' ? r.sessionId : ''
+    const rel = typeof r.rel === 'string' ? r.rel : ''
+    if (!RUN_ID_PATTERN.test(runId) || !sessionId || !rel) return { ok: false, text: null, error: 'Invalid file request.' }
+    const persisted = await loadState()
+    const session = (persisted?.sessions ?? [])
+      .find((x) => !!x && typeof x === 'object' && (x as { id?: unknown }).id === sessionId)
+    if (!session) return { ok: false, text: null, error: 'Unknown session.' }
+    const workFolder = sessionRunRoot(session as object, persisted)
+    if (typeof workFolder !== 'string' || !workFolder) return { ok: false, text: null, error: 'This session has no work folder.' }
+    if (!folderApproved(workFolder, getApprovals())) return { ok: false, text: null, error: unapprovedFolderMessage(workFolder) }
+    const res = await readRunFile(workFolder, runId, rel)
+    return res.ok ? { ok: true, text: res.text } : { ok: false, text: null, error: res.error }
+  } catch {
+    return { ok: false, text: null, error: 'The file could not be read.' }
   }
 }

@@ -195,6 +195,15 @@ const STREAM_FIXTURES = {
     'There you go - a small function.\n',
     'Want it in another language?\n',
     'Just ask.\n',
+    // owner 2026-12-19: the answer now shows a little behind the model (the
+    // paced reveal, ~260 ms); these pieces keep the stream open long enough
+    // for the reveal to reach the closed fence before done
+    'Python is a good fit for this.\n',
+    'It reads almost like plain English.\n',
+    'Each line does one thing.\n',
+    'The print call writes to the console.\n',
+    'That is all there is to it.\n',
+    'Have fun with it.\n',
   ],
 };
 

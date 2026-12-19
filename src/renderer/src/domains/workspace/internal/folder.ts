@@ -3,7 +3,7 @@
 import { cur, projectViewId, projects } from './state'
 import { ensureMeta } from './files'
 import { attachKey } from '../../../../../shared/attachPaths'
-import { renderAll, toast, schedulePersist, api, flushPersist, $ } from '../../../shell'
+import { renderAll, toast, schedulePersist, api, flushPersist, $, syncRightPanelVisibility } from '../../../shell'
 import { explorerSessionId } from './projectView'
 /* native dialogs: add files, pick work folder */
 
@@ -59,6 +59,8 @@ export async function pickWorkFolder(): Promise<void> {
   const s = cur()
   s.workFolder = dir
   toast(`Work folder: ${dir}`)
+  // owner 2026-12-19: with a folder the right panel keeps its place
+  syncRightPanelVisibility()
   void renderAll()
   schedulePersist()
 }
@@ -77,6 +79,7 @@ export async function chooseFolderAgain(): Promise<void> {
       s.workFolder = dir
       toast(`Work folder: ${dir}`)
       schedulePersist()
+      syncRightPanelVisibility()
     }
   }
   await flushPersist()
@@ -89,6 +92,8 @@ export function closeWorkFolder(): void {
   const s = cur()
   if (!s?.workFolder) return
   s.workFolder = null
+  // owner 2026-12-19: without a folder the right panel waits for the canvas
+  syncRightPanelVisibility()
   void renderAll()
   toast('Work folder cleared')
   schedulePersist()

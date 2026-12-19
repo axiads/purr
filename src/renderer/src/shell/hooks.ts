@@ -9,12 +9,22 @@ export interface LayoutHooks {
   rightPanelDragged(): void
   /** the main area shows a project view (no session chat) */
   projectViewShown(): boolean
+  /** the current session carries a work folder (owner 2026-12-19) */
+  hasWorkFolder(): boolean
+  /** the canvas view is open in the right panel (owner 2026-12-19) */
+  canvasViewOpen(): boolean
+  /** opens or closes the canvas view: the panel button in a folder-less
+      chat (owner 2026-12-19) */
+  toggleCanvas(): void
 }
 
 export const layoutHooks: LayoutHooks = {
   canvasExpanded: () => false,
   rightPanelDragged: () => undefined,
   projectViewShown: () => false,
+  hasWorkFolder: () => false,
+  canvasViewOpen: () => false,
+  toggleCanvas: () => undefined,
 }
 
 export function setLayoutHooks(h: LayoutHooks): void {

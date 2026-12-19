@@ -1,56 +1,56 @@
 /* ============================================================
-   Persistent automatic memory (row 03): memory.json in the userData
-   directory, written atomically (temp + rename) exactly like store.ts.
-   Free of electron and of the providers (row 03 decision (b)): the file
-   location is set by initMemoryDir, which main calls with
+   Persistent automatic memory (row 88, memory v2): memory.json in
+   the userData directory, written atomically (temp + rename)
+   exactly like store.ts. Free of electron and of the providers: the
+   file location is set by initMemoryDir, which main calls with
    app.getPath('userData'); unit tests point it at a temp dir. The
-   module cache keeps factsForContext synchronous for the agent loop;
+   module cache keeps factsForScope synchronous for the agent loop;
    loadMemory and saveMemory refresh it. A corrupt or missing file is
-   an empty memory, never a crash.
+   an empty memory, never a crash. A version 1 file migrates once to
+   version 2 (backup memory.v1.json first, explicit facts kept, auto
+   facts dropped).
    ============================================================ */
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import type { MemoryFact } from '../../../../shared/memory'
-import { selectContextFacts } from '../../../../shared/memory'
+import type { MemoryFact, MemoryTarget } from '../../../../shared/memory'
+import { MEMORY_BUDGETS, MEMORY_MAX_ENTRIES } from '../../../../shared/memory'
 import { stripCodeFences } from '../../../lib/jsonRepair'
 import { writeFileAtomic } from '../../../lib/atomicWrite'
 
-export type { MemoryFact } from '../../../../shared/memory'
+export type { MemoryFact, MemoryTarget } from '../../../../shared/memory'
 
 export interface MemoryFile {
-  version: 1
+  version: 2
   facts: MemoryFact[]
 }
 
-/** one file, one ceiling, shared by every scope (plan 1.3) */
-export const MAX_MEMORY_FACTS = 40
 export const MEMORY_FACT_MAX_CHARS = 300
 
 export const EXTRACT_MAX_TOKENS = 256
 export const EXTRACT_MIN_NEW_MESSAGES = 4
 export const EXTRACT_THROTTLE_MS = 60_000
 
-/** The extraction instruction (plan 1.3, curator 2026-12-17); memoryExtract.ts
-    sends it as the system message. The model manages the memory it is shown,
-    not just what it adds: update replaces an existing fact, delete removes
-    one the conversation shows obsolete. */
+/** The extraction instruction (row 88, verbatim); memoryExtract.ts sends it
+    as the system message. Add-only and grounded: every fact must point to a
+    user line (U1, U2, ...) of this very request. */
 export const EXTRACT_PROMPT = [
-  'Extract durable facts about the user or the project from the conversation below, using the Current memory block to manage what already exists.',
-  'A fact is short, stable and useful in future sessions: preferences, names, recurring tasks, constraints. Skip anything transient.',
-  'Reply with a JSON array of operations and nothing else: {"op":"add","fact":"..."} for a new fact, {"op":"update","id":"...","fact":"..."} to replace an existing fact, {"op":"delete","id":"..."} for one the conversation shows obsolete or contradicted.',
-  'Only ids present in the Current memory block may appear in update or delete, never one marked [user] (the user saved it; leave it as it is). At most 5 operations.',
+  'Review the conversation below. Save to memory only facts that apply to EVERY future session regardless of task: who the user is, how they want answers, stable facts about their environment, standing conventions.',
+  'Never save what this task produced (a page, a design, a text, code), the business, person or name it was made for, task progress or finished work. Wrong: "User needs a landing page for a laser cutting company", "User works on SVG cat illustrations". Right: "User writes in Romanian", "User prefers strict typing in PHP".',
+  'Each fact must come from a user line (U1, U2, ...) you can point to; A lines are the assistant\'s own shortened replies, context only.',
+  'Skip facts already in the Current memory block. Most conversations have nothing to save: then reply [].',
+  'Reply with a JSON array and nothing else: {"target":"user"|"notes","fact":"...","from":"U<n>"}. At most 3 items.',
 ].join('\n')
 
-/** The curator's operation cap per run (2026-12-17): a bad reply can never
-    rewrite the whole memory in one extraction. */
-export const EXTRACT_MAX_OPS = 5
-/** The Current memory block sent to the curator: id<TAB>fact lines, capped so
-    a full 40-fact memory stays inside a small model's context. */
+/** The grounded-add cap per run (row 88): a bad reply can never fill a store
+    in one extraction. */
+export const EXTRACT_MAX_OPS = 3
+/** The Current memory block sent to the background pass: id<TAB>fact lines,
+    capped so a full memory stays inside a small model's context. */
 export const MEMORY_BLOCK_MAX_CHARS = 4000
 
 let memoryDir: string | null = null
-/** the synchronous cache factsForContext reads; refreshed by loadMemory/saveMemory */
+/** the synchronous cache factsForScope reads; refreshed by loadMemory/saveMemory */
 let cache: MemoryFact[] | null = null
 /* Writes run one after another like store.ts: two simultaneous mutations
    would use the same temp file and the second rename would fail. */
@@ -60,19 +60,55 @@ let opChain: Promise<unknown> = Promise.resolve()
 export function initMemoryDir(dir: string): void {
   memoryDir = dir
   cache = null
+  migration = null
+  migrated = false
+  v1Seen = false
 }
+
+/* Row 88 review: the v1 -> v2 migration runs once per directory. Callers
+   that read the v1 file at the same time share one migration (a second one
+   could write its stale result over a fact addFact wrote in between), and a
+   caller holding a stale v1 read after the migration landed re-reads the
+   disk instead of migrating again. */
+let migration: Promise<MemoryFile> | null = null
+let migrated = false
+/* A version 1 file was read this session and its migration has not landed:
+   a version-2 write from here would drop the auto facts, so writeRaw checks
+   the backup is on disk first (the memory v2 design sec 1: a failed backup leaves
+   memory.json as it is - the guarantee must hold for the writes that follow
+   a failed migration too, not only for the migration itself). */
+let v1Seen = false
 
 function memoryPath(): string {
   if (!memoryDir) throw new Error('memory: initMemoryDir was not called')
   return join(memoryDir, 'memory.json')
 }
 
-/** The dedupe key (row 03 decision (a)): trim, lowercase, collapse whitespace. */
+/**
+ * Row 89: the migration backup of the v1 -> v2 update (row 88). Settings shows
+ * one line pointing at it while it exists and has not been dismissed. Returns
+ * the full path and whether the copy is on disk; never throws.
+ */
+export async function memoryV1Backup(): Promise<{ exists: boolean; path: string }> {
+  if (!memoryDir) return { exists: false, path: '' }
+  const path = join(memoryDir, 'memory.v1.json')
+  try {
+    await fs.access(path)
+    return { exists: true, path }
+  } catch {
+    return { exists: false, path }
+  }
+}
+
+/** The dedupe key (row 03 decision (a), kept by row 88): trim, lowercase,
+    collapse whitespace. Dedupe is per target and scope; fuzzy dedupe is not
+    added: the budget plus consolidation by the model does that work. */
 export function normalizeFactKey(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-/** Keeps only the well-formed entries of an unknown parsed file (like normalizeProjects). */
+/** Keeps only the well-formed entries of an unknown parsed file (like normalizeProjects).
+    A missing or unknown target reads as 'notes'. */
 function normalizeFact(raw: unknown): MemoryFact | null {
   if (!raw || typeof raw !== 'object') return null
   const f = raw as Record<string, unknown>
@@ -80,9 +116,21 @@ function normalizeFact(raw: unknown): MemoryFact | null {
   if (typeof f.scope !== 'string' || !f.scope) return null
   const fact = typeof f.fact === 'string' ? f.fact.trim().slice(0, MEMORY_FACT_MAX_CHARS) : ''
   if (!fact) return null
+  const target: MemoryTarget = f.target === 'user' ? 'user' : 'notes'
   const source = f.source === 'auto' ? 'auto' : 'explicit'
   const updatedAt = typeof f.updatedAt === 'number' && Number.isFinite(f.updatedAt) ? f.updatedAt : Date.now()
-  return { id: f.id, fact, scope: f.scope, source, updatedAt }
+  return { id: f.id, fact, scope: f.scope, target, source, updatedAt }
+}
+
+/** audit 55 zone 3 (F16): ids are unique; a hand-edited or corrupt file with
+    a repeated id keeps the newest entry of that id, in its original place. */
+function uniqueIds(facts: MemoryFact[]): MemoryFact[] {
+  const newest = new Map<string, MemoryFact>()
+  for (const f of facts) {
+    const seen = newest.get(f.id)
+    if (!seen || f.updatedAt > seen.updatedAt) newest.set(f.id, f)
+  }
+  return facts.filter((f) => newest.get(f.id) === f)
 }
 
 function normalizeFile(parsed: unknown): MemoryFile {
@@ -90,36 +138,101 @@ function normalizeFile(parsed: unknown): MemoryFile {
   const all = Array.isArray(src.facts)
     ? src.facts.map(normalizeFact).filter((f): f is MemoryFact => f !== null)
     : []
-  // audit 55 zone 3 (F16): ids are unique; a hand-edited or corrupt file with
-  // a repeated id keeps the newest entry of that id, in its original place
-  const newest = new Map<string, MemoryFact>()
-  for (const f of all) {
-    const seen = newest.get(f.id)
-    if (!seen || f.updatedAt > seen.updatedAt) newest.set(f.id, f)
+  return { version: 2, facts: uniqueIds(all) }
+}
+
+/** Row 88 migration v1 -> v2: keep every explicit fact ('user' when its scope
+    was global, else 'notes'), drop every auto fact (they come from the
+    extractor that caused the leak; the backup keeps them), write version 2.
+    Migrated facts may exceed a budget: explicit facts are never dropped. */
+function migrateV1Facts(parsed: unknown): MemoryFact[] {
+  const src = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  const all = Array.isArray(src.facts) ? src.facts : []
+  const kept: MemoryFact[] = []
+  for (const raw of all) {
+    if (!raw || typeof raw !== 'object') continue
+    const f = raw as Record<string, unknown>
+    if (f.source === 'auto') continue // dropped: the backup keeps them
+    const norm = normalizeFact(raw)
+    if (!norm) continue
+    kept.push({ ...norm, target: norm.scope === 'global' ? 'user' : 'notes' })
   }
-  const facts = all.filter((f) => newest.get(f.id) === f)
-  return { version: 1, facts }
+  return uniqueIds(kept)
 }
 
 /**
  * Reads memory.json. Never throws: a missing, corrupt or uninitialized file
- * is an empty memory. Refreshes the module cache (the loop awaits this
- * before factsForContext).
+ * is an empty memory. A version 1 file migrates once (byte-identical backup
+ * in memory.v1.json first); a second load does not migrate again. Refreshes
+ * the module cache (the loop awaits this before factsForScope).
  */
 export async function loadMemory(): Promise<MemoryFile> {
+  let raw: string | null = null
+  try {
+    raw = await fs.readFile(memoryPath(), 'utf8')
+  } catch {
+    // missing: empty memory, the app must never die on it
+    raw = null
+  }
+  if (raw === null) {
+    v1Seen = false
+    cache = []
+    return { version: 2, facts: [] }
+  }
   let parsed: unknown
   try {
-    const raw = await fs.readFile(memoryPath(), 'utf8')
     parsed = JSON.parse(raw)
   } catch {
-    // missing or corrupt: empty memory, the app must never die on it
+    // corrupt: the empty-memory case, never a crash
     parsed = null
   }
-  const file = normalizeFile(parsed)
-  // row 85 (F31): the cache gets its own copies, so a caller editing the
-  // returned file (addFact, removeFact) changes the cache only once its
-  // write landed
-  cache = file.facts.map((f) => ({ ...f }))
+  const version = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>)['version'] : undefined
+  if (version === 1) {
+    v1Seen = true
+    // a stale v1 read: the migration already landed, the disk holds v2
+    if (migrated) return loadMemory()
+    if (!migration) {
+      const v1Raw = raw
+      migration = migrateV1File(v1Raw, parsed).finally(() => { migration = null })
+    }
+    return migration
+  }
+  if (version === 2) {
+    v1Seen = false
+    const file = normalizeFile(parsed)
+    // row 85 (F31): the cache gets its own copies, so a caller editing the
+    // returned file (addFact, removeFact) changes the cache only once its
+    // write landed
+    cache = file.facts.map((f) => ({ ...f }))
+    return file
+  }
+  // no version or an unknown one: the empty-memory case (unchanged rule)
+  v1Seen = false
+  cache = []
+  return { version: 2, facts: [] }
+}
+
+/**
+ * The v1 -> v2 migration (row 88): the backup memory.v1.json is written
+ * first, byte-identical; only once it is on disk does memory.json become
+ * version 2. A failed backup (or a failed write) leaves memory.json as it
+ * is: the session gets the migrated facts from the cache and the next load
+ * tries again, so the dropped auto facts are never lost without their copy.
+ * A write that follows the failed migration is held by writeRaw's backup
+ * check: it fails instead of rewriting the v1 file without its copy.
+ * Never throws.
+ */
+async function migrateV1File(raw: string, parsed: unknown): Promise<MemoryFile> {
+  const facts = migrateV1Facts(parsed)
+  const file: MemoryFile = { version: 2, facts }
+  try {
+    await writeFileAtomic(join(memoryDir as string, 'memory.v1.json'), raw)
+    await writeRaw(file)
+    migrated = true
+  } catch {
+    // no backup, no rewrite: memory.json stays version 1 for the next try
+  }
+  cache = facts.map((f) => ({ ...f }))
   return file
 }
 
@@ -132,7 +245,17 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
 /** The raw atomic write (temp + rename), like store.ts; callers serialize around it. */
 async function writeRaw(file: MemoryFile): Promise<void> {
   const file_ = memoryPath()
-  const body = JSON.stringify({ version: 1, facts: file.facts }, null, 2)
+  // the memory v2 design sec 1: a version-2 write drops the auto facts. While a v1
+  // file stands whose migration has not landed, the write may only proceed
+  // with the backup on disk as a file; without it the write fails (a failed
+  // write is the established memory-failure path, audit 55 F31), and the v1
+  // file - auto facts and all - stays for the next migration try.
+  if (file.version === 2 && v1Seen) {
+    const backupIsFile = await fs.stat(join(memoryDir as string, 'memory.v1.json'))
+      .then((s) => s.isFile(), () => false)
+    if (!backupIsFile) throw new Error('memory: the v1 backup is not on disk; refusing to write version 2 without it')
+  }
+  const body = JSON.stringify({ version: file.version, facts: file.facts }, null, 2)
   await fs.mkdir(join(file_, '..'), { recursive: true })
   // audit 55 zone 3 (F14b/c): fsync before the rename, temp removed on failure
   await writeFileAtomic(file_, body)
@@ -160,74 +283,157 @@ function newFactId(existing: MemoryFact[]): string {
   }
 }
 
-/** One 40-fact ceiling per file: the oldest updatedAt go first, the rest keep their order. */
-function evictOverCap(file: MemoryFile): void {
-  if (file.facts.length <= MAX_MEMORY_FACTS) return
-  const sorted = [...file.facts].sort((a, b) => a.updatedAt - b.updatedAt)
-  // audit 55 zone 3 (F16): the victims are these exact entries (by object),
-  // never every entry that happens to share a victim's id
-  const evict = new Set(sorted.slice(0, file.facts.length - MAX_MEMORY_FACTS))
-  for (let i = file.facts.length - 1; i >= 0; i--) {
-    if (evict.has(file.facts[i])) file.facts.splice(i, 1)
-  }
+/** One (target, scope) store: the facts whose budget addFact measures. */
+function storeOf(file: MemoryFile, target: MemoryTarget, scope: string): MemoryFact[] {
+  return file.facts.filter((f) => f.target === target && f.scope === scope)
+}
+
+export interface BudgetRefusal {
+  target: MemoryTarget
+  scope: string
+  used: number
+  budget: number
+  /** the store's entries, so the model can shorten or remove them */
+  entries: { id: string; fact: string }[]
+}
+
+export type AddFactStatus = 'added' | 'duplicate' | 'refused' | 'ignored'
+
+export interface AddFactOutcome {
+  status: AddFactStatus
+  /** the written or refreshed entry ('added' / 'duplicate'), else null */
+  fact: MemoryFact | null
+  /** the store's state when the budget refused the add, else null */
+  refusal: BudgetRefusal | null
 }
 
 /**
- * Adds one durable fact. Trims and caps the text at 300 chars; an empty
- * fact gives null (nothing written). An entry of the same scope whose
- * normalized text (trim, lowercase, collapsed whitespace) matches is
- * REFRESHED (text + updatedAt, the id and source stay) and the call
- * returns null: no duplicate entry ever appears. Over the 40-fact ceiling
- * the oldest updatedAt entries are evicted.
+ * Adds one durable fact (row 88). Trims and caps the text at 300 chars; an
+ * empty fact gives status 'ignored' (nothing written). A 'user' target always
+ * lands in scope 'global' (who the user is does not change per project). An
+ * entry of the same target and scope whose normalized text matches is
+ * REFRESHED (status 'duplicate': text + updatedAt, the id and source stay).
+ * A full budget REFUSES the add (status 'refused', no eviction): the refusal
+ * carries the store's entries with ids and the fill. The budget binds the
+ * refresh too (2026-12-18): a duplicate whose longer text would grow the
+ * store past its budget is refused like an add. MEMORY_MAX_ENTRIES is a
+ * safety ceiling only; the budgets bind first.
  */
-export async function addFact(fact: string, scope: string, source: 'explicit' | 'auto'): Promise<MemoryFact | null> {
+export async function addFact(
+  fact: string,
+  target: MemoryTarget,
+  scope: string,
+  source: 'explicit' | 'auto',
+): Promise<AddFactOutcome> {
   const text = typeof fact === 'string' ? fact.trim().slice(0, MEMORY_FACT_MAX_CHARS) : ''
-  if (!text) return null
-  const scoped = typeof scope === 'string' && scope.trim() ? scope.trim() : 'global'
+  if (!text) return { status: 'ignored', fact: null, refusal: null }
+  const tgt: MemoryTarget = target === 'user' ? 'user' : 'notes'
+  const scoped = tgt === 'user' ? 'global' : typeof scope === 'string' && scope.trim() ? scope.trim() : 'global'
+  const budget = MEMORY_BUDGETS[tgt]
   return serialize(async () => {
     const file = await loadMemory()
+    const store = storeOf(file, tgt, scoped)
     const key = normalizeFactKey(text)
-    const existing = file.facts.find((f) => f.scope === scoped && normalizeFactKey(f.fact) === key)
+    const existing = store.find((f) => normalizeFactKey(f.fact) === key)
     if (existing) {
-      // duplicate refresh: the entry stays the same entry, newer
+      // duplicate refresh: the entry stays the same entry, newer. 2026-12-18:
+      // the budget binds the refresh too - a duplicate differs by whitespace
+      // (the cap being 300 chars), so a longer raw text that would grow the
+      // store past its budget is refused like an add, the old text stays; a
+      // shrinking or fitting refresh is not bound by the over-budget state a
+      // migration can leave behind
+      const used = store.reduce((sum, f) => sum + f.fact.length, 0)
+      if (used - existing.fact.length + text.length > budget && text.length > existing.fact.length) {
+        return {
+          status: 'refused',
+          fact: null,
+          refusal: {
+            target: tgt,
+            scope: scoped,
+            used,
+            budget,
+            entries: store.map((f) => ({ id: f.id, fact: f.fact })),
+          },
+        }
+      }
       existing.fact = text
       existing.updatedAt = Date.now()
       await writeRaw(file)
       cache = file.facts
-      return null
+      return { status: 'duplicate', fact: { ...existing }, refusal: null }
+    }
+    const used = store.reduce((sum, f) => sum + f.fact.length, 0)
+    if (used + text.length > budget || file.facts.length >= MEMORY_MAX_ENTRIES) {
+      return {
+        status: 'refused',
+        fact: null,
+        refusal: {
+          target: tgt,
+          scope: scoped,
+          used,
+          budget,
+          entries: store.map((f) => ({ id: f.id, fact: f.fact })),
+        },
+      }
     }
     const entry: MemoryFact = {
       id: newFactId(file.facts),
       fact: text,
       scope: scoped,
+      target: tgt,
       source: source === 'auto' ? 'auto' : 'explicit',
       updatedAt: Date.now(),
     }
     file.facts.push(entry)
-    evictOverCap(file)
     await writeRaw(file)
     cache = file.facts
-    return entry
+    return { status: 'added', fact: entry, refusal: null }
   })
 }
 
+export interface UpdateFactOutcome {
+  status: 'updated' | 'unknown-id' | 'refused'
+  /** the store state when the budget refused the edit, else null */
+  refusal: BudgetRefusal | null
+}
+
 /**
- * 2026-12-17: Replaces the text of the fact with the exact id (id and scope
- * stay, updatedAt refreshes); false when no entry has the id or the text is
- * empty (nothing written).
+ * 2026-12-17: Replaces the text of the fact with the exact id (id, target and
+ * scope stay, updatedAt refreshes). 2026-12-18: the budget binds the edit -
+ * a text that would grow the store past its budget is refused (the old text
+ * stays) and carries the store state; 'unknown-id' when no entry has the id
+ * or the text is empty (nothing written, as before).
  */
-export async function updateFact(id: string, fact: string): Promise<boolean> {
+export async function updateFact(id: string, fact: string): Promise<UpdateFactOutcome> {
   const text = typeof fact === 'string' ? fact.trim().slice(0, MEMORY_FACT_MAX_CHARS) : ''
-  if (!text) return false
+  if (!text) return { status: 'unknown-id', refusal: null }
   return serialize(async () => {
     const file = await loadMemory()
     const entry = file.facts.find((f) => f.id === id)
-    if (!entry) return false
+    if (!entry) return { status: 'unknown-id', refusal: null }
+    // 2026-12-18: the budget binds the edit - a text that would grow the
+    // store past its budget is refused, the old text stays; a shrinking or
+    // fitting edit is not bound by an over-budget state a migration leaves
+    const store = file.facts.filter((f) => f.target === entry.target && f.scope === entry.scope)
+    const used = store.reduce((sum, f) => sum + f.fact.length, 0)
+    const budget = MEMORY_BUDGETS[entry.target]
+    if (used - entry.fact.length + text.length > budget && text.length > entry.fact.length) {
+      return {
+        status: 'refused',
+        refusal: {
+          target: entry.target,
+          scope: entry.scope,
+          used,
+          budget,
+          entries: store.map((f) => ({ id: f.id, fact: f.fact })),
+        },
+      }
+    }
     entry.fact = text
     entry.updatedAt = Date.now()
     await writeRaw(file)
     cache = file.facts
-    return true
+    return { status: 'updated', refusal: null }
   })
 }
 
@@ -258,14 +464,56 @@ export async function listFacts(scope?: string | null): Promise<MemoryFact[]> {
 
 /**
  * The facts for the agent prompt: global first, then the session's project,
- * each newest first, capped at ~1200 chars (shared/memory.ts). Synchronous:
- * it reads the module cache the loop refreshed with loadMemory().
+ * uncapped (formatMemoryBlocks in shared/memory.ts orders them newest first
+ * and applies the budgets). Synchronous: it reads the module cache the loop
+ * refreshed with loadMemory().
  */
-export function factsForContext(scope: string | null): MemoryFact[] {
-  return selectContextFacts(cache ?? [], scope)
+export function factsForScope(scope: string | null): MemoryFact[] {
+  const all = cache ?? []
+  if (scope && scope !== 'global') return all.filter((f) => f.scope === 'global' || f.scope === scope)
+  return all.filter((f) => f.scope === 'global')
 }
 
-/* ---------------- pure extraction helpers (row 03 decision (b)) ---------------- */
+/* ---------------- pure extraction helpers (row 88) ---------------- */
+
+/* The conversation cap for one extraction request: a very long session must
+   not overflow the local model's context. The newest messages win. */
+export const CONVERSATION_MAX_CHARS = 12_000
+
+/* 2026-12-18 (the laser-design leak): an agent reply carries the work of one
+   task (a whole page, a design, its business name); sent whole, the curator
+   saved it as a fact about the user. The curator gets only the start of each
+   agent reply, as context for the user lines. */
+export const AGENT_LINE_MAX_CHARS = 200
+
+/** "U1: ... / A1: ..." lines (row 88): numbered so every grounded add can
+    point to the user line it comes from; agent replies shortened, oldest
+    whole lines dropped when over the cap. */
+export function buildConversation(messages: { role?: unknown; text?: unknown }[]): string {
+  const lines = messages.map((m) => {
+    const isUser = m.role === 'user'
+    let text = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim() : ''
+    if (!isUser && text.length > AGENT_LINE_MAX_CHARS) text = `${text.slice(0, AGENT_LINE_MAX_CHARS)}...`
+    return { isUser, text }
+  })
+  let u = 0
+  let a = 0
+  const numbered = lines.map((l) => {
+    const label = l.isUser ? `U${++u}` : `A${++a}`
+    return `${label}: ${l.text}`
+  })
+  let text = numbered.join('\n')
+  if (text.length > CONVERSATION_MAX_CHARS) {
+    const kept = numbered.slice()
+    let joined = text
+    while (joined.length > CONVERSATION_MAX_CHARS && kept.length > 1) {
+      kept.shift()
+      joined = kept.join('\n')
+    }
+    text = joined
+  }
+  return text
+}
 
 /** At least 4 new messages since the last extraction for the session. */
 export function meetsExtractThreshold(lastCount: number, count: number): boolean {
@@ -311,53 +559,49 @@ function extractFirstJsonArray(text: string): string | null {
   return null
 }
 
-/** One curator operation (2026-12-17): add a fact, replace an existing one
-    by id, or delete one by id. */
-export interface MemoryOp {
-  op: 'add' | 'update' | 'delete'
-  id?: string
-  fact?: string
+/** One grounded add (row 88): what the background pass may write. */
+export interface GroundedFact {
+  target: MemoryTarget
+  fact: string
 }
 
 /**
- * The operations of one model reply (curator, 2026-12-17): fences stripped,
- * the first JSON array parsed, each item turned into an operation - a plain
- * string is an add (the old shape, kept working), an object must carry a
- * known op with its fields (add: fact; update: id + fact; delete: id).
- * When allowedIds is given, update/delete ids outside it are dropped: the
- * model can only manage the facts it was shown. At most EXTRACT_MAX_OPS
- * operations. Anything else - invalid JSON, no array, malformed items - is
- * [], never a throw (M8).
+ * The grounded adds of one model reply (row 88): fences stripped, the first
+ * JSON array parsed, each item kept only when it is a well-formed add
+ * (target user|notes, a non-empty fact) whose `from` names a user line of
+ * THIS request (U1, U2, ... as they appear in the conversation). An A line,
+ * a missing or invented index is dropped - enforced in code, not left to the
+ * model. update and delete from the background are ignored: this parses the
+ * add-only reply shape. At most EXTRACT_MAX_OPS items. Anything else -
+ * invalid JSON, no array, malformed items - is [], never a throw (M8).
  */
-export function parseOps(text: string, allowedIds?: string[]): MemoryOp[] {
+export function parseOps(text: string, conversation: string): GroundedFact[] {
   if (typeof text !== 'string' || !text.trim()) return []
-  const out: MemoryOp[] = []
+  const validU = new Set<number>()
+  const re = /^U(\d+):/gm
+  let m: RegExpExecArray | null
+  while ((m = re.exec(typeof conversation === 'string' ? conversation : '')) !== null) {
+    validU.add(Number(m[1]))
+  }
+  const out: GroundedFact[] = []
   try {
     const cleaned = stripCodeFences(text)
     const raw = extractFirstJsonArray(cleaned)
     if (raw === null) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    const allowed = allowedIds === undefined ? null : new Set(allowedIds)
     for (const item of parsed) {
       if (out.length >= EXTRACT_MAX_OPS) break
-      if (typeof item === 'string') {
-        const fact = item.trim()
-        if (fact) out.push({ op: 'add', fact })
-        continue
-      }
       if (!item || typeof item !== 'object') continue
       const o = item as Record<string, unknown>
-      const op = o['op']
-      const id = typeof o['id'] === 'string' ? o['id'].trim() : ''
-      const fact = typeof o['fact'] === 'string' ? o['fact'].trim() : ''
-      if (op === 'add') {
-        if (fact) out.push({ op: 'add', fact })
-      } else if (op === 'update') {
-        if (fact && id && (!allowed || allowed.has(id))) out.push({ op: 'update', id, fact })
-      } else if (op === 'delete') {
-        if (id && (!allowed || allowed.has(id))) out.push({ op: 'delete', id })
-      }
+      const target = o['target']
+      if (target !== 'user' && target !== 'notes') continue
+      const fact = typeof o['fact'] === 'string' ? o['fact'].trim().slice(0, MEMORY_FACT_MAX_CHARS) : ''
+      if (!fact) continue
+      const from = typeof o['from'] === 'string' ? o['from'].trim() : ''
+      const fm = /^U(\d+)$/.exec(from)
+      if (!fm || !validU.has(Number(fm[1]))) continue
+      out.push({ target, fact })
     }
     return out
   } catch {
@@ -366,10 +610,10 @@ export function parseOps(text: string, allowedIds?: string[]): MemoryOp[] {
 }
 
 /**
- * The Current memory block of the curator request (2026-12-17): one
- * 'id<TAB>fact' line per fact, capped at MEMORY_BLOCK_MAX_CHARS so a full
- * memory stays inside a small model's context; an empty memory says (none)
- * so the model knows the block is real and empty.
+ * The Current memory block of the background request: one 'id<TAB>fact'
+ * line per fact, capped at MEMORY_BLOCK_MAX_CHARS so a full memory stays
+ * inside a small model's context; an empty memory says (none) so the model
+ * knows the block is real and empty.
  */
 export function formatMemoryBlock(facts: MemoryFact[]): string {
   const header = 'Current memory (id<TAB>fact):'
@@ -377,9 +621,7 @@ export function formatMemoryBlock(facts: MemoryFact[]): string {
   const lines: string[] = []
   let used = header.length
   for (const f of facts) {
-    // a fact the user saved explicitly is shown (so the curator does not add
-    // it again) but marked: the curator may only update or delete auto facts
-    const line = f.source === 'auto' ? `${f.id}\t${f.fact}` : `${f.id}\t[user] ${f.fact}`
+    const line = `${f.id}\t${f.fact}`
     if (lines.length > 0 && used + 1 + line.length > MEMORY_BLOCK_MAX_CHARS) break
     lines.push(line)
     used += 1 + line.length
@@ -387,33 +629,19 @@ export function formatMemoryBlock(facts: MemoryFact[]): string {
   return [header, ...lines].join('\n')
 }
 
-/** The ids the curator may update or delete (owner 2026-12-18): only the
-    facts it saved itself (source auto); what the user saved explicitly is
-    never changed by the background extraction. */
-export function curatorEditableIds(facts: MemoryFact[]): string[] {
-  return facts.filter((f) => f.source === 'auto').map((f) => f.id)
-}
-
 /**
- * Applies the curator's operations in order (2026-12-17): add writes a new
- * fact (source auto), update replaces one by id, delete removes one; an
- * operation the store refuses (unknown id) counts for nothing. Returns how
- * many operations landed. Owner 2026-12-18: update and delete touch only an
- * auto fact, read from the store right before the write (an explicit fact
- * is skipped even when its id got past parseOps).
+ * Applies the grounded adds in order (row 88): a 'user' fact lands in
+ * 'global', a 'notes' fact in the session's scope; a full budget refuses the
+ * add silently (nothing written, it counts for nothing). Returns how many
+ * adds landed. update and delete do not exist here any more: consolidation
+ * is the agent's job or the user's (Settings).
  */
-export async function applyOps(ops: MemoryOp[], scope: string): Promise<number> {
+export async function applyOps(grounds: GroundedFact[], scope: string): Promise<number> {
   let applied = 0
-  const isAuto = async (id: string): Promise<boolean> =>
-    (await loadMemory()).facts.some((f) => f.id === id && f.source === 'auto')
-  for (const op of ops) {
-    if (op.op === 'add' && op.fact) {
-      if (await addFact(op.fact, scope, 'auto')) applied++
-    } else if (op.op === 'update' && op.id && op.fact) {
-      if (await isAuto(op.id) && await updateFact(op.id, op.fact)) applied++
-    } else if (op.op === 'delete' && op.id) {
-      if (await isAuto(op.id) && await removeFact(op.id)) applied++
-    }
+  for (const g of grounds) {
+    const targetScope = g.target === 'user' ? 'global' : scope
+    const res = await addFact(g.fact, g.target, targetScope, 'auto')
+    if (res.status === 'added') applied++
   }
   return applied
 }

@@ -337,7 +337,7 @@ function decide(body) {
   const msgs = Array.isArray(body.messages) ? body.messages : [];
   const sys = msgs.filter((m) => m.role === 'system').map(textOf).join('\n');
   // background requests of the app: memory extraction and run summaries
-  if (sys.includes('JSON array of operations')) return '[]';
+  if (sys.includes('Reply with a JSON array and nothing else')) return '[]';
   if (sys.includes('Summarize the material below')) return 'The user asked for demo content.';
   // inside the agent loop a final answer travels as {"answer": ...}; a
   // plain chat request gets the Markdown itself
@@ -727,8 +727,11 @@ async function recordGif() {
     })()`);
     autoSpeed = true;
     const lastCard = `[...document.querySelectorAll('#messages .run-card')].pop()`;
-    const writing = await waitFor(`(() => { const w = ${lastCard}?.querySelector('.run-meta'); return w && /tok\\/s/.test(w.textContent); })()`, 30000);
-    if (!writing) console.log('NOTE the header tok/s was not seen while the file was written');
+    // owner 2026-12-19: the header's tok/s is gone (the figures moved to the
+    // ended card's footer row); while the run writes, the live sign is the
+    // answer element carrying text
+    const writing = await waitFor(`(() => { const w = ${lastCard}?.querySelector('.agent-answer'); return w && w.textContent.length > 0; })()`, 30000);
+    if (!writing) console.log('NOTE the streaming answer was not seen while the file was written');
     const done = await waitFor(`(() => { const c = ${lastCard}; return c && c.dataset.status !== 'running' && c.innerText.includes('Files changed') && [...c.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open in canvas'); })()`, 60000);
     if (!done) {
       recording = false;

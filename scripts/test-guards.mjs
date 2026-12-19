@@ -36,7 +36,7 @@ registerHooks({
 })
 
 const {
-  stripCodeFences, extractFirstJsonObject, parseAgentReply, CORRECTIVE_SYSTEM_MESSAGE,
+  stripCodeFences, extractFirstJsonObject, parseAgentReply, parseAgentReplyWithProse, CORRECTIVE_SYSTEM_MESSAGE,
 } = await import('../src/main/lib/jsonRepair.ts')
 const {
   MAX_STEPS, MAX_TURN_TOKENS, IDENTICAL_CALL_LIMIT, CALL_TIMEOUT_MS, STEP_TIMEOUT_MS,
@@ -45,7 +45,7 @@ const {
 } = await import('../src/main/domains/safety/internal/guards.ts')
 const { isInternalPath } = await import('../src/main/domains/safety/internal/checkpoints.ts')
 const {
-  createTurnState, feedTurnChunk, decideTurn, cutMessage,
+  createTurnState, feedTurnChunk, decideTurn, cutMessage, isAnnouncement, claimsUnrunAction, claimJudgeMessages, judgeSaysClaim, createStreamGate,
 } = await import('../src/main/domains/agent-runtime/internal/turn.ts')
 const {
   testOriginFromEnv, applyTestOrigin, isAllowedHost, assertFetchable, MAX_REDIRECTS,
@@ -480,6 +480,7 @@ const promptsRow03 = await import('../src/main/domains/agent-runtime/internal/pr
 const indexSrc = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
 const memorySrc = readFileSync(new URL('../src/main/domains/memory/internal/memory.ts', import.meta.url), 'utf8')
 const sharedMemorySrc = readFileSync(new URL('../src/shared/memory.ts', import.meta.url), 'utf8')
+const memorySnapshotSrc = readFileSync(new URL('../src/main/domains/agent-runtime/internal/memorySnapshot.ts', import.meta.url), 'utf8')
 const storeSrc = readFileSync(new URL('../src/main/domains/memory/internal/store.ts', import.meta.url), 'utf8')
 
 // row 05: this feature changes the pinned count (nine -> eleven names) and the
@@ -499,12 +500,12 @@ const storeSrc = readFileSync(new URL('../src/main/domains/memory/internal/store
 // TWENTY-TWO with the background process tools (start_process, process_output,
 // stop_process); row 62 added system_info, row 63 the research helpers and
 // row 64 part 2 export_document (TWENTY-SEVEN); 2026-12-17 list_facts joins
-// the memory tools (TWENTY-EIGHT); the same deepEqual control
-// rejects every older list too.
-check('G1 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES holds exactly the twenty-eight names, the process tools, system_info, the research helpers, the export tool and list_facts included', () => {
+// the memory tools (TWENTY-EIGHT); row 90 search_sessions joins it
+// (TWENTY-NINE); the same deepEqual control rejects every older list too.
+check('G1 (rows 48, 62, 63, 64, 90 + 2026-12-17): ALL_TOOL_NAMES holds exactly the twenty-nine names, the process tools, system_info, the research helpers, the export tool, list_facts and search_sessions included', () => {
   assert.deepEqual(guardsRow03.ALL_TOOL_NAMES, [
     'list_files', 'read_document', 'search_in_documents', 'extract_table',
-    'move_file', 'rename_file', 'write_report', 'remember_fact', 'forget_fact', 'list_facts',
+    'move_file', 'rename_file', 'write_report', 'remember_fact', 'forget_fact', 'list_facts', 'search_sessions',
     'run_shell', 'edit_file', 'fetch_url', 'update_plan', 'web_search',
     'use_skill', 'read_skill_file',
     'read_file', 'search_code', 'write_file',
@@ -529,6 +530,9 @@ check('G1 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES holds exactly the t
   assert.throws(() => assert.deepEqual(guardsRow03.ALL_TOOL_NAMES.slice(0, 12), guardsRow03.ALL_TOOL_NAMES))
   assert.throws(() => assert.deepEqual(guardsRow03.ALL_TOOL_NAMES.slice(0, 11), guardsRow03.ALL_TOOL_NAMES))
   assert.throws(() => assert.deepEqual(guardsRow03.ALL_TOOL_NAMES.slice(0, 9), guardsRow03.ALL_TOOL_NAMES))
+  // positive control: row 90's search_sessions - the old twenty-eight-name list
+  // (without it) does not match
+  assert.throws(() => assert.deepEqual(guardsRow03.ALL_TOOL_NAMES.filter((t) => t !== 'search_sessions'), guardsRow03.ALL_TOOL_NAMES))
   assert.throws(() => assert.deepEqual(TOOLS, guardsRow03.ALL_TOOL_NAMES))
   assert.throws(() => assert.deepEqual([...guardsRow03.ALL_TOOL_NAMES.slice(0, 11), 'remeber_fact'], guardsRow03.ALL_TOOL_NAMES))
 })
@@ -688,20 +692,19 @@ check('row 03 (b): memory.ts is free of electron and of the providers; shared/me
 })
 
 check('row 03 (d): the agent prompt builds the block with the one shared formatter', () => {
-  assert.ok(/factsForContext\(sessionProjectId\)\.map\(\(f\) => f\.fact\)/.test(loopSrc), 'loop.ts does not pass the selected facts into ctx')
-  assert.ok(/formatFactsBlock\(ctx\.memoryFacts \?\? \[\]\)/.test(promptsSrc), 'systemPrompt does not use the shared formatter')
-  // row 62: the single-shot sendReal path (the second injection path) is
-  // gone - the agent prompt is the one injection path now
+  assert.ok(/memorySnapshotFor\(req\.sessionId, sessionProjectId\)/.test(loopSrc), 'loop.ts does not build the frozen memory block')
+  assert.ok(/formatMemoryBlocks\(/.test(memorySnapshotSrc), 'the snapshot does not use the one shared formatter')
+  assert.ok(/ctx\.memoryBlock/.test(promptsSrc), 'systemPrompt does not carry the memory block')
   // positive controls: a hard-coded header in the prompt would duplicate the
-  // block; the shared header itself must exist (the patterns are not vacuous)
-  assert.ok(!/Known facts about the user/.test(loopSrc), 'loop.ts hard-codes the facts header')
-  assert.ok(!/Known facts about the user/.test(rendererSrc), 'the renderer hard-codes the facts header')
-  assert.ok(/Known facts about the user/.test(sharedMemorySrc), 'the shared header is missing (the patterns above are vacuous)')
+  // block; the shared headers themselves must exist (the patterns are not vacuous)
+  assert.ok(!/USER PROFILE/.test(loopSrc), 'loop.ts hard-codes the facts header')
+  assert.ok(!/USER PROFILE/.test(rendererSrc), 'the renderer hard-codes the facts header')
+  assert.ok(/USER PROFILE/.test(sharedMemorySrc) && /NOTES/.test(sharedMemorySrc), 'the shared headers are missing (the patterns above are vacuous)')
 })
 
 check('row 03: the loop refreshes the memory cache before the prompt, and passes the project id', () => {
   assert.ok(/await loadMemory\(\)/.test(loopSrc), 'loop.ts does not await loadMemory()')
-  assert.ok(loopSrc.indexOf('await loadMemory()') < loopSrc.indexOf('factsForContext('), 'factsForContext runs before loadMemory')
+  assert.ok(loopSrc.indexOf('await loadMemory()') < loopSrc.indexOf('memorySnapshotFor('), 'the memory block is built before the cache is refreshed')
   assert.ok(/projectId: sessionProjectId/.test(loopSrc), 'the loop does not pass the session project into ctx')
   // positive control: the old wiring without the project id does not match
   assert.ok(!/attachedFiles: req\.filePaths,\n\s*\.\.\.\(projectInstructions/.test(loopSrc))
@@ -816,6 +819,85 @@ check('G18: finishReason length without JSON is the cut outcome, not a correctiv
   feedTurnChunk(lateReply, { requestId: 'r5', done: false, content: '{"answer": "done"}' })
   feedTurnChunk(lateReply, { requestId: 'r5', done: false, finishReason: 'length' })
   assert.equal(decideTurn(lateReply, CHAT_TOOLS).kind, 'reply')
+  // owner 2026-12-19: the preamble that ended a real run ("I am exploring
+  // the project directory... Let me check... with `list_files`.") must fire
+  // the announce nudge, else the run ends on the preamble as its answer
+  assert.ok(isAnnouncement('I am exploring the project directory to see what files are available. Let me check the folder structure with `list_files`.'), 'a present-continuous announcement fires the nudge')
+  assert.ok(isAnnouncement("I'm checking the folder structure now."), 'the contracted form fires too')
+  // positive controls: real answers, "let me know" and questions never nudge
+  assert.ok(!isAnnouncement('The project contains one file: solar.html.'), 'a real answer is not an announcement')
+  assert.ok(!isAnnouncement('Let me know if you want the table again.'), 'a let-me-know is a real answer')
+  assert.ok(!isAnnouncement('What files do we have here?'), 'a reply ending in a question is an answer')
+  // owner 2026-12-19: the fabricated completion that ended a real run (the
+  // rename never happened) must fire the claim nudge instead of answering
+  assert.ok(claimsUnrunAction('Done - the file has been renamed from solar.html to solar-new.html.'), 'a claimed rename with nothing renamed fires the claim nudge')
+  assert.ok(claimsUnrunAction('The file has been renamed.'), 'the passive form fires too')
+  // owner 2026-12-19: the same fabrication in Romanian (the run answered in
+  // Romanian) fires too
+  assert.ok(claimsUnrunAction('Fișierul a fost redenumită cu succes din solar.html în solar-new.html.'), 'the Romanian passive claim fires')
+  assert.ok(claimsUnrunAction('Gata, am redenumit fișierul.'), 'the Romanian perfect claim fires')
+  // positive controls: real answers and non-claims never fire
+  assert.ok(!claimsUnrunAction('Done - the test passed.'), 'a passed test is not a file claim')
+  assert.ok(!claimsUnrunAction('The project contains one file: solar.html.'), 'a plain answer is not a claim')
+  assert.ok(!claimsUnrunAction('Există un singur fișier în folder: solar.html.'), 'a Romanian listing is not a claim')
+  assert.ok(!claimsUnrunAction('Fișierul conține trei linii.'), 'a Romanian description is not a claim')
+  // owner 2026-12-19 (B2): a denial is not a claim. The negation guard keeps
+  // the true positives above firing while these do not.
+  assert.ok(!claimsUnrunAction('Nu am șters nimic, fișierul e intact.'), 'a Romanian denial is not a claim')
+  assert.ok(!claimsUnrunAction('Nu am redenumit fișierul.'), 'the Romanian perfect denial is not a claim')
+  assert.ok(!claimsUnrunAction('Done - I have not renamed the file.'), 'the negation after done is not a claim')
+  assert.ok(!claimsUnrunAction('The file was not renamed.'), 'the negated passive is not a claim')
+  // positive controls: the same verbs affirmed still fire
+  assert.ok(claimsUnrunAction('Am șters fișierul.'), 'the affirmed Romanian perfect still fires')
+  assert.ok(claimsUnrunAction('Done - I renamed the file.'), 'the affirmed English claim still fires')
+  // owner 2026-12-19: the universal backstop is a one-word judge call, so the
+  // judge prompt carries the request, the answer and the zero-call fact, and
+  // its yes/no parse stays language-light and fails open on anything else
+  const judge = claimJudgeMessages('rename solar.html to solar-new.html', 'Fișierul a fost redenumit.')
+  assert.ok(/YES or NO/.test(judge.system), 'the judge is bound to one word')
+  assert.ok(/TOOL CALLS EXECUTED IN THE RUN: none/.test(judge.user), 'the judge knows no tool call ran')
+  assert.ok(judge.user.includes('rename solar.html to solar-new.html') && judge.user.includes('Fișierul a fost redenumit.'), 'the judge sees the request and the answer')
+  assert.ok(judgeSaysClaim('YES'), 'a YES verdict claims')
+  assert.ok(judgeSaysClaim('Da.'), 'a Romanian yes claims')
+  assert.ok(!judgeSaysClaim('NO'), 'a NO verdict does not claim')
+  assert.ok(!judgeSaysClaim('Nu, nimic nu a fost redenumit.'), 'a negation does not claim')
+  assert.ok(!judgeSaysClaim('maybe'), 'an unparseable verdict fails open')
+  // owner 2026-12-19: raw tool JSON must never ride the live stream
+  const gate = createStreamGate()
+  const v1 = gate('Sure, one moment. ')
+  assert.ok(v1.forward === 'Sure, one moment. ' && v1.clear === null, 'prose streams live')
+  const v2 = gate('{')
+  assert.ok(v2.forward === '' && v2.clear === null, 'a lone brace is held, not shown')
+  const v3 = gate('"tool')
+  assert.ok(v3.forward === '' && v3.clear === 'Sure, one moment. ', 'the JSON start clears the card to the prose before it')
+  const v4 = gate(': "write_file"')
+  assert.ok(v4.forward === '' && v4.clear === null, 'the rest of the JSON stays hidden')
+  const proseGate = createStreamGate()
+  assert.ok(proseGate('Hi ').forward === 'Hi ', 'prose streams before the brace')
+  assert.ok(proseGate('{').forward === '', 'the brace is held')
+  const cleared = proseGate('"tool')
+  assert.ok(cleared.clear === 'Hi ', 'the clear carries the prose, not the fragment')
+  const braceGate = createStreamGate()
+  assert.ok(braceGate('a {').forward === 'a ', 'prose before the brace streams')
+  assert.ok(braceGate('xyz').forward === '', 'the brace tail is held while it can still grow')
+  assert.ok(braceGate('uvwxyz').forward === '{xyzuvwxyz', 'the tail releases when it cannot be a JSON start')
+  // owner 2026-12-19: the Qwen/Hermes tag shape seen live on Strata: the call
+  // runs as a tool call, and the live stream never carries it either
+  const closeP = '</' + 'parameter>'
+  const closeF = '</' + 'function>'
+  const tagText = '<tool_call><function=write_file><parameter=path>mars.html' + closeP + '<parameter=content><!DOCTYPE html><h1>MARS</h1>' + closeP + closeF + '</' + 'tool_call>'
+  const tagReply = parseAgentReplyWithProse(tagText, ['write_file'])
+  assert.ok(tagReply.kind === 'reply' && tagReply.reply.kind === 'tool' && tagReply.reply.name === 'write_file', 'the tag shape parses as the call')
+  assert.ok(tagReply.reply.args.path === 'mars.html' && tagReply.reply.args.content === '<!DOCTYPE html><h1>MARS</h1>', 'the parameter values stay verbatim')
+  const numText = '<tool_call><function=read_file><parameter=path>a.txt' + closeP + '<parameter=offset>10' + closeP + closeF + '</' + 'tool_call>'
+  const numReply = parseAgentReply(numText, ['read_file'])
+  assert.ok(numReply !== null && numReply.kind === 'tool' && numReply.args.offset === 10, 'a numeric parameter parses as a number')
+  assert.ok(parseAgentReply(tagText, ['write_file'])?.kind === 'tool', 'the strict path reads the tag shape too')
+  const unknownTag = parseAgentReplyWithProse('<tool_call><function=nope_tool><parameter=x>1' + closeP + closeF + '</' + 'tool_call>', ['write_file'])
+  assert.ok(unknownTag.kind === 'broken', 'an unallowed tag tool stays an attempt, not an answer')
+  const tagGate = createStreamGate()
+  assert.ok(tagGate('<').forward === '', 'the tag start is held, not shown')
+  assert.ok(tagGate('tool_call').clear === '', 'and cleared to the prose before it')
   // unreported numbers are left out of the sentence, never guessed
   assert.match(cutMessage({}), /^The answer was cut by the token limit\. /)
   assert.match(cutMessage({ evalCount: 512 }), /^The answer was cut by the token limit \(512 tokens\)\. /)
@@ -836,10 +918,11 @@ check('row 14: the loop routes its chunks and its decision through the pure turn
 // G8 (row 11, plan §10.2): update_plan AND web_search in; row 25 grew the
 // list to sixteen; row 40 grew it to nineteen; row 48 part 6 grew it to
 // TWENTY-TWO with the background process tools; rows 62/63 to twenty-six;
-// row 64 part 2 to TWENTY-SEVEN with export_document
-check('G8 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES is twenty-eight, the plan, web, process, system_info, research, export and memory-listing tools in', () => {
-  assert.equal(guardsRow03.ALL_TOOL_NAMES.length, 28)
-  for (const t of ['system_info', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'export_document']) assert.ok(guardsRow03.ALL_TOOL_NAMES.includes(t), `${t} is missing from ALL_TOOL_NAMES`)
+// row 64 part 2 to TWENTY-SEVEN with export_document; row 90 to TWENTY-NINE
+// with search_sessions
+check('G8 (rows 48, 62, 63, 64, 90 + 2026-12-17): ALL_TOOL_NAMES is twenty-nine, the plan, web, process, system_info, research, export and memory tools in', () => {
+  assert.equal(guardsRow03.ALL_TOOL_NAMES.length, 29)
+  for (const t of ['system_info', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'export_document', 'search_sessions']) assert.ok(guardsRow03.ALL_TOOL_NAMES.includes(t), `${t} is missing from ALL_TOOL_NAMES`)
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('update_plan'), 'update_plan is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('web_search'), 'web_search is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('use_skill'), 'use_skill is missing from ALL_TOOL_NAMES')
@@ -850,16 +933,17 @@ check('G8 (rows 48, 62, 63, 64 + 2026-12-17): ALL_TOOL_NAMES is twenty-eight, th
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('start_process'), 'start_process is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('process_output'), 'process_output is missing from ALL_TOOL_NAMES')
   assert.ok(guardsRow03.ALL_TOOL_NAMES.includes('stop_process'), 'stop_process is missing from ALL_TOOL_NAMES')
-  // positive control: the same length check fails on the old twenty-seven-name
-  // list (2026-12-17 list_facts changed it), the old twenty-six-name
-  // list (row 64 changed it), the old twenty-two, nineteen and sixteen-name
-  // lists and on a hypothetical twenty-nine-name list
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 27).length, 28))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 26).length, 28))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 22).length, 28))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 19).length, 28))
-  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 16).length, 28))
-  assert.throws(() => assert.equal([...guardsRow03.ALL_TOOL_NAMES, 'web_search_x'].length, 28))
+  // positive control: the same length check fails on the old twenty-eight-name
+  // list (row 90 search_sessions changed it), the old twenty-seven-name list,
+  // the old twenty-six-name list, the old twenty-two, nineteen and sixteen-name
+  // lists and on a hypothetical extra name
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.filter((t) => t !== 'search_sessions').length, 29))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 27).length, 29))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 26).length, 29))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 22).length, 29))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 19).length, 29))
+  assert.throws(() => assert.equal(guardsRow03.ALL_TOOL_NAMES.slice(0, 16).length, 29))
+  assert.throws(() => assert.equal([...guardsRow03.ALL_TOOL_NAMES, 'web_search_x'].length, 29))
 })
 
 // G9: DESTRUCTIVE_TOOLS grew with row 48 part 6 (start_process carries the

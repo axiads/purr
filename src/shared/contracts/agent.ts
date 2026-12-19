@@ -35,6 +35,9 @@ export type ToolName =
   // the model can manage its memory: list_facts shows the ids, then
   // remember_fact adds or updates one and forget_fact removes one
   | 'list_facts'
+  // row 90: the read-only search over earlier sessions (every session, not
+  // destructive, no confirmation - the place for what memory refuses)
+  | 'search_sessions'
   // M5B row 05: the files-mode shell/edit tools
   | 'run_shell'
   | 'edit_file'
@@ -117,6 +120,12 @@ export type AgentEvent =
   // into rows (tool calls are no longer stepper items).
   | { kind: 'tool_call';  runId: string; stepId: string; call: ToolCall; ts: number }
   | { kind: 'token';      runId: string; text: string }
+  // owner 2026-12-19: the answer streams live while the model writes it (the
+  // loop forwards the content deltas as token events); a turn whose text is
+  // NOT the answer (tool narration, an announce/verify nudge, a timed-out or
+  // cut attempt) takes its streamed text back with this replacement, and the
+  // answer turn replaces whatever was streamed with the exact final text
+  | { kind: 'answer_replace'; runId: string; text: string }
   | { kind: 'kpi';        runId: string; key: string; label: string; value: string; sub?: string }
   | { kind: 'table';      runId: string; title: string; columns: string[]; rows: string[][] }
   // the plan's snippet repeats "kind" here (invalid TS); the second field

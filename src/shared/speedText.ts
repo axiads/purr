@@ -19,6 +19,13 @@ function fmtTok(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1)
 }
 
+/** The one display form of a tok/s figure, everywhere a speed is shown
+    (run card header, message stats line, telemetry panel, waiting line):
+    rounded by roundTok, whole numbers without a trailing '.0'. */
+export function formatTokSpeed(v: number): string {
+  return fmtTok(roundTok(v))
+}
+
 /** 'about X-Y tok/s' (or 'about X tok/s' for a single figure). */
 export function formatSpeed(est: { low: number; high: number }): string {
   const low = roundTok(est.low)

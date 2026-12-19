@@ -3,6 +3,7 @@
    and 7. No DOM, no Electron: scripts/test-ux-batch4-a.mjs loads
    this module directly (Node type stripping).
    ============================================================ */
+import { formatTokSpeed } from './speedText'
 
 /** One figure of the run card header ('12 tok/s', '340 tok', '5.2 GB'). */
 export interface RunMetaStat {
@@ -17,7 +18,7 @@ export interface RunMetaStat {
     a cloud provider) never shows a local VRAM number such as '0.0 GB'. */
 export function runMetaStats(i: { speed: number; tokens: number; vramGb: number | null }): RunMetaStat[] {
   const out: RunMetaStat[] = [
-    { role: 'speed', value: (Number.isFinite(i.speed) ? i.speed : 0).toFixed(0), unit: 'tok/s' },
+    { role: 'speed', value: formatTokSpeed(Number.isFinite(i.speed) ? i.speed : 0), unit: 'tok/s' },
     { role: 'tokens', value: String(Number.isFinite(i.tokens) ? i.tokens : 0), unit: 'tok' },
   ]
   if (i.vramGb !== null && Number.isFinite(i.vramGb)) out.push({ role: 'vram', value: i.vramGb.toFixed(1), unit: 'GB' })

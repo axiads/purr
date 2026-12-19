@@ -123,8 +123,9 @@ const sendText = (text) => evalJs(`(() => {
 })()`);
 const lastCard = `[...document.querySelectorAll('#messages .run-card')].pop()`;
 /** samples the last card's running state every 150 ms until it is final
-    (owner 2026-12-17: the phase line is gone; the card shows the header
-    status, the bar's percent and the header's tok/s while it runs) */
+    (owner 2026-12-19: the header's tok/s is gone with the move of the figures
+    to the footer; while it runs the card shows the header status, the bar's
+    percent and the answer flowing in) */
 const watchRun = (timeoutMs) => evalJs(`(async () => {
   const lines = [];
   const t0 = performance.now();
@@ -132,8 +133,8 @@ const watchRun = (timeoutMs) => evalJs(`(async () => {
     const card = ${lastCard};
     const st = card?.querySelector('.run-status');
     const fill = card?.querySelector('.run-bar>div');
-    const meta = card?.querySelector('.run-meta');
-    const cur = (st?.textContent ?? '') + '|' + (fill?.style.width ?? '') + '|' + (meta?.textContent ?? '');
+    const ans = card?.querySelector('.agent-answer');
+    const cur = (st?.textContent ?? '') + '|' + (fill?.style.width ?? '') + '|' + (ans?.textContent ?? '');
     if (st && cur !== lines[lines.length - 1]) lines.push(cur);
     if (card && card.dataset.status !== 'running' && lines.length > 0) break;
     await new Promise((r) => setTimeout(r, 150));
@@ -167,8 +168,10 @@ try {
       && !slow.lines.some((l) => /\d+(\.\d+)?s\b/.test(l.split('|')[0])), JSON.stringify(slow.lines.slice(0, 4)));
   check('slow engine: the engine-reported prompt progress shows as the bar percent',
     slow.lines.some((l) => /\|\d+%/.test(l)), JSON.stringify(slow.lines.slice(0, 8)));
-  check('slow engine: the live tok/s shows in the card header while it writes',
-    slow.lines.some((l) => /tok\/s/.test(l)), JSON.stringify(slow.lines.slice(-4)));
+  // owner 2026-12-19 (b4aa69e): the tok/s figure left the card header; the
+  // ended card's footer row carries it
+  check('slow engine: the header shows no tok/s while it writes, and the ended card carries it in its footer',
+    !slow.lines.some((l) => /tok\/s/.test(l)) && slow.final && /tok\/s/.test(slow.text), JSON.stringify({ lines: slow.lines.slice(-2), text: slow.text.slice(-120) }));
   check('slow engine: the run is never cut (answer complete, no banner), although it took several deadlines',
     slow.final && /^Slow answer( word){39}/.test(slow.answer.trim()) && slow.notes.length === 0, JSON.stringify({ answer: slow.answer.slice(0, 80), notes: slow.notes }));
   const s1 = await engineStats();

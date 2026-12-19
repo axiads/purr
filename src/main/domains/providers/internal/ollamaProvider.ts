@@ -327,6 +327,9 @@ export async function streamChat(
           evalDurationNs,
           ttftMs: firstTokenMs,
           totalMs,
+          // timpul de decode al serverului (eval_duration), in ms; cand nu-l
+          // raporteaza, restul timpului dupa primul token
+          decodeMs: evalDurationNs > 0 ? evalDurationNs / 1e6 : Math.max(totalMs - firstTokenMs, 0),
           tokPerSec: evalDurationNs > 0 ? (evalCount / evalDurationNs) * 1e9 : 0,
           ...(promptEvalCount !== undefined ? { promptTokens: promptEvalCount } : {}),
         }

@@ -24,7 +24,11 @@
 //      the window sends no second engine request (the fixture numbers its
 //      facts per request, so a leaked call would be observable),
 //   8. sendReal appends the same shared facts block to its system message
-//      (decision (d)) and sends no block when the scope has no facts.
+//      (decision (d)) and sends no block when the scope has no facts,
+//   9. the migration notice (row 89),
+//   10. the Notes fills are per zone: a full global zone reads full, never
+//      hides behind the sum with the project zones (2026-12-18),
+//   11. a refused "tine minte" in chat toasts the full zone, saves nothing.
 //
 // Usage: npm run build && node scripts/test-memory-ui.mjs
 import { spawn } from 'node:child_process';
@@ -137,14 +141,19 @@ const engineServer = createServer((req, res) => {
       const chatReq = JSON.parse(body || '{}');
       lastChatRequest = chatReq;
       const messages = chatReq.messages || [];
-      const isExtract = messages.some((m) => m.role === 'system' && String(m.content ?? '').includes('JSON array of operations'));
+      const isExtract = messages.some((m) => m.role === 'system' && String(m.content ?? '').includes('Reply with a JSON array and nothing else'));
       let reply;
       if (isExtract) {
         // the fixture numbers its facts per request: a leaked (throttled)
-        // extraction would add higher-numbered facts, observable in memory.json
+        // extraction would add higher-numbered facts, observable in memory.json.
+        // row 88: each fact is grounded in the first user line (U1) so the
+        // add-only grounding check keeps it.
         const firstUser = messages.find((m) => m.role === 'user');
         const marker = (String(firstUser?.content ?? '').match(/\[\[MEMUI:([A-Z]+)\]\]/) ?? [])[1] ?? 'NONE';
-        reply = '```json\n' + JSON.stringify([`auto fact for ${marker} req ${engineRequests}`, `second auto fact for ${marker} req ${engineRequests}`]) + '\n```';
+        reply = '```json\n' + JSON.stringify([
+          { target: 'notes', fact: `auto fact for ${marker} req ${engineRequests}`, from: 'U1' },
+          { target: 'notes', fact: `second auto fact for ${marker} req ${engineRequests}`, from: 'U1' },
+        ]) + '\n```';
       } else {
         reply = '{"answer": "ok"}';
       }
@@ -297,13 +306,16 @@ const seededData = {
   migrations: ['v1-to-v2', 'v2-to-v3'],
 };
 
+// row 89: a version 2 file with both targets, so the popover opens straight on
+// the two groups (no migration). The migration notice is tested separately by
+// dropping a memory.v1.json into the data dir further down.
 const seededMemory = {
-  version: 1,
+  version: 2,
   facts: [
-    { id: 'mem-uifact1', fact: 'Seeded global explicit fact', scope: 'global', source: 'explicit', updatedAt: NOW + 1 },
-    { id: 'mem-uifact2', fact: 'Seeded global auto fact', scope: 'global', source: 'auto', updatedAt: NOW + 2 },
-    { id: 'mem-uifact3', fact: 'Seeded project fact', scope: PROJ_A, source: 'explicit', updatedAt: NOW + 3 },
-    { id: 'mem-uifact4', fact: 'Seeded other project fact', scope: PROJ_B, source: 'explicit', updatedAt: NOW + 4 },
+    { id: 'mem-uifact1', fact: 'Seeded user profile fact', scope: 'global', target: 'user', source: 'explicit', updatedAt: NOW + 1 },
+    { id: 'mem-uifact2', fact: 'Seeded global auto note', scope: 'global', target: 'notes', source: 'auto', updatedAt: NOW + 2 },
+    { id: 'mem-uifact3', fact: 'Seeded project note', scope: PROJ_A, target: 'notes', source: 'explicit', updatedAt: NOW + 3 },
+    { id: 'mem-uifact4', fact: 'Seeded other project note', scope: PROJ_B, target: 'notes', source: 'explicit', updatedAt: NOW + 4 },
   ],
 };
 
@@ -365,24 +377,41 @@ const render1 = await evalJs(`(async () => {
     await new Promise((r) => setTimeout(r, 100));
     if (box && box.querySelectorAll('.ep-row').length >= 4) break;
   }
-  const rows = [...box.querySelectorAll('.ep-row')].map((row) => ({
-    fact: row.querySelector('.ep-name')?.textContent,
-    // row 83: the scope pill (Global / Project: <name>); the source is its tip
-    badges: (() => { const p = row.querySelector('[data-role="mem-scope"]'); if (!p) return []; return [p.textContent.startsWith('Project') ? 'project' : p.textContent.toLowerCase(), p.title === 'Learned from a chat' ? 'auto' : 'manual']; })(),
-    // row 49 part 4: the delete control is the trash icon button now
-    hasDel: !!row.querySelector('[data-role="mem-remove"]'),
+  const groups = [...box.querySelectorAll('.mem-group')].map((g) => ({
+    title: g.querySelector('.mem-group-title')?.textContent,
+    // 2026-12-18: one fill line per store - Notes carries Global + each project
+    fills: [...g.querySelectorAll('[data-role="mem-fill"]')].map((el) => ({ text: el.textContent, cls: el.className })),
+    // row 89: the scope pill (Global / Project: <name>) and the source badge
+    rows: [...g.querySelectorAll('.ep-row')].map((row) => ({
+      fact: row.querySelector('.ep-name')?.textContent,
+      scope: row.querySelector('[data-role="mem-scope"]')?.textContent,
+      source: row.querySelector('[data-role="mem-source"]')?.textContent,
+      hasDel: !!row.querySelector('[data-role="mem-remove"]'),
+    })),
   }));
-  return { rows, count: document.querySelector('#memCount')?.textContent, allActive: document.querySelector('#memFilterAll')?.classList.contains('primary') };
+  return { groups, rowCount: box.querySelectorAll('.ep-row').length, count: document.querySelector('#memCount')?.textContent, allActive: document.querySelector('#memFilterAll')?.classList.contains('primary') };
 })()`).catch((e) => ({ error: String(e) }));
-check('memory-ui: opening the popover lists the seeded facts with badges and delete buttons',
-  render1.rows?.length === 4
-    // row 42 part 18: the source badge of an explicit save reads 'manual'
-    // (the stored value stays 'explicit'); this check pinned 'explicit'
-    && render1.rows[0].fact === 'Seeded global explicit fact' && render1.rows[0].badges.join(',') === 'global,manual' && render1.rows[0].hasDel
-    && render1.rows[1].badges.join(',') === 'global,auto'
-    && render1.rows[2].badges.join(',') === 'project,manual'
+check('memory-ui: the popover opens on two groups (User profile, Notes) with fills, source badges and delete buttons',
+  render1.groups?.length === 2
+    && render1.groups[0].title === 'User profile'
+    && render1.groups[0].rows.length === 1
+    && render1.groups[0].rows[0].fact === 'Seeded user profile fact'
+    && render1.groups[0].rows[0].source === 'you'
+    && render1.groups[0].rows[0].scope === 'Global'
+    && render1.groups[0].rows[0].hasDel
+    && render1.groups[0].fills.length === 1
+    && /\/ 1,000 characters$/.test(render1.groups[0].fills[0]?.text ?? '')
+    && render1.groups[1].title === 'Notes'
+    && render1.groups[1].rows.length === 3
+    && render1.groups[1].rows.some((r) => r.source === 'auto')
+    && render1.groups[1].rows.some((r) => r.source === 'you')
+    && render1.groups[1].fills.length === 3
+    && render1.groups[1].fills[0]?.text === `Global: ${'Seeded global auto note'.length} / 1,500 characters`
+    && render1.groups[1].fills[1]?.text === `Project: UI Test Project: ${'Seeded project note'.length} / 1,500 characters`
+    && render1.groups[1].fills[2]?.text === `Project: UI Test Project B: ${'Seeded other project note'.length} / 1,500 characters`
+    && render1.rowCount === 4
     && render1.count === '4 facts' && render1.allActive === true,
-  JSON.stringify(render1).slice(0, 300));
+  JSON.stringify(render1).slice(0, 400));
 
 /* 2. the chips filter: All 4, Global 2, Project(projA) 3 rows ---- */
 
@@ -424,15 +453,15 @@ async function chipRows(chipSel) {
 
 const globalRows = await chipRows('#memFilterGlobal');
 check('memory-ui: the Global chip lists only the global facts',
-  globalRows.rows?.length === 2 && globalRows.rows.includes('Seeded global explicit fact') && globalRows.rows.includes('Seeded global auto fact') && globalRows.active === true,
+  globalRows.rows?.length === 2 && globalRows.rows.includes('Seeded user profile fact') && globalRows.rows.includes('Seeded global auto note') && globalRows.active === true,
   JSON.stringify(globalRows).slice(0, 250));
 const projectRows = await chipRows('#memFilterProject');
 check('memory-ui: the Project chip lists global + the session project facts (the other project stays out)',
-  projectRows.rows?.length === 3 && projectRows.rows.includes('Seeded project fact') && !projectRows.rows.includes('Seeded other project fact'),
+  projectRows.rows?.length === 3 && projectRows.rows.includes('Seeded project note') && !projectRows.rows.includes('Seeded other project note'),
   JSON.stringify(projectRows).slice(0, 250));
 const allRows = await chipRows('#memFilterAll');
 check('memory-ui: the All chip lists every fact again',
-  allRows.rows?.length === 4 && allRows.rows.includes('Seeded other project fact'),
+  allRows.rows?.length === 4 && allRows.rows.includes('Seeded other project note'),
   JSON.stringify(allRows).slice(0, 250));
 if (spyState === 'spy-ok') {
   const calls = allRows.calls ?? [];
@@ -451,17 +480,17 @@ if (spyState === 'spy-ok') {
 
 const del1 = await evalJs(`(async () => {
   const box = document.querySelector('#settingsMemory');
-  const row = [...box.querySelectorAll('.ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
+  const row = [...box.querySelectorAll('.ep-row')].find((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global auto note');
   if (!row) return { error: 'row missing' };
   // row 83: the mockup's inline confirmation "Delete this fact? Delete / Keep"
   row.querySelector('[data-role="mem-remove"]').click();
   await new Promise((r) => setTimeout(r, 100));
   const confirmText = box.querySelector('[data-role="mem-confirm"]')?.textContent ?? '';
-  const stillBeforeOk = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
+  const stillBeforeOk = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global auto note');
   box.querySelector('[data-role="mem-confirm-yes"]')?.click();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    const still = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global explicit fact');
+    const still = [...box.querySelectorAll('.ep-row')].some((r) => r.querySelector('.ep-name')?.textContent === 'Seeded global auto note');
     if (!still) break;
   }
   return {
@@ -476,7 +505,7 @@ const diskAfterDel = readMemory();
 check('memory-ui: the delete button removes the row, the disk entry and toasts',
   del1.rowsLeft === 3 && del1.toast.includes('Fact forgotten') && del1.count === '3 facts'
     && del1.stillBeforeOk === true && /Delete this fact\?/.test(del1.confirmText ?? '')
-    && diskAfterDel && !diskAfterDel.facts.some((f) => f.id === 'mem-uifact1'),
+    && diskAfterDel && !diskAfterDel.facts.some((f) => f.id === 'mem-uifact2'),
   JSON.stringify({ del1, diskIds: diskAfterDel?.facts?.map((f) => f.id) }).slice(0, 300));
 
 // leave the Project filter on: on a session without a project it must fall back to All (review 1)
@@ -581,7 +610,9 @@ check('memory-ui: the 60 s throttle holds a second extraction of the same sessio
   dirSecond?.extracted === 0 && dirFacts2.length === 2 && !dirFacts2.some((f) => f.fact.includes('req 4')) && countAfterD2 === 3,
   JSON.stringify({ dirSecond, dirFacts: dirFacts2.map((f) => f.fact), countAfterD2 }).slice(0, 300));
 
-/* 8. sendReal injects the same facts block (decision (d)); none without facts */
+/* 8. the agent prompt injects the memory blocks (row 88); none without facts
+   (row 62: the single-shot sendReal path is gone, every message runs through
+   the agent runtime, whose system prompt carries the frozen memory snapshot) */
 
 await clickSession('Mem UI General Session'); // leaves sess-a: threshold not met, no extraction
 await sleep(400);
@@ -613,26 +644,144 @@ async function waitUserMessage(marker) {
 await sendComposer('hello facts please');
 const reqWithFacts = await waitUserMessage('hello facts please');
 const sysWithFacts = (reqWithFacts?.messages ?? []).find((m) => m.role === 'system');
-check('memory-ui: sendReal appends the shared facts block to its system message (global scope)',
-  !!sysWithFacts && String(sysWithFacts.content ?? '').includes('Known facts about the user')
-    && String(sysWithFacts.content ?? '').includes('Seeded global auto fact')
+// the full headers, not the bare words: the memory guidance itself says
+// "shown above as USER PROFILE and NOTES", so the bare words are in every
+// prompt and only the block headers prove the block was injected
+check('memory-ui: the agent prompt injects the USER PROFILE and NOTES blocks for the session scope',
+  !!sysWithFacts && String(sysWithFacts.content ?? '').includes('USER PROFILE (who the user is)')
+    && String(sysWithFacts.content ?? '').includes('NOTES (your notes')
+    && String(sysWithFacts.content ?? '').includes('Seeded user profile fact')
     && String(sysWithFacts.content ?? '').includes('auto fact for GLOB'),
   JSON.stringify({ content: String(sysWithFacts?.content ?? '').slice(0, 200) }).slice(0, 300));
 
 // empty the global facts through the real remove IPC: a General session then
-// sends without a block (no block when there are no facts)
+// sends without a block (no block when there are no facts). The switch to the
+// Short session leaves the General one, whose extraction lands first, so the
+// scope is empty at send time.
+await clickSession('Mem UI Short Session'); // leaves the General session
+await sleep(1600); // let that extraction finish before emptying the scope
 const globalIds = (await evalJs(`(async () => (await window.purr.memory.list({ scope: 'global' })).map((f) => f.id))()`).catch(() => [])) ?? [];
 for (const id of globalIds) {
   await evalJs(`window.purr.memory.remove({ id: ${JSON.stringify(id)} })`).catch(() => undefined);
 }
-await clickSession('Mem UI Short Session'); // leaves sess-b: threshold not met
-await sleep(400);
+await sleep(300);
 await sendComposer('hello again');
 const reqNoFacts = await waitUserMessage('hello again');
 const sysNoFacts = (reqNoFacts?.messages ?? []).find((m) => m.role === 'system');
-check('memory-ui: sendReal sends no facts block when the scope has no facts',
-  !!sysNoFacts && !String(sysNoFacts.content ?? '').includes('Known facts about the user'),
+check('memory-ui: the agent prompt sends no memory block when the scope has no facts',
+  !!sysNoFacts && !String(sysNoFacts.content ?? '').includes('USER PROFILE (who the user is)') && !String(sysNoFacts.content ?? '').includes('NOTES (your notes'),
   JSON.stringify({ content: String(sysNoFacts?.content ?? '').slice(0, 160) }).slice(0, 250));
+
+/* 9. the migration notice (row 89): a memory.v1.json in the data dir shows the
+   line with the path and a Dismiss that hides it and saves the settings flag.
+   The seeded file is version 2, so no migration runs; the backup() probe only
+   checks that memory.v1.json exists, so a dummy one is enough. */
+
+const v1BackupFile = join(dataDir, 'memory.v1.json');
+writeFileSync(v1BackupFile, JSON.stringify({ version: 1, facts: [] }, null, 2));
+const noticeOn = await evalJs(`(async () => {
+  document.querySelector('#btnSettings').click();
+  const box = document.querySelector('#settingsMemory');
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (box.querySelector('[data-role="mem-migration"]')) break;
+  }
+  const notice = box.querySelector('[data-role="mem-migration"]');
+  return {
+    present: !!notice,
+    text: notice?.textContent ?? '',
+    path: notice?.querySelector('.mono')?.textContent ?? '',
+    hasDismiss: !!notice?.querySelector('[data-role="mem-migration-dismiss"]'),
+  };
+})()`).catch((e) => ({ error: String(e) }));
+check('memory-ui: a memory.v1.json in the data dir shows the migration notice with the path and a Dismiss',
+  noticeOn.present === true && /memory\.v1\.json$/.test(noticeOn.path ?? '') && /memory\.v1\.json/.test(noticeOn.text ?? '') && noticeOn.hasDismiss === true,
+  JSON.stringify(noticeOn).slice(0, 250));
+
+const noticeOff = await evalJs(`(async () => {
+  document.querySelector('[data-role="mem-migration-dismiss"]').click();
+  const box = document.querySelector('#settingsMemory');
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (!box.querySelector('[data-role="mem-migration"]')) break;
+  }
+  const settings = await window.purr.settings.get();
+  return { gone: !box.querySelector('[data-role="mem-migration"]'), dismissed: settings.memoryMigrationDismissed === true };
+})()`).catch((e) => ({ error: String(e) }));
+check('memory-ui: Dismiss hides the migration notice and saves the settings flag',
+  noticeOff.gone === true && noticeOff.dismissed === true,
+  JSON.stringify(noticeOff).slice(0, 200));
+
+/* 10. row 88 + 2026-12-18: the Notes fills are per zone - a full global zone
+   reads full (1,500 / 1,500, warning colour) instead of hiding behind the sum
+   with the project zones (the old summed line read ~46% of 4,500 for the same
+   store). The User profile keeps its single line. */
+
+await evalJs(`document.querySelector('#btnSettingsPopClose').click(); true`).catch(() => undefined);
+await sleep(200);
+const mkFact = (id, fact, scope, target, source, i) => ({ id, fact, scope, target, source, updatedAt: NOW + i });
+writeFileSync(memoryFile, JSON.stringify({ version: 2, facts: [
+  // the user profile full: 3 x 300 + 100 = 1,000 = its budget
+  mkFact('mem-fu1', 'a'.repeat(300), 'global', 'user', 'explicit', 1),
+  mkFact('mem-fu2', 'b'.repeat(300), 'global', 'user', 'auto', 2),
+  mkFact('mem-fu3', 'c'.repeat(300), 'global', 'user', 'explicit', 3),
+  mkFact('mem-fu4', 'd'.repeat(100), 'global', 'user', 'auto', 4),
+  // the global notes full: 5 x 300 = 1,500 = its budget
+  ...[1, 2, 3, 4, 5].map((i) => mkFact(`mem-fn${i}`, 'n'.repeat(300), 'global', 'notes', 'auto', 10 + i)),
+  // two projects, partial
+  mkFact('mem-fpa', 'p'.repeat(300), PROJ_A, 'notes', 'explicit', 20),
+  mkFact('mem-fpb', 'q'.repeat(250), PROJ_B, 'notes', 'explicit', 21),
+] }, null, 2));
+const fills10 = await evalJs(`(async () => {
+  document.querySelector('#btnSettings').click();
+  const box = document.querySelector('#settingsMemory');
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (box.querySelectorAll('.mem-group').length >= 2) break;
+  }
+  document.querySelector('#memFilterAll').click();
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (box.querySelectorAll('.ep-row').length >= 11) break;
+  }
+  return [...box.querySelectorAll('.mem-group')].map((g) => ({
+    title: g.querySelector('.mem-group-title')?.textContent,
+    fills: [...g.querySelectorAll('[data-role="mem-fill"]')].map((el) => ({ text: el.textContent, cls: el.className })),
+  }));
+})()`).catch((e) => ({ error: String(e) }));
+const grp10 = (t) => (Array.isArray(fills10) ? fills10.find((g) => g.title === t) : null);
+const userG10 = grp10('User profile');
+const notesG10 = grp10('Notes');
+check('memory-ui: the Notes fills are per zone - a full global zone reads full, the projects keep their own fill',
+  userG10?.fills?.length === 1
+    && userG10.fills[0]?.text === '1,000 / 1,000 characters' && /\bwarn\b/.test(userG10.fills[0]?.cls ?? '')
+    && notesG10?.fills?.length === 3
+    && notesG10.fills[0]?.text === 'Global: 1,500 / 1,500 characters' && /\bwarn\b/.test(notesG10.fills[0]?.cls ?? '')
+    && notesG10.fills[1]?.text === 'Project: UI Test Project: 300 / 1,500 characters'
+    && notesG10.fills[2]?.text === 'Project: UI Test Project B: 250 / 1,500 characters',
+  JSON.stringify(fills10).slice(0, 400));
+
+/* 11. row 42 part 18 + 2026-12-18: "tine minte X" in a chat whose zone is
+   full tells the user which zone is full and that nothing was saved; the
+   store on disk stays untouched. */
+
+await evalJs(`document.querySelector('#btnSettingsPopClose').click(); true`).catch(() => undefined);
+await clickSession('Mem UI General Session');
+await sleep(300);
+await sendComposer('ține minte X');
+let toast11 = '';
+for (let i = 0; i < 40; i++) {
+  toast11 = (await evalJs(`(() => document.querySelector('#toasts')?.textContent ?? '')()`).catch(() => '')) ?? '';
+  if (/is full/.test(toast11)) break;
+  await sleep(250);
+}
+const diskUser11 = (readMemory()?.facts ?? []).filter((f) => f.target === 'user');
+check('memory-ui: a refused remember in chat toasts the full zone and saves nothing',
+  /User profile is full \(1,000 \/ 1,000 characters\); the fact was not saved/.test(toast11)
+    && diskUser11.length === 4 && !diskUser11.some((f) => f.fact.includes('tine minte')),
+  JSON.stringify({ toast11, userFacts: diskUser11.length }).slice(0, 300));
+
+try { rmSync(v1BackupFile, { force: true }); } catch { /* n/a */ }
 
 await cleanup();
 console.log(`\n${passed} passed, ${failed} failed`);

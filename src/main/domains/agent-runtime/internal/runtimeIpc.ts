@@ -7,6 +7,7 @@ import type { SessionCompactResult } from '../../../../shared/contracts/types'
 import { lockWebRtc } from '../../documents/ipc'
 import { isLoopbackUrl, processRegistry, toProcessView } from './processes'
 import { cancelOwnedCompactions, cancelSessionCompaction, compactSession } from './sessionCompact'
+import { dropMemorySnapshot } from './memorySnapshot'
 
 /** set by regProcesses: the app's checked external open (index.ts) */
 let openExternalChecked: (raw: unknown) => boolean = () => false
@@ -31,7 +32,10 @@ export function regProcesses(openExternal: (raw: unknown) => boolean): void {
   ipcMain.handle('agent:processes:stop', (_ev, id: unknown) => processRegistry.stop(String(id)))
   // the renderer calls this when the session is deleted: no orphans
   ipcMain.handle('agent:processes:stop-session', (_ev, sessionId: unknown) => {
-    processRegistry.stopSession(String(sessionId))
+    const id = String(sessionId)
+    processRegistry.stopSession(id)
+    // row 88: the session is deleted - its frozen memory snapshot goes with it
+    dropMemorySnapshot(id)
   })
   ipcMain.handle('agent:processes:open-external', (_ev, url: unknown) => {
     // loopback ONLY (row 48 part 6): any other URL is refused before the

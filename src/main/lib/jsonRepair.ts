@@ -79,6 +79,11 @@ export function extractFirstJsonObject(text: string): string | null {
  * null); the prose acceptance lives in parseAgentReplyWithProse below.
  */
 export function parseAgentReply(text: string, allowedTools: AllowedToolName[]): AgentReply | null {
+  // owner 2026-12-19: the Qwen/Hermes tag shape ('<tool_call><function=name>')
+  // is a real call before any JSON object inside its parameter can be mistaken
+  // for the reply
+  const tagCall = parseXmlToolCall(text, allowedTools)
+  if (tagCall) return tagCall
   // row 42 (part 24): extract from the reply AS IT STANDS first. The model
   // can legitimately carry ``` fences inside its answer string (a fenced
   // block in the final answer); stripping fences from the whole message
@@ -232,6 +237,28 @@ export function parseXmlInvoke(text: string, allowedTools: AllowedToolName[]): A
   return { kind: 'tool', name: name as AllowedToolName, args }
 }
 
+/** The Qwen/Hermes tag shape ('<tool_call><function=write_file><parameter=path>
+    mars.html</parameter ... </function></tool_call>', seen live on Strata with
+    qwen4) as a tool call: the parameter values stay verbatim text unless they
+    parse as JSON (an offset), like parseXmlInvoke. null when there is no tag
+    block or the tool is not allowed. */
+export function parseXmlToolCall(text: string, allowedTools: AllowedToolName[]): AgentReply | null {
+  const m = /<tool_call>\s*<function\s*=\s*([\w.-]+)\s*>([\s\S]*?)(?:<\/function>|$)/.exec(text)
+  if (!m) return null
+  const name = m[1].trim()
+  if (!allowedTools.includes(name as AllowedToolName)) return null
+  const args: Record<string, unknown> = {}
+  const pre = /<parameter\s*=\s*([\w.-]+)\s*>([\s\S]*?)(?:<\/parameter>|(?=<parameter\s)|(?=<\/function>)|$)/g
+  let p: RegExpExecArray | null
+  while ((p = pre.exec(m[2])) !== null) {
+    const raw = p[2]
+    let value: unknown = raw
+    try { value = JSON.parse(raw.trim()) } catch { value = raw }
+    args[p[1].trim()] = value
+  }
+  return { kind: 'tool', name: name as AllowedToolName, args }
+}
+
 const ATTEMPT_RE = /\{\s*"(tool|answer)"\s*:|[{,]\s*"tool"\s*:\s*"|\{\s*"name"\s*:\s*"[^"]*"\s*,\s*"(arguments|args|parameters)"\s*:|<tool_call>|<function=|<invoke\s+name=|<function_calls>/
 
 /**
@@ -250,7 +277,7 @@ export function parseAgentReplyWithProse(text: string, allowedTools: AllowedTool
   // 0.1.3: the XML call shape (DeepSeek's DSML tags, Anthropic-style
   // <invoke>) is read as a real call before any JSON object inside it
   // (the parameter value) can be mistaken for the reply
-  const xml = parseXmlInvoke(text, allowedTools)
+  const xml = parseXmlInvoke(text, allowedTools) ?? parseXmlToolCall(text, allowedTools)
   if (xml) return { kind: 'reply', reply: xml }
   for (const candidate of [text, stripCodeFences(text)]) {
     for (const raw of extractAllJsonObjects(candidate)) {

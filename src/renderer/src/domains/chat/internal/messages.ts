@@ -14,6 +14,8 @@ import { closeSlashMenu } from './slash'
 import { syncThinkUI } from './reasoning'
 import { engineOffCard } from './engineStates'
 import { activeSummary, summaryMarkerEl } from './summary'
+import { formatTokSpeed } from '../../../../../shared/speedText'
+import { revealedAnswer } from './reveal'
 /** Builds the collapsed <details> reasoning block (plan §3, decision 6). The
  *  summary is "Thinking" plus the frozen duration in .mono once known; the
  *  body holds the reasoning text via textContent only: never any HTML from
@@ -51,19 +53,19 @@ function renderMessage(m: Msg): HTMLElement {
     const b = document.createElement('div')
     b.className = 'bubble-user'
     b.textContent = m.text
-    div.appendChild(b)
     // row 48 part 7: the image thumbnails of the message (kept with the
     // session); a click enlarges them in the preview modal. Thumbnails are
     // data: URLs, within the unchanged CSP (img-src 'self' data:)
+    // owner 2026-12-19: the images ride INSIDE the bubble, under the text,
+    // as rounded cards; as a sibling row they sat beside the bubble
     if (Array.isArray(m.images) && m.images.length > 0) {
       const imgs = document.createElement('div')
-      imgs.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;'
+      imgs.className = 'bubble-imgs'
       for (const thumb of m.images) {
         if (typeof thumb !== 'string' || !thumb.startsWith('data:image/')) continue
         const img = document.createElement('img')
         img.src = thumb
         img.alt = 'Attached image'
-        img.style.cssText = 'max-width:120px;max-height:120px;border-radius:6px;cursor:zoom-in;border:1px solid var(--surface-3);'
         img.addEventListener('click', () => {
           $('#previewTitle').textContent = 'Image'
           const box = $('#previewContent')
@@ -77,8 +79,9 @@ function renderMessage(m: Msg): HTMLElement {
         })
         imgs.appendChild(img)
       }
-      div.appendChild(imgs)
+      b.appendChild(imgs)
     }
+    div.appendChild(b)
     return div
   }
   if (m.kind === 'text') {
@@ -246,6 +249,24 @@ export function rerenderOneMessage(m: Msg): boolean {
   return true
 }
 
+/** Owner 2026-12-19: one paint of a streaming run answer (the paced reveal,
+    reveal.ts): only the answer element is rebuilt, in place, and the list
+    follows it down when it was at the bottom. False when the answer element
+    is not on screen yet (the caller re-renders the message instead). */
+export function repaintRunAnswer(m: Msg): boolean {
+  if (m.kind !== 'run') return false
+  const s = cur()
+  const i = s.messages.indexOf(m)
+  if (i < 0) return false
+  const box = $('#messages')
+  const ans = box.querySelector<HTMLElement>(`:scope > [data-msg-index="${i}"] .agent-answer`)
+  if (!ans) return false
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60
+  renderStreamingInto(ans, revealedAnswer(m))
+  if (atBottom) box.scrollTop = box.scrollHeight
+  return true
+}
+
 /** row 23 (§2.1): the per-answer .mono stats line under an agent text
     bubble: `42 tok/s · 318 tokens · 0.4 s to first token`. Live while
     streaming (the wallclock estimate), exact at the end (the server stats);
@@ -258,8 +279,7 @@ export function fillStatsLine(el: HTMLElement, live: MsgStats | null, final: Msg
     return
   }
   el.style.display = ''
-  const tps = st.tokPerSec >= 10 ? st.tokPerSec.toFixed(0) : st.tokPerSec.toFixed(1)
-  const bits = [`${tps} tok/s`, `${st.tokens} tokens`]
+  const bits = [`${formatTokSpeed(st.tokPerSec)} tok/s`, `${st.tokens.toLocaleString('en-US')} tokens`]
   if (st.ttftMs > 0) bits.push(`${(st.ttftMs / 1000).toFixed(1)} s to first token`)
   el.textContent = bits.join(' · ')
 }

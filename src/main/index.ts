@@ -7,12 +7,12 @@ import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 import type { AgentEvent, AgentStartRequest, UndoResult } from '../shared/contracts/agent'
-import type { Settings } from '../shared/contracts/types'
+import type { MemoryAddOutcome, Settings } from '../shared/contracts/types'
 import { safeExternalUrl } from '../shared/links'
 import { allowSubframeNavigation } from '../shared/pdfView'
 import { isTerminalAgentEvent } from '../shared/runLifecycle'
 // the domains (src/main/domains/*): app wiring imports only their public entries
-import { applyChatSummary, confirmAgentRun, extractFactsForSession, handleRunDiffRequest, handleUndoRequest, processRegistry, SenderRuns, startAgentRun, steerAgentRun, stopAgentRun, type RunRoute } from './domains/agent-runtime/index'
+import { applyChatSummary, confirmAgentRun, extractFactsForSession, handleRunDiffRequest, handleRunFileRequest, handleUndoRequest, invalidateMemorySnapshots, processRegistry, SenderRuns, startAgentRun, steerAgentRun, stopAgentRun, type RunRoute } from './domains/agent-runtime/index'
 import { regProcesses, regSession } from './domains/agent-runtime/ipc'
 import {
   EXPORT_FORMATS,
@@ -38,7 +38,7 @@ import { lockRendererNetwork, lockWebRtc, regArtifacts, regExplorer, registerArt
 import { hasLiveServers, shutdownAll } from './domains/extensions/index'
 import { regMcp, regSkills } from './domains/extensions/ipc'
 import { isProtectedPath } from './domains/safety/index'
-import { addFact, getSettings, getWindowBounds, initMemoryDir, listFacts, loadState, onSettingsSaved, pendingMemoryWrites, pendingStoreWrites, protectedFolders, removeFact, setWindowBounds, type MemoryFact } from './domains/memory/index'
+import { addFact, getSettings, getWindowBounds, initMemoryDir, listFacts, loadState, memoryV1Backup, onSettingsSaved, pendingMemoryWrites, pendingStoreWrites, protectedFolders, removeFact, setWindowBounds, type MemoryFact } from './domains/memory/index'
 import { regSettings, regStore } from './domains/memory/ipc'
 import { regEngine } from './domains/providers/ipc'
 import { getSetupManager } from './domains/setup/index'
@@ -339,6 +339,8 @@ function regAgent(): void {
   // the persisted session inside handleRunDiffRequest, the renderer never
   // sends a path. Validation lives in agentUndo.ts, the handler never throws.
   ipcMain.handle('agent:run-diff', (_ev, req: unknown) => handleRunDiffRequest(req))
+  // owner 2026-12-19: a file the run wrote, for the folder-less chat's canvas
+  ipcMain.handle('agent:run-file', (_ev, req: unknown) => handleRunFileRequest(req))
   // row 48 part 6: the 'Processes' strip and the Preview pane (agent-runtime/ipc.ts)
   regProcesses(openExternalChecked)
 }
@@ -554,23 +556,42 @@ function regMemory(): void {
       : undefined
     return listFacts(scope)
   })
-  ipcMain.handle('memory:remove', (_ev, req: unknown): Promise<boolean> => {
+  ipcMain.handle('memory:remove', async (_ev, req: unknown): Promise<boolean> => {
     const id = req && typeof req === 'object' && typeof (req as { id?: unknown }).id === 'string'
       ? (req as { id: string }).id
       : ''
     if (!id) throw new Error('Invalid memory remove payload')
-    return removeFact(id)
+    const ok = await removeFact(id)
+    // row 88: the user changed memory in Settings - every session's frozen
+    // memory block is stale and is rebuilt at its next run
+    invalidateMemorySnapshots()
+    return ok
   })
   // row 42 part 18: an explicit "remember ..." request in plain chat saves
-  // the fact at once; the scope rule is remember_fact's (the session's
-  // project when it has one, else global), the source 'explicit' and the
-  // dedupe as today (an equivalent entry is refreshed -> null)
-  ipcMain.handle('memory:add', (_ev, req: unknown): Promise<MemoryFact | null> => {
+  // the fact at once. Row 88: the saved fact gets target 'user' when the
+  // session has no project, else 'notes' in the project (the closest match to
+  // the old scope rule); the source is 'explicit' and the dedupe as before.
+  ipcMain.handle('memory:add', async (_ev, req: unknown): Promise<MemoryAddOutcome> => {
     const r = req && typeof req === 'object' ? (req as { fact?: unknown; projectId?: unknown }) : {}
     const fact = typeof r.fact === 'string' ? r.fact.trim() : ''
     if (!fact) throw new Error('Invalid memory add payload')
-    const scope = typeof r.projectId === 'string' && r.projectId.trim() ? r.projectId.trim() : 'global'
-    return addFact(fact, scope, 'explicit')
+    const projectId = typeof r.projectId === 'string' && r.projectId.trim() ? r.projectId.trim() : ''
+    const target = projectId ? 'notes' : 'user'
+    const scope = projectId || 'global'
+    const res = await addFact(fact, target, scope, 'explicit')
+    // row 88: the user changed memory - every session's frozen block is stale
+    invalidateMemorySnapshots()
+    // 2026-12-18: the outcome reaches the renderer whole: an added save toasts,
+    // a refused one (budget full) names the zone and its fill instead of staying
+    // silent, a duplicate refresh stays silent; the refusal's entries stay
+    // main-side (they are the agent's observation payload)
+    return {
+      status: res.status,
+      fact: res.fact,
+      refusal: res.refusal
+        ? { target: res.refusal.target, scope: res.refusal.scope, used: res.refusal.used, budget: res.refusal.budget }
+        : null,
+    }
   })
   ipcMain.handle('memory:extract', (_ev, req: unknown): Promise<{ extracted: number }> => {
     const sessionId = req && typeof req === 'object' && typeof (req as { sessionId?: unknown }).sessionId === 'string'
@@ -580,6 +601,9 @@ function regMemory(): void {
     if (getSettings().memoryAuto === false) return Promise.resolve({ extracted: 0 })
     return extractFactsForSession(sessionId)
   })
+  // row 89: the Settings migration notice points at the v1 backup; the renderer
+  // asks main for its existence and full path (main owns the memory dir)
+  ipcMain.handle('memory:backup', (): Promise<{ exists: boolean; path: string }> => memoryV1Backup())
 }
 
 /* ---------------- bootstrap ---------------- */

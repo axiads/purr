@@ -8,7 +8,8 @@
    imbina acum si endpoint-urile manuale) spune daca e online.
    ============================================================ */
 import type { ModelMeta, ProviderInfo, ProviderKind, EndpointStatusMap, EndpointTestResult } from '../../shared/contracts/providers'
-import type { MemoryFact } from '../../shared/memory'
+import { MEMORY_BUDGETS, type MemoryFact } from '../../shared/memory'
+import { foldText } from '../../shared/foldText'
 import type { Settings } from '../../shared/settings'
 import type { InvalidSkill, McpServerStatus, SkillMeta } from '../../shared/contracts/types'
 import { DEFAULT_SETTINGS, autoCoveredBySaved, MCP_SERVERS_CAP, MCP_TOOLS_CAP, PROMPT_PRESETS, PROTECTED_FOLDERS_CAP, normalizeProtectedFolders, permModeToast, runningWizardTiles, stripTrailingV1, type McpServerConfig } from '../../shared/settings'
@@ -1359,8 +1360,10 @@ let memoryFilter: 'all' | 'global' | 'project' = 'all'
 /** the panel search box text, compared with diacritics folded away so that
   * typing "vara" without diacritics still finds "vară caldă" */
 let memoryQuery = ''
-const foldText = (s: string): string => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 let currentProject: () => { id: string; name: string } | null = () => null
+/** row 89: the v1 migration backup (existence + full path), fetched with the
+    facts; the notice points at it while it exists and is not dismissed. */
+let memoryBackup: { exists: boolean; path: string } = { exists: false, path: '' }
 
 /** The payload each chip sends; the Project chip is disabled without one. */
 function memoryListReq(): { scope?: string } | undefined {
@@ -1382,11 +1385,134 @@ async function loadMemoryFacts(): Promise<void> {
   } catch {
     memoryFacts = []
   }
+  // row 89: the migration notice needs the backup's existence and full path
+  try {
+    memoryBackup = await window.purr.memory.backup()
+  } catch {
+    memoryBackup = { exists: false, path: '' }
+  }
 }
 
 /** row 83: the fact under the inline "Delete this fact? Delete / Keep" */
 let memoryConfirm: string | null = null
 let projectName: (id: string) => string | null = () => null
+
+/** The Settings fill line: '620 / 1,000 characters' (en-US separators). */
+function memFillText(used: number, budget: number): string {
+  return `${used.toLocaleString('en-US')} / ${budget.toLocaleString('en-US')} characters`
+}
+
+/** The fill line's warning state: warning colour above 90%, over budget above
+    100% (migrated facts can exceed a budget). */
+function memFillClass(used: number, budget: number): string {
+  const pct = budget > 0 ? (used / budget) * 100 : 0
+  if (pct > 100) return ' over'
+  if (pct > 90) return ' warn'
+  return ''
+}
+
+/** One fact row: text, scope pill, the source badge (auto / you) and the
+    inline delete confirm (row 83). */
+function memoryRow(f: MemoryFact): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'st-item tight ep-row'
+  row.setAttribute('data-fact', f.id)
+  const name = document.createElement('span')
+  name.className = 'ep-name'
+  name.style.cssText = 'flex:1 1 280px;min-width:0;font-size:12.5px;line-height:1.45;color:var(--text);white-space:normal;'
+  name.textContent = f.fact
+  const scope = document.createElement('span')
+  const global = f.scope === 'global'
+  scope.className = 'st-pill scope' + (global ? ' muted' : '')
+  scope.setAttribute('data-role', 'mem-scope')
+  scope.textContent = global ? 'Global' : `Project: ${projectName(f.scope) ?? (currentProject()?.id === f.scope ? currentProject()?.name : null) ?? 'a project'}`
+  // row 89: the source stays visible (auto / you) as a badge and as the tip
+  const src = document.createElement('span')
+  src.className = 'm-badge'
+  src.setAttribute('data-role', 'mem-source')
+  src.textContent = f.source === 'auto' ? 'auto' : 'you'
+  src.title = f.source === 'auto' ? 'Learned from a chat' : 'Saved on an explicit request (remember_fact or plain chat)'
+  row.append(name, scope, src)
+  if (memoryConfirm === f.id) {
+    const wrap = document.createElement('span')
+    wrap.className = 'st-confirm'
+    wrap.setAttribute('data-role', 'mem-confirm')
+    wrap.innerHTML = '<span class="st-confirm-text">Delete this fact?</span>'
+    const yes = document.createElement('button')
+    yes.type = 'button'
+    yes.className = 'st-btn danger sm'
+    yes.setAttribute('data-role', 'mem-confirm-yes')
+    yes.textContent = 'Delete'
+    yes.addEventListener('click', () => { memoryConfirm = null; void forgetMemoryFact(f.id) })
+    const no = document.createElement('button')
+    no.type = 'button'
+    no.className = 'st-btn ghost sm'
+    no.setAttribute('data-role', 'mem-confirm-no')
+    no.textContent = 'Keep'
+    no.addEventListener('click', () => { memoryConfirm = null; renderMemory() })
+    wrap.append(yes, no)
+    row.appendChild(wrap)
+  } else {
+    row.appendChild(inlineTrash('mem-remove', 'Delete fact', () => { memoryConfirm = f.id; renderMemory() }))
+  }
+  return row
+}
+
+/** One group (User profile or Notes): title + one fill line per store, then
+    its rows. The fills reflect the loaded store (not the search), so they
+    stay stable. Notes carries one line per scope (global + each project):
+    2026-12-18 - summing the zones hid a full one behind the others (a full
+    global zone read as 60%). */
+function memoryGroup(title: string, shown: MemoryFact[], fills: Array<{ label: string; used: number; budget: number }>): HTMLElement {
+  const group = document.createElement('div')
+  group.className = 'mem-group'
+  group.setAttribute('data-group', title)
+  const head = document.createElement('div')
+  head.className = 'mem-group-head'
+  const t = document.createElement('span')
+  t.className = 'mem-group-title'
+  t.textContent = title
+  head.append(t)
+  for (const f of fills) {
+    const fill = document.createElement('span')
+    fill.className = ('mem-fill' + memFillClass(f.used, f.budget)).trim()
+    fill.setAttribute('data-role', 'mem-fill')
+    fill.textContent = f.label === '' ? memFillText(f.used, f.budget) : `${f.label}: ${memFillText(f.used, f.budget)}`
+    head.append(fill)
+  }
+  group.appendChild(head)
+  for (const f of shown) group.appendChild(memoryRow(f))
+  return group
+}
+
+/** row 89: the migration notice - one line pointing at memory.v1.json (the
+    path in .mono, selectable) and a Dismiss that sets the settings flag. */
+function migrationNotice(): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.className = 'st-tip'
+  wrap.setAttribute('data-role', 'mem-migration')
+  const text = document.createElement('span')
+  text.className = 'st-tip-text'
+  text.append(document.createTextNode('Older automatic facts were removed in the memory update; a copy is in '))
+  const path = document.createElement('span')
+  path.className = 'mono'
+  path.style.cssText = 'user-select:text;color:var(--warn);'
+  path.textContent = memoryBackup.path
+  text.appendChild(path)
+  const dismiss = document.createElement('button')
+  dismiss.type = 'button'
+  dismiss.className = 'st-btn warn sm'
+  dismiss.setAttribute('data-role', 'mem-migration-dismiss')
+  dismiss.textContent = 'Dismiss'
+  dismiss.addEventListener('click', () => {
+    const next: Settings = { ...settings, memoryMigrationDismissed: true }
+    void window.purr.settings.set(next)
+      .then((s) => { settings = s; renderMemory() })
+      .catch(() => toastFn('Could not save settings', '!'))
+  })
+  wrap.append(text, dismiss)
+  return wrap
+}
 
 function renderMemory(): void {
   const p = currentProject()
@@ -1408,64 +1534,54 @@ function renderMemory(): void {
   const box = $('#settingsMemory')
   box.innerHTML = ''
   const needle = foldText(memoryQuery.trim())
-  const shown = needle === '' ? memoryFacts : memoryFacts.filter((f) => foldText(f.fact).includes(needle))
+
+  // row 89: the migration notice while a memory.v1.json exists and stands
+  if (memoryBackup.exists && settings.memoryMigrationDismissed !== true) {
+    box.appendChild(migrationNotice())
+  }
+
+  // row 89: two groups - User profile (always global) and Notes (the chips)
+  const userFacts = memoryFacts.filter((f) => f.target === 'user')
+  const notesFacts = memoryFacts.filter((f) => f.target === 'notes')
+  const match = (f: MemoryFact): boolean => needle === '' || foldText(f.fact).includes(needle)
+  const shownUser = userFacts.filter(match)
+  const shownNotes = notesFacts.filter(match)
+  const shownTotal = shownUser.length + shownNotes.length
+  const total = memoryFacts.length
+
   $<HTMLElement>('#memCount').textContent = needle === ''
-    ? `${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
-    : `${shown.length} of ${memoryFacts.length} fact${memoryFacts.length === 1 ? '' : 's'}`
-  if (memoryFacts.length === 0) {
+    ? `${total} fact${total === 1 ? '' : 's'}`
+    : `${shownTotal} of ${total} fact${total === 1 ? '' : 's'}`
+
+  if (total === 0) {
     const hint = document.createElement('div')
     hint.className = 'st-empty empty-hint'
     hint.textContent = 'Nothing here yet. Say "remember that..." in a chat, or let purr learn from longer chats.'
     box.appendChild(hint)
     return
   }
-  if (shown.length === 0) {
+  if (shownTotal === 0) {
     const hint = document.createElement('div')
     hint.className = 'st-empty empty-hint'
     hint.textContent = `No facts match "${memoryQuery.trim()}".`
     box.appendChild(hint)
     return
   }
-  for (const f of shown) {
-    const row = document.createElement('div')
-    row.className = 'st-item tight ep-row'
-    row.setAttribute('data-fact', f.id)
-    const name = document.createElement('span')
-    name.className = 'ep-name'
-    name.style.cssText = 'flex:1 1 280px;min-width:0;font-size:12.5px;line-height:1.45;color:var(--text);white-space:normal;'
-    name.textContent = f.fact
-    const scope = document.createElement('span')
-    const global = f.scope === 'global'
-    scope.className = 'st-pill scope' + (global ? ' muted' : '')
-    scope.setAttribute('data-role', 'mem-scope')
-    scope.textContent = global ? 'Global' : `Project: ${projectName(f.scope) ?? (currentProject()?.id === f.scope ? currentProject()?.name : null) ?? 'a project'}`
-    // row 42 part 18: the source stays readable (manual / auto) as the tip
-    scope.title = f.source === 'auto' ? 'Learned from a chat' : 'Saved on an explicit request (remember_fact or plain chat)'
-    row.append(name, scope)
-    if (memoryConfirm === f.id) {
-      const wrap = document.createElement('span')
-      wrap.className = 'st-confirm'
-      wrap.setAttribute('data-role', 'mem-confirm')
-      wrap.innerHTML = '<span class="st-confirm-text">Delete this fact?</span>'
-      const yes = document.createElement('button')
-      yes.type = 'button'
-      yes.className = 'st-btn danger sm'
-      yes.setAttribute('data-role', 'mem-confirm-yes')
-      yes.textContent = 'Delete'
-      yes.addEventListener('click', () => { memoryConfirm = null; void forgetMemoryFact(f.id) })
-      const no = document.createElement('button')
-      no.type = 'button'
-      no.className = 'st-btn ghost sm'
-      no.setAttribute('data-role', 'mem-confirm-no')
-      no.textContent = 'Keep'
-      no.addEventListener('click', () => { memoryConfirm = null; renderMemory() })
-      wrap.append(yes, no)
-      row.appendChild(wrap)
-    } else {
-      row.appendChild(inlineTrash('mem-remove', 'Delete fact', () => { memoryConfirm = f.id; renderMemory() }))
-    }
-    box.appendChild(row)
-  }
+
+  box.appendChild(memoryGroup('User profile', shownUser, [{ label: '', used: userFacts.reduce((s, f) => s + f.fact.length, 0), budget: MEMORY_BUDGETS.user }]))
+  // row 88 + 2026-12-18: one fill line per notes scope - a full zone must read
+  // full, never hide behind the sum with the other zones
+  const notesByScope = new Map<string, number>()
+  for (const f of notesFacts) notesByScope.set(f.scope, (notesByScope.get(f.scope) ?? 0) + f.fact.length)
+  const notesFills = [...notesByScope.entries()]
+    .sort(([sa], [sb]) => (sa === 'global' ? -1 : sb === 'global' ? 1 : (projectName(sa) ?? sa).localeCompare(projectName(sb) ?? sb)))
+    .map(([scope, used]) => ({
+      label: scope === 'global' ? 'Global' : `Project: ${projectName(scope) ?? scope}`,
+      used,
+      budget: MEMORY_BUDGETS.notes,
+    }))
+  if (notesFills.length === 0) notesFills.push({ label: '', used: 0, budget: MEMORY_BUDGETS.notes })
+  box.appendChild(memoryGroup('Notes', shownNotes, notesFills))
 }
 
 /** row 83: the trash button of a row whose delete confirms inline. */

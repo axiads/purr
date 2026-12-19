@@ -44,7 +44,8 @@ import { stopChat } from '../../providers/index'
 import { streamFor } from '../../providers/index'
 import { loadInstructions } from '../../documents/index'
 import { discoverSkillsDetailed, type SkillMeta } from '../../extensions/index'
-import { factsForContext, loadMemory } from '../../memory/index'
+import { loadMemory } from '../../memory/index'
+import { memorySnapshotFor } from './memorySnapshot'
 import { folderApproved, getApprovals, getSettings, loadState, protectedFolders, unapprovedFolderMessage } from '../../memory/index'
 import { auditMcpRejected, executeMcpCall, getRunTools } from '../../extensions/index'
 import { CORRECTIVE_SYSTEM_MESSAGE, SMALLER_EDITS_SYSTEM_MESSAGE, type AgentReply } from '../../../lib/jsonRepair'
@@ -62,7 +63,7 @@ import { MCP_CALL_TIMEOUT_MS } from '../../extensions/index'
 import { MODEL_TIMEOUT_RETRIES, isLoopbackBaseUrl, type RunWaitState } from '../../../../shared/runWait'
 import { budgetContextWindow, isReasoningLevel, modelKey, resolveParams, type ReasoningLevel, type ResolvedParams } from '../../../../shared/modelConfig'
 import { TargetGuard } from './targetGuard'
-import { ANNOUNCE_NUDGE, FAKE_RESULT_NUDGE, withoutFakeToolResults, createTurnState, decideTurn, feedTurnChunk, cutOffMessage, stoppedBeforeCompleteMessage, isAnnouncement, MAX_ANNOUNCE_NUDGES, type TurnState } from './turn'
+import { ANNOUNCE_NUDGE, FAKE_RESULT_NUDGE, withoutFakeToolResults, createTurnState, decideTurn, feedTurnChunk, cutOffMessage, stoppedBeforeCompleteMessage, isAnnouncement, claimsUnrunAction, claimJudgeMessages, judgeSaysClaim, createStreamGate, CLAIM_NUDGE, MAX_ANNOUNCE_NUDGES, type TurnState } from './turn'
 
 type Send = (ev: AgentEvent) => void
 
@@ -206,7 +207,7 @@ function runCeiling(): number {
 async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Promise<void> {
   const { runId } = st
   const guard = new IdenticalCallGuard()
-  const stats: ChatStats = { evalCount: 0, evalDurationNs: 0, ttftMs: 0, totalMs: 0, tokPerSec: 0 }
+  const stats: ChatStats = { evalCount: 0, evalDurationNs: 0, ttftMs: 0, totalMs: 0, decodeMs: 0, tokPerSec: 0 }
 
   try {
     // context: work folder from the persisted session, provider/model from the probe
@@ -217,13 +218,14 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // sessions) is ignored; the MCP names are appended below (row 62).
     // row 02: the session's project instructions, read fresh on every run
     const projectInstructions = await resolveProjectInstructions(persisted, session)
-    // row 03: the session's project id (null for General) drives the memory
-    // scope; loadMemory refreshes the cache the synchronous factsForContext
-    // reads (plan 1.3), and the facts go into ctx so the systemPrompt call
-    // below stays the one wiring the guard tests pin.
+    // row 88: the session's project id (null for General) drives the memory
+    // scope; loadMemory refreshes the cache the synchronous factsForScope
+    // reads, and the frozen per-session memory snapshot (built once, reused)
+    // goes into ctx so the systemPrompt call below stays the one wiring the
+    // guard tests pin.
     const sessionProjectId = typeof session?.projectId === 'string' ? session.projectId : null
     await loadMemory()
-    const memoryFacts = factsForContext(sessionProjectId).map((f) => f.fact)
+    const memoryBlock = memorySnapshotFor(req.sessionId, sessionProjectId)
     // M5: guard limits and engine pick honour the user settings. Row 06: the
     // declaration moved ABOVE ctx because ctx now carries settings.fetchUrls.
     const settings = persisted?.settings ?? getSettings()
@@ -278,7 +280,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     for (const t of mcpTools) allowedTools.push(t.name)
     /** row 26 (§4.3): set once an MCP tool ran; the terminal events carry it */
     let mcpRan = false
-    const ctx: ContainmentContext & { projectInstructions?: string; memoryFacts?: string[]; mcpTools?: McpRunTool[] } = {
+    const ctx: ContainmentContext & { projectInstructions?: string; memoryBlock?: string; mcpTools?: McpRunTool[] } = {
       // row 50 (owner addition 4): a project session with no folder of its
       // own works in its project's folder (session.workFolder ?? project);
       // row 62 part 2: with Computer access on, a folderless session works
@@ -293,7 +295,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       // the strip lists them); the loop passes it through
       sessionId: req.sessionId,
       projectId: sessionProjectId,
-      memoryFacts,
+      memoryBlock,
       // row 25: the project root and the enabled skills travel with the
       // context (the run_shell .purr exception and use_skill read them)
       projectRoot,
@@ -542,6 +544,8 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     const images = Array.isArray(req.images) ? req.images.filter((x): x is string => typeof x === 'string').slice(0, 5) : []
     /** row 52: announce nudges sent in this run (MAX_ANNOUNCE_NUDGES) */
     let announceNudges = 0
+    let claimNudges = 0
+    let runToolCalls = 0
 
     for (let turn = 1; turn <= maxSteps; turn++) {
       if (st.persistenceError) throw st.persistenceError
@@ -647,9 +651,10 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       // the smaller-edits retry on a write cut (row 48 part 5)
       const reply = await modelTurn(runId, st, provider, model, messages, allowedTools, spec.id, send, stats, resolved, images, budget, TOKEN_ESTIMATE_DIVISOR)
       await st.continuity.append('assistant_message', reply.kind === 'reply' ? { content: reply.raw } : { outcome: reply.kind })
-      if (reply.kind === 'stopped') { flushHeld(); return await finishStopped(st, send, stats) }
+      if (reply.kind === 'stopped') { flushHeld(); send({ kind: 'answer_replace', runId, text: '' }); return await finishStopped(st, send, stats) }
       if (reply.kind === 'fatal') {
         flushHeld()
+        send({ kind: 'answer_replace', runId, text: '' })
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: false, detail: `unrecoverable${compactNote}` })
         // row 10 (§4.5 item 3): a fatal error carries the undo state too.
         // Row 48 part 5: raw carries the first 2000 chars of the failing
@@ -672,6 +677,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         const health = await engineHealth(provider)
         const msg = modelTimeoutMessage(provider, model, reply.timeout, reply.detail, health)
         flushHeld()
+        send({ kind: 'answer_replace', runId, text: '' })
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: false, detail: `${reply.timeout === 'idle' ? 'the model stopped sending' : 'no answer from the model'}${compactNote}` })
         await emitDone(msg, true, { providerId: provider.id, label: provider.label, managed: provider.id.startsWith('purr:') })
         return
@@ -683,6 +689,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         // a write cut already had its smaller-edits retry inside modelTurn;
         // the message here is the terminal 'reply cut off' one.
         flushHeld()
+        send({ kind: 'answer_replace', runId, text: '' })
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: false, detail: `cut by token limit${compactNote}` })
         send({ kind: 'error', runId, message: reply.message, fatal: false })
         await emitDone(reply.message, true)
@@ -703,9 +710,41 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
           // the run goes on with tools: the plan event (actions) goes out now,
           // as on the tool path, never the single `Answer` step
           flushHeld()
+          send({ kind: 'answer_replace', runId, text: '' })
           messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
           messages.push({ role: 'user', content: withoutFakeToolResults(reply.reply.text).found ? FAKE_RESULT_NUDGE : ANNOUNCE_NUDGE })
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `no tool call, asked again${thinkNote}${compactNote}` })
+          continue
+        }
+        // owner 2026-12-19: a reply that CLAIMS a completed action while no
+        // tool call ran in this run is a fabrication ('Done - the file has
+        // been renamed' with nothing renamed): the model is asked for the
+        // call itself instead of the claim ending the run
+        const lexicalClaim = claimsUnrunAction(reply.reply.text)
+        let claimedAction = lexicalClaim
+        if (!claimedAction && runToolCalls === 0 && claimNudges < MAX_ANNOUNCE_NUDGES && turn < maxSteps && reportsResults(reply.reply.text)) {
+          // owner 2026-12-19: the lexical forms only cover known languages;
+          // the universal backstop is this one-word judge call, gated to
+          // zero-tool runs whose answer reports results (a filename or a
+          // code span), so pure chat never pays for it
+          const jm = claimJudgeMessages(promptContent, reply.reply.text)
+          try {
+            const judgeTurn = await callModel(
+              provider, model,
+              [{ role: 'system', content: jm.system }, { role: 'user', content: jm.user }],
+              `${runId}-judge${turn}`, { ...resolved, reasoning: 'off', maxTokens: 64 }, [],
+            )
+            const judged = decideTurn(judgeTurn.state, [], { evalCount: judgeTurn.stats?.evalCount })
+            claimedAction = judged.kind === 'reply' && judged.reply.kind === 'answer' && judgeSaysClaim(judged.reply.text)
+          } catch { claimedAction = false }
+        }
+        if (claimedAction && runToolCalls === 0 && claimNudges < MAX_ANNOUNCE_NUDGES && turn < maxSteps) {
+          claimNudges++
+          flushHeld()
+          send({ kind: 'answer_replace', runId, text: '' })
+          messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
+          messages.push({ role: 'user', content: CLAIM_NUDGE })
+          send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `claimed action, asked again${thinkNote}${compactNote}` })
           continue
         }
         // row 40: an answer-only FIRST turn (the model answered without any
@@ -724,6 +763,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         // 'verification requested', and the loop continues. On the last
         // allowed turn the answer is accepted as it is.
         if (tracker.beforeAnswer() === 'nudge' && turn < maxSteps) {
+          send({ kind: 'answer_replace', runId, text: '' })
           messages.push({ role: 'assistant', content: truncate(reply.raw, 4000) })
           messages.push({ role: 'user', content: VERIFY_NUDGE })
           send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `verification requested${thinkNote}${compactNote}` })
@@ -732,7 +772,10 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         const warning = tracker.finalWarning()
         const answer = reply.reply.text + (warning ? `\n\n${warning}` : '')
         send({ kind: 'step_end', runId, stepId: spec.id, ts: Date.now(), ok: true, detail: `answered${thinkNote}${compactNote}` })
-        for (let i = 0; i < answer.length; i += 80) send({ kind: 'token', runId, text: answer.slice(i, i + 80) })
+        // owner 2026-12-19: the answer streamed live while the model wrote
+        // it; this replaces whatever was streamed with the exact final text
+        // (the warning tail and any trim the stream did not carry)
+        send({ kind: 'answer_replace', runId, text: answer })
         await emitDone(answer, false)
         return
       }
@@ -742,6 +785,9 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
       // happens; the held step_start goes out right after it, so the rows of
       // a tool-using run stay exactly today's (V19 included)
       flushHeld()
+      // owner 2026-12-19: this turn streamed its narration live; the
+      // narration is not the answer, so the streamed text goes back out
+      send({ kind: 'answer_replace', runId, text: '' })
       const call: ToolCall = { id: `${runId}-t${turn}`, name: reply.reply.name, args: reply.reply.args }
       // row 48 part 8: the activity row of this call goes out BEFORE its
       // confirmation and execution - the card shows the current call while
@@ -787,6 +833,12 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
         }
       }
 
+      // owner 2026-12-19 (B4): the counter is raised here, past the guards
+      // that refuse or dedup a call without running it (the target refusal and
+      // the read_file 'already shown' pointer both continue above), so a run
+      // whose only call was refused still counts as zero tool calls and keeps
+      // the claim defense (runToolCalls === 0) active.
+      runToolCalls++
       let observation: string
       // row 87 item 9a: the read-only nudge, added after the observation cut;
       // the target guard's note joins it
@@ -962,7 +1014,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     // marked partial (the card notes it above the answer). The old error
     // only when that turn gives no text.
     flushHeld()
-    if (st.stopped || st.ctrl.signal.aborted) { return await finishStopped(st, send, stats) }
+    if (st.stopped || st.ctrl.signal.aborted) { send({ kind: 'answer_replace', runId, text: '' }); return await finishStopped(st, send, stats) }
     messages.push({ role: 'user', content: STEP_LIMIT_FINAL_MESSAGE })
     const final = await modelTurn(runId, st, provider, model, messages, [], 'final', send, stats, resolved, images, budget, TOKEN_ESTIMATE_DIVISOR)
     if (final.kind === 'stopped') { return await finishStopped(st, send, stats) }
@@ -970,7 +1022,7 @@ async function executeRun(req: AgentStartRequest, send: Send, st: RunState): Pro
     const finalWarning = tracker.finalWarning()
     const finalText = finalRaw + (finalRaw && finalWarning ? `\n\n${finalWarning}` : '')
     if (finalText !== '') {
-      for (let i = 0; i < finalText.length; i += 80) send({ kind: 'token', runId, text: finalText.slice(i, i + 80) })
+      send({ kind: 'answer_replace', runId, text: finalText })
       await emitDone(finalText, false, undefined, true)
       return
     }
@@ -1150,6 +1202,9 @@ async function modelTurn(
     // stream) is sent ONCE more with its own id; a second timeout ends the
     // run with the plain message. Never a wall-clock cap: a slow model that
     // keeps sending tokens is never cut.
+    // owner 2026-12-19: a tool-call JSON never rides the live stream; the
+    // gate clears the card to the prose before the JSON start
+    const streamGate = createStreamGate()
     let t: ModelTurnResult | null = null
     for (let retry = 0; retry <= MODEL_TIMEOUT_RETRIES; retry++) {
       // row 85 (F02): a Stop that landed while no request was registered
@@ -1158,7 +1213,11 @@ async function modelTurn(
       if (st.stopped || st.ctrl.signal.aborted) return { outcome: { kind: 'stopped' } }
       const requestId = `${runId}-${stepId}-a${attempt}${retry > 0 ? `-r${retry}` : ''}`
       st.currentRequestId = requestId
-      t = await callModel(provider, model, attemptMessages, requestId, params, images, (w) => send({ kind: 'wait', runId, ...w, ...(retry > 0 && w.phase === 'reading' ? { phase: 'retry' } : {}) }))
+      t = await callModel(provider, model, attemptMessages, requestId, params, images, (w) => send({ kind: 'wait', runId, ...w, ...(retry > 0 && w.phase === 'reading' ? { phase: 'retry' } : {}) }), (text) => {
+          const verdict = streamGate(text)
+          if (verdict.clear !== null) send({ kind: 'answer_replace', runId, text: verdict.clear })
+          if (verdict.forward !== '') send({ kind: 'token', runId, text: verdict.forward })
+        })
       if (st.currentRequestId === requestId) st.currentRequestId = null
       if (!t.state.stopped && !t.state.error && !t.timeout) budget?.usage?.record(attemptMessages, t.stats?.promptTokens)
       accumulateStats(stats, t.stats)
@@ -1255,6 +1314,20 @@ interface ModelTurnResult {
   timeout?: 'first-byte' | 'idle'
 }
 
+/** A reply that reports results: a code span or a filename-like token, the
+    language-neutral sign of a result report (owner 2026-12-19). */
+const RESULT_REPORT_RE = /`[^`\n]+`|\b[\w][\w-]*\.[A-Za-z][A-Za-z0-9]{1,5}\b/
+
+/** Whether a zero-tool answer reports results, read on its prose only: a
+    fenced block is content the model wrote (a drawing, a page, a snippet),
+    never a report of work, and it is full of dots (www.w3.org, obj.method)
+    that would send every drawing to the judge call with its whole source
+    as the prompt (owner 2026-12-19). An unclosed fence hides the rest. */
+export function reportsResults(text: string): boolean {
+  const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gm, '')
+  return RESULT_REPORT_RE.test(prose)
+}
+
 /** Row 80: one model request with the run card's phase events. The phases
     come from purr's own timing, for every engine and provider: 'reading'
     from the moment the request goes out until the first token (with
@@ -1271,6 +1344,7 @@ function callModel(
   resolved: ResolvedParams,
   images: string[],
   onWait: (w: RunWaitState) => void = () => undefined,
+  onText: (text: string) => void = () => undefined,
 ): Promise<ModelTurnResult> {
   return new Promise((resolveInner) => {
     const state = createTurnState()
@@ -1308,6 +1382,9 @@ function callModel(
       // row 14 (G17): the accumulator keeps content and reasoning apart;
       // reasoning never reaches the parsed text
       feedTurnChunk(state, chunk)
+      // owner 2026-12-19: the content deltas reach the run as live token
+      // events while the model writes the answer (reasoning never does)
+      if (chunk.content && chunk.content.length > 0) onText(chunk.content)
       if (chunk.stats) stats = chunk.stats
       if (chunk.timeout) timeout = chunk.timeout
       const now = Date.now()
@@ -1398,6 +1475,11 @@ function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
   total.evalCount += turn.evalCount
   total.evalDurationNs += turn.evalDurationNs
   total.totalMs += turn.totalMs
+  // the decode time of the whole run: the server's eval_duration when it has
+  // one, else each turn's time after its first token (the prompt reading is
+  // not generation; the usual decode-speed rule)
+  const turnDecodeMs = turn.decodeMs ?? (turn.evalDurationNs > 0 ? turn.evalDurationNs / 1e6 : Math.max(turn.totalMs - turn.ttftMs, 0))
+  total.decodeMs = (total.decodeMs ?? 0) + turnDecodeMs
   if (turn.ttftMs > 0 && total.ttftMs === 0) total.ttftMs = turn.ttftMs
   // row 62: the meter's server correction reads the done stats (the renderer
   // sets the measured prompt count from them); the last turn's prompt_tokens
@@ -1406,7 +1488,13 @@ function accumulateStats(total: ChatStats, turn: ChatStats | null): void {
   if (typeof turn.promptTokens === 'number' && Number.isFinite(turn.promptTokens) && turn.promptTokens >= 0) total.promptTokens = turn.promptTokens
   else delete total.promptTokens
   // review row 48 (S3): back to the run aggregate (the change to the last turn only was unrequested and divided by a 0 ms turn)
-  total.tokPerSec = total.totalMs > 0 ? Math.round((total.evalCount / (total.totalMs / 1000)) * 10) / 10 : turn.tokPerSec
+  // tok/s = decode speed of the whole run: the server's own stats (eval_duration)
+  // when it has them, else the tokens over the decode time; the old wallclock
+  // figure stays the fallback when neither exists
+  const r1 = (v: number): number => Math.round(v * 10) / 10
+  if (total.evalDurationNs > 0 && total.evalCount > 0) total.tokPerSec = r1(total.evalCount / (total.evalDurationNs / 1e9))
+  else if ((total.decodeMs ?? 0) > 0 && total.evalCount > 0) total.tokPerSec = r1(total.evalCount / ((total.decodeMs as number) / 1000))
+  else total.tokPerSec = total.totalMs > 0 ? r1(total.evalCount / (total.totalMs / 1000)) : turn.tokPerSec
 }
 
 /* ---------------- tools ---------------- */
@@ -1580,9 +1668,16 @@ async function recordTool(st: RunState | undefined, call: ToolCall, result: { ob
     working.checks = working.checks.filter((check) => check.command !== call.args.command)
     working.checks.push({ command: call.args.command, ok: result.ok, exitCode: result.exitCode })
   }
-  if (call.name === 'use_skill' && result.ok && !working.skills.includes(result.observation)) {
-    working.skills.push(result.observation)
-    if (working.skills.length > RECOVERED_SKILLS_MAX) working.skills = working.skills.slice(-RECOVERED_SKILLS_MAX)
+  // 2026-12-19: the working state records WHICH skills the run used, by name:
+  // the old code pushed the whole use_skill observation (the body plus the
+  // file list, up to SKILL_BODY_MAX_CHARS each) into the persisted continuity
+  // state, bloating the checkpoint and comparing megabytes per call
+  if (call.name === 'use_skill' && result.ok) {
+    const skillName = typeof call.args.name === 'string' ? call.args.name.trim() : ''
+    if (skillName && !working.skills.includes(skillName)) {
+      working.skills.push(skillName)
+      if (working.skills.length > RECOVERED_SKILLS_MAX) working.skills = working.skills.slice(-RECOVERED_SKILLS_MAX)
+    }
   }
   await saveContinuity(st)
 }

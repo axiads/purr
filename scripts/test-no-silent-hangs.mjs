@@ -153,7 +153,7 @@ await check('80 runWait: the phase line - reading with size and elapsed, the per
   assert.equal(runWait.waitingLine({ phase: 'reading', since: t0, promptTokens: 7400, progress: 0.456, local: true }, t0 + 5_000), 'Reading your request (7,400 tokens)... 45%, 5 s')
   assert.match(runWait.waitingLine({ phase: 'reading', since: t0, local: true }, t0 + 34_000), /^Reading your request\.\.\. 34 s · Large prompts take a while on this machine\.$/)
   assert.match(runWait.waitingLine({ phase: 'reading', since: t0, local: false, model: 'gpt-x', engine: 'OpenAI' }, t0 + 31_000), /Still waiting for gpt-x on OpenAI\./)
-  assert.equal(runWait.waitingLine({ phase: 'generating', since: t0, tokens: 450, tokPerSec: 11.04 }, t0 + 41_000), 'Writing... 41 s · 11.0 tok/s · 450 tok')
+  assert.equal(runWait.waitingLine({ phase: 'generating', since: t0, tokens: 450, tokPerSec: 11.04 }, t0 + 41_000), 'Writing... 41 s · 11 tok/s · 450 tok')
   assert.equal(runWait.waitingLine({ phase: 'tool', since: t0, label: 'Searching the web' }, t0 + 12_000), 'Searching the web... 12 s')
   assert.match(runWait.waitingLine({ phase: 'retry', since: t0 }, t0 + 1000), /^No answer yet, asking the model again\.\.\. 1 s$/)
   assert.equal(runWait.waitingLine({ phase: 'none', since: t0 }, t0), '')
@@ -223,6 +223,39 @@ await check('80 streamFor: a long prefill (first token after 600 ms, deadline 1 
   assert.ok(!t[0].error, JSON.stringify(t[0]))
   assert.equal(chunks.filter((c) => c.content).map((c) => c.content).join(''), 'hello')
   fake.close()
+})
+
+await check('tok/s display: one rounding rule everywhere (whole at 10 and above, one decimal below)', async () => {
+  const st = await import('../src/shared/speedText.ts')
+  assert.equal(st.formatTokSpeed(11.04), '11')
+  assert.equal(st.formatTokSpeed(41.6), '42')
+  assert.equal(st.formatTokSpeed(9.96), '10')
+  assert.equal(st.formatTokSpeed(3.44), '3.4')
+  assert.equal(st.formatTokSpeed(0), '0')
+})
+
+await check('openaiProvider: tok/s is the DECODE speed - a long prefill does not drag the figure down (the prompt reading is not generation)', async () => {
+    const fake = await fakeModel((req, res) => {
+      sseHead(res)
+      // 1.2 s of nothing (the server reads the prompt), then 10 tokens at once
+      setTimeout(() => {
+        for (let i = 0; i < 10; i++) res.write(tok('word '))
+        finish(res)
+      }, 1200)
+    })
+    const { chunks, send } = collect()
+    await streamForMod.streamFor(provider(fake.url), baseReq('r80-decode'), send, { firstByteTimeoutMs: 5000, idleTimeoutMs: 5000 })
+    const t = chunks.filter((c) => c.done)
+    assert.ok(!t[0].error, JSON.stringify(t[0]))
+    const s = t[0].stats
+    // 50 chars / 4 = 13 tokens estimated; the old wallclock figure would be
+    // 13 / 1.2 s = ~11 tok/s, the decode figure is the tokens over the time
+    // after the first token (ms here), so it is far above any wallclock value
+    assert.equal(s.evalCount, 13)
+    assert.ok(s.ttftMs >= 1100, `ttft ${s.ttftMs}`)
+    assert.ok(s.decodeMs !== undefined && s.decodeMs < s.totalMs, `decodeMs ${s.decodeMs} vs totalMs ${s.totalMs}`)
+    assert.ok(s.tokPerSec > 100, `tokPerSec ${s.tokPerSec} still looks wallclock-based`)
+    fake.close()
 })
 
 await check('80 streamFor: prompt-progress chunks pass through and keep the first-token clock alive (1.5 s of progress, deadline 400 ms)', async () => {

@@ -1821,6 +1821,47 @@ function buildIncompleteArtifactCard(
 }
 
 /**
+ * Owner 2026-12-19: the card of an artifact the model is still writing (its
+ * fence opened in the streaming tail and has not closed yet): the same
+ * compact .summary-box shape as the incomplete card, with a 'writing'
+ * badge in the accent colour and the line count so far instead of the
+ * warning. The finished answer replaces it with the real card (or with the
+ * incomplete card if the answer ended inside the fence).
+ */
+function buildWritingArtifactCard(
+  meta: { kind: ArtifactKind; lang?: string; title: string },
+  text: string,
+): HTMLElement {
+  const box = document.createElement('div')
+  box.className = 'summary-box'
+  box.dataset.aWriting = meta.title
+  const row = document.createElement('div')
+  row.style.display = 'flex'
+  row.style.alignItems = 'center'
+  row.style.gap = '8px'
+  row.appendChild(artifactNameEl(meta.title))
+  const kind = document.createElement('span')
+  kind.className = 'm-badge'
+  kind.textContent = meta.kind === 'code' && meta.lang ? `code:${meta.lang}` : meta.kind
+  row.appendChild(kind)
+  const badge = document.createElement('span')
+  badge.className = 'm-badge'
+  badge.textContent = 'writing'
+  badge.style.color = 'var(--accent)'
+  badge.style.borderColor = 'var(--accent)'
+  row.appendChild(badge)
+  box.appendChild(row)
+  const note = document.createElement('div')
+  note.style.marginTop = '6px'
+  note.style.fontSize = '12px'
+  note.style.color = 'var(--text-2)'
+  const lines = text ? text.split('\n').length : 0
+  note.textContent = `Writing it now, ${lines} ${lines === 1 ? 'line' : 'lines'} so far. It opens in the canvas when it is done.`
+  box.appendChild(note)
+  return box
+}
+
+/**
  * The DOMParser gate (plan §2.1): the sanitized markup is parsed as
  * image/svg+xml; anything the parser rejects (or a root that is not an
  * SVG element) is dropped entirely and the caller degrades the block
@@ -2393,22 +2434,26 @@ export function renderRichInto(container: HTMLElement, text: string): void {
 
 /**
  * Row 23 (§2.2): renders one streaming snapshot - the closed fenced blocks
- * (splitStreamingBlocks) through the same block renderer, the open tail as
- * plain text (never inline formatting, never a block) with the caret at the
- * end. Called from the chunk handler at most every 150 ms.
+ * (splitStreamingBlocks) through the same block renderer. Owner 2026-12-19:
+ * the open tail goes through the block renderer too, so what is being
+ * written reads like the finished card (headings, tables, lists, inline
+ * formatting) instead of raw markdown, with the caret at the end. Called
+ * from the chunk handler at most every 150 ms.
  */
 export function renderStreamingInto(container: HTMLElement, text: string): void {
   container.textContent = ''
   const { done, tail } = splitStreamingBlocks(text)
   for (const b of done) renderBlockInto(container, b)
-  const p = document.createElement('p')
-  const parts = tail.split('\n')
-  parts.forEach((part, idx) => {
-    if (idx > 0) p.appendChild(document.createElement('br'))
-    if (part) p.appendChild(document.createTextNode(part))
-  })
+  for (const b of parseRichBlocks(tail)) {
+    // owner 2026-12-19: an artifact fence that has not closed YET is being
+    // written, not cut off: it shows the writing card, and the 'incomplete'
+    // card stays for a finished answer that ended inside the fence
+    if (b.kind === 'artifact' && b.incomplete === 'unclosed') container.appendChild(buildWritingArtifactCard(b.meta, b.text))
+    else renderBlockInto(container, b)
+  }
   const caret = document.createElement('span')
   caret.className = 'caret'
-  p.appendChild(caret)
-  container.appendChild(p)
+  const last = container.lastElementChild
+  const host = last && /^(P|LI|H[1-6]|TD|TH)$/.test(last.tagName) ? last : container
+  host.appendChild(caret)
 }
