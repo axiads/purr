@@ -273,16 +273,18 @@ await check('D: resolveContainedPath refuses a protected path in every mode', ()
   const base = { workFolder: fakeHome, attachedFiles: [], protectedPaths: protectedPaths.buildProtectedList(fakeHome, userDataDir, process.platform, []) }
   for (const mode of ['chat', 'code', 'docs']) {
     const ctx = { ...base, mode }
-    assert.throws(() => guards.resolveContainedPath(join(fakeHome, '.ssh', 'id_rsa'), ctx), /Path rejected \(protected folder\)/, `mode ${mode} must refuse ~/.ssh`)
-    assert.throws(() => guards.resolveContainedPath('.ssh/id_rsa', ctx), /Path rejected \(protected folder\)/, `mode ${mode} must refuse a relative .ssh path`)
+    assert.throws(() => guards.resolveContainedPath(join(fakeHome, '.ssh', 'config.txt'), ctx), /Path rejected \(protected folder\)/, `mode ${mode} must refuse ~/.ssh`)
+    assert.throws(() => guards.resolveContainedPath('.ssh/config.txt', ctx), /Path rejected \(protected folder\)/, `mode ${mode} must refuse a relative .ssh path`)
+    assert.throws(() => guards.resolveContainedPath('.ssh/id_rsa', ctx), /rejected/, `mode ${mode} must refuse ~/.ssh/id_rsa`)
     assert.throws(() => guards.resolveContainedPath(userDataDir, ctx), /Path rejected \(protected folder\)/, `mode ${mode} must refuse purr userData`)
   }
 })
 
 await check('D: the very same path resolves when the list is absent (the list is what refuses)', () => {
   const ctx = { workFolder: fakeHome, attachedFiles: [], mode: 'chat' }
-  assert.equal(guards.resolveContainedPath(join(fakeHome, '.ssh', 'id_rsa'), ctx), join(fakeHome, '.ssh', 'id_rsa'))
-  assert.equal(guards.resolveContainedPath('.ssh/id_rsa', ctx), join(fakeHome, '.ssh', 'id_rsa'))
+  assert.equal(guards.resolveContainedPath(join(fakeHome, '.ssh', 'config.txt'), ctx), join(fakeHome, '.ssh', 'config.txt'))
+  assert.equal(guards.resolveContainedPath('.ssh/config.txt', ctx), join(fakeHome, '.ssh', 'config.txt'))
+  assert.throws(() => guards.resolveContainedPath('.ssh/id_rsa', ctx), /sensitive file/)
 })
 
 await check('D: an ordinary file under the home root still resolves with the list (positive control both ways)', () => {
@@ -474,12 +476,14 @@ await check('I: case variants are refused on case-insensitive file systems (macO
 
 await check('I: a root at or above home (a project, not only Computer access) never reaches a protected folder', () => {
   const ctx = { workFolder: fakeHome, attachedFiles: [], protectedPaths: reviewList, mode: 'code' }
-  assert.throws(() => guards.resolveContainedPath('.ssh/id_rsa', ctx), /protected folder/)
+  assert.throws(() => guards.resolveContainedPath('.ssh/config.txt', ctx), /protected folder/)
   assert.throws(() => guards.resolveContainedPath(join(secretsDir, 'tax.txt'), ctx), /protected folder/)
   assert.equal(guards.resolveContainedPath('Documents/notes.txt', ctx), join(fakeHome, 'Documents', 'notes.txt'))
   // a folder the user picked INSIDE a protected one keeps working
   const inside = { workFolder: sshDir, attachedFiles: [], protectedPaths: reviewList, mode: 'code' }
-  assert.equal(guards.resolveContainedPath('id_rsa', inside), join(sshDir, 'id_rsa'))
+  assert.equal(guards.resolveContainedPath('config.txt', inside), join(sshDir, 'config.txt'))
+  // sensitive names stay refused even when the root itself was picked there
+  assert.throws(() => guards.resolveContainedPath('id_rsa', inside), /sensitive file/)
 })
 
 await check('I: the approval record does not reach into a protected folder below an approved root', () => {

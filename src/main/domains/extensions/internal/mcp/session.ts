@@ -27,6 +27,7 @@
     is shared. The era is cached per server config while purr
     runs (one session per config, kept while it lives).
     ============================================================ */
+import { isValidMcpToolName } from '../../../../../shared/mcp'
 import { JsonRpcConnection, JsonRpcTimeoutError, McpError, type ServerRequest } from './jsonrpc'
 import { HttpMcpTransport, HttpTransportError } from './http'
 import { spawnServer, type ShutdownTimings, type StdioServer } from './stdio'
@@ -271,14 +272,16 @@ export async function startSession(opts: SessionOptions): Promise<{ session: Mcp
       for (const item of list) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue
         const t = item as Record<string, unknown>
-        if (typeof t['name'] !== 'string' || t['name'] === '') continue
+        // a name outside the MCP alphabet is dropped: it must not reach the
+        // prompt line or the confirm box
+        if (!isValidMcpToolName(t['name'])) continue
         const annotations = t['annotations']
         const readOnlyHint = annotations !== null && typeof annotations === 'object' && !Array.isArray(annotations)
           && (annotations as Record<string, unknown>)['readOnlyHint'] === true
         const inputSchema = t['inputSchema']
         out.push({
           server: serverName,
-          name: t['name'].slice(0, 128),
+          name: t['name'],
           description: typeof t['description'] === 'string' ? t['description'] : '',
           inputSchema: inputSchema !== null && typeof inputSchema === 'object' && !Array.isArray(inputSchema)
             ? (inputSchema as Record<string, unknown>)

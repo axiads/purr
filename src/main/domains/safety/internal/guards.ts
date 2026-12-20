@@ -9,7 +9,7 @@
    ============================================================ */
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { basename, isAbsolute, resolve, sep } from 'node:path'
 import type { ModeId, ToolName } from '../../../../shared/contracts/agent'
 import { isInternalPath, isPurrSegment } from './checkpoints'
 import { isProtectedPath, protectedBelowRoot } from './protectedPaths'
@@ -416,6 +416,23 @@ export interface ContainmentContext {
   protectedPaths?: string[]
 }
 
+/** Prompt-injection hardening: sensitive file names refused by every file
+    tool, in every permission mode. `.env*` is blocked except the placeholder
+    variants (.env.example, .env.sample, .env.template, with any suffix after
+    them); *.pem and *.key, id_rsa* and id_ed25519* keys, and credentials*
+    are always blocked. Case-insensitive on the base name. */
+export function isSensitiveFileName(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (/^\.env\.(example|sample|template)(\..*)?$/.test(lower)) return false
+  // every .env* name (.env, .env.local, .env-prod, .envrc): the placeholder
+  // variants above already returned false
+  if (lower.startsWith('.env')) return true
+  if (lower.endsWith('.pem') || lower.endsWith('.key')) return true
+  if (lower.startsWith('id_rsa') || lower.startsWith('id_ed25519')) return true
+  if (lower.startsWith('credentials')) return true
+  return false
+}
+
 /**
  * Resolves a model-supplied path and keeps it inside containment: the work
  * folder or the explicitly attached files. Relative names resolve against the
@@ -441,6 +458,15 @@ export function resolveContainedPath(raw: unknown, ctx: ContainmentContext): str
     if (!ctx.workFolder) throw new Error(`Relative path needs a work folder, and none is set: ${safePreview(trimmed)}`)
     abs = resolve(ctx.workFolder, trimmed)
   }
+  // prompt-injection hardening: sensitive file names (.env, keys,
+  // credentials) are refused for every tool and in every permission mode - an
+  // injected instruction must not be able to read them through a work-folder
+  // path. The one exception is an explicitly attached file: the user chose
+  // it, so reading exactly that absolute path is the user's intent
+  const isAttached = ctx.attachedFiles.some((f) => resolve(f) === abs)
+  if (!isAttached && isSensitiveFileName(basename(abs))) {
+    throw new Error(`Path rejected (sensitive file): ${safePreview(trimmed)}`)
+  }
   // row 10 (§7): the purr internal folder is off-limits to the model for
   // EVERY tool, reads included (it holds the undo backups and the manifests);
   // checked before the containment rejection so the message names the real
@@ -460,7 +486,6 @@ export function resolveContainedPath(raw: unknown, ctx: ContainmentContext): str
     throw new Error(`Path rejected (protected folder): ${safePreview(trimmed)}`)
   }
   const insideWork = ctx.workFolder !== null && isInside(resolve(ctx.workFolder), abs)
-  const isAttached = ctx.attachedFiles.some((f) => resolve(f) === abs)
   if (!insideWork && !isAttached) {
     throw new Error(`Path rejected (outside the work folder and the attached files): ${safePreview(trimmed)}`)
   }

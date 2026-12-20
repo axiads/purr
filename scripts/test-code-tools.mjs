@@ -519,6 +519,56 @@ await check('C12: search_code cuts at 80 hits and skips binary files', async () 
 
 /* ================= containment: symlinks in code mode (row 40) ================= */
 
+await check('sensitive names: search_code, search_in_documents, write_report, rename_file and export_document refuse them', async () => {
+  const dir = await freshDir('purr-sensitive-')
+  try {
+    await fs.writeFile(join(dir, '.env'), 'SECRET_TOKEN=SECRET-MARKER\n', 'utf8')
+    await fs.writeFile(join(dir, 'id_rsa'), 'PRIVATE SECRET-MARKER\n', 'utf8')
+    await fs.writeFile(join(dir, 'server.pem'), 'SECRET-MARKER\n', 'utf8')
+    await fs.writeFile(join(dir, 'credentials.txt'), 'SECRET-MARKER in credentials\n', 'utf8')
+    await fs.writeFile(join(dir, 'notes.txt'), 'SECRET-MARKER in notes\n', 'utf8')
+    await fs.mkdir(join(dir, 'sub'), { recursive: true })
+    await fs.writeFile(join(dir, 'sub', '.env.local'), 'SECRET-MARKER nested\n', 'utf8')
+    const sc = await executeTool(call('search_code', { query: 'SECRET-MARKER' }), ctxCode(dir))
+    assert.equal(sc.ok, true, sc.observation)
+    assert.ok(sc.observation.includes('notes.txt'), `the ordinary file was not searched:\n${sc.observation}`)
+    for (const banned of ['.env', 'id_rsa', 'server.pem', 'credentials.txt', '.env.local']) {
+      assert.ok(!sc.observation.includes(banned), `search_code leaked ${banned}:\n${sc.observation}`)
+    }
+    const sd = await executeTool(call('search_in_documents', { query: 'SECRET-MARKER' }), ctxCode(dir))
+    assert.equal(sd.ok, true, sd.observation)
+    assert.ok(sd.observation.includes('notes.txt'), `search_in_documents missed notes.txt:\n${sd.observation}`)
+    assert.ok(!sd.observation.includes('credentials.txt'), `search_in_documents leaked credentials.txt:\n${sd.observation}`)
+    for (const p of ['credentials.md', 'credentials.txt', '.env.txt']) {
+      const wr = await executeTool(call('write_report', { path: p, content: '# hi\n' }), ctxCode(dir))
+      assert.equal(wr.ok, false, `${p} was written:\n${wr.observation}`)
+      assert.ok(wr.observation.includes('sensitive file'), wr.observation)
+      // credentials.txt was pre-created as a search fixture: its content must
+      // be untouched; the other two must not have been created at all
+      if (p === 'credentials.txt') assert.equal(readFileSync(join(dir, p), 'utf8'), 'SECRET-MARKER in credentials\n', 'write_report overwrote credentials.txt')
+      else assert.equal(existsSync(join(dir, p)), false, `${p} exists after the refusal`)
+    }
+    const okWr = await executeTool(call('write_report', { path: 'report.md', content: '# ok\n' }), ctxCode(dir))
+    assert.equal(okWr.ok, true, okWr.observation)
+    const src = join(dir, 'plain.txt')
+    await fs.writeFile(src, 'plain\n', 'utf8')
+    for (const newName of ['.env', 'id_rsa', 'credentials.md']) {
+      const rn = await executeTool(call('rename_file', { path: 'plain.txt', newName }), ctxCode(dir))
+      assert.equal(rn.ok, false, `renamed to ${newName}:\n${rn.observation}`)
+      assert.ok(rn.observation.includes('sensitive file'), rn.observation)
+      assert.equal(existsSync(src), true, 'the source was renamed away')
+    }
+    const okRn = await executeTool(call('rename_file', { path: 'plain.txt', newName: 'renamed.txt' }), ctxCode(dir))
+    assert.equal(okRn.ok, true, okRn.observation)
+    const ex = await executeTool(call('export_document', { format: 'md', source: 'markdown', content: '# hi\n', fileName: 'credentials' }), ctxCode(dir))
+    assert.equal(ex.ok, false, `export_document wrote credentials.md:\n${ex.observation}`)
+    assert.ok(ex.observation.includes('sensitive file'), ex.observation)
+    assert.equal(existsSync(join(dir, 'credentials.md')), false)
+  } finally {
+    await rm(dir)
+  }
+})
+
 await check('C13: in code mode a path crossing a symlink is refused by read_file, edit_file, write_file and search_code {path}', async () => {
   const { dir, outside } = await makeFixture()
   try {
@@ -1060,6 +1110,32 @@ await check('perm: MCP keeps the row 26 rule in Ask and Auto-accept (trusted + r
   assert.equal(perm.confirmDecision('mcp__srv__r', 'ask', untrustedRead), true)
   // the positive control: the same untrusted call under bypass never confirms
   assert.equal(perm.confirmDecision('mcp__srv__w', 'bypass', untrustedWrite), false)
+})
+
+await check('perm: sawExternal re-arms run_shell, start_process and memory writes in every mode', async () => {
+  for (const mode of ['ask', 'auto-accept', 'bypass']) {
+    assert.equal(perm.confirmDecision('run_shell', mode, null, true), true, `${mode} + sawExternal must ask for run_shell`)
+    assert.equal(perm.confirmDecision('start_process', mode, null, true), true, `${mode} + sawExternal must ask for start_process`)
+    assert.equal(perm.confirmDecision('remember_fact', mode, null, true), true, `${mode} + sawExternal must ask for remember_fact`)
+    assert.equal(perm.confirmDecision('forget_fact', mode, null, true), true, `${mode} + sawExternal must ask for forget_fact`)
+    assert.equal(perm.confirmDecision('edit_file', mode, null, true), mode === 'ask', `${mode} + sawExternal leaves edit_file on its normal rule`)
+  }
+  // positive control: without external data the modes behave as before
+  assert.equal(perm.confirmDecision('run_shell', 'bypass', null, false), false)
+  assert.equal(perm.confirmDecision('remember_fact', 'bypass', null, false), false)
+  assert.equal(perm.isExternalTool('fetch_url'), true)
+  assert.equal(perm.isExternalTool('web_search'), true)
+  assert.equal(perm.isExternalTool('github_search'), true)
+  assert.equal(perm.isExternalTool('read_file'), false)
+})
+
+await check('perm: externalObservation marks fetch, web, research and MCP calls (the loop sets it only after an execution)', async () => {
+  for (const t of ['fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'mcp__srv__tool']) {
+    assert.equal(perm.externalObservation(t), true, `${t} is external`)
+  }
+  assert.equal(perm.externalObservation('read_file'), false)
+  assert.equal(perm.externalObservation('run_shell'), false)
+  assert.equal(perm.externalObservation('remember_fact'), false)
 })
 
 await check('perm: the three mode ids and the guard are exactly the row\'s set', async () => {

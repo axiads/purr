@@ -29,6 +29,16 @@ export type McpToolName = `mcp__${string}__${string}`
 // owns the ToolName union; this file must stay import-free of agent.ts to
 // avoid a cycle (agent.ts imports McpToolName from here).
 
+/** A server-reported tool name is usable when it is 1-128 chars without
+    whitespace, quotes, backslashes or control characters: Unicode names
+    (café) stay allowed, but nothing that can break the prompt line or the
+    JSON built from it. Names outside it are dropped at tools/list. */
+export const MCP_TOOL_NAME_RE = /^(?:[^\s"\\\u0000-\u001F\u007F]){1,128}$/
+
+export function isValidMcpToolName(name: unknown): name is string {
+  return typeof name === 'string' && MCP_TOOL_NAME_RE.test(name)
+}
+
 /** True when `name` is an MCP tool name (mcp__<server>__<tool>). */
 export function isMcpToolName(name: string): name is McpToolName {
   return typeof name === 'string' && name.startsWith('mcp__') && name.length > 'mcp____'.length

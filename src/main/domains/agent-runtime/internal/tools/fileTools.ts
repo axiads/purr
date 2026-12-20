@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { assertSafePath, extOf, writeFileContent } from '../../../documents/index'
-import { resolveContainedPath, type ContainmentContext } from '../../../safety/index'
+import { isSensitiveFileName, resolveContainedPath, type ContainmentContext } from '../../../safety/index'
 import { isInternalPath, type RunCheckpoint } from '../../../safety/index'
 import { isBinaryExt } from '../../../documents/index'
 import { MAX_REPORT_BYTES, type ToolResult, WRITE_FILE_MAX_BYTES, argString, assertNoSymlinkBelowInCode, assertPortableNewName } from './common'
@@ -73,6 +73,8 @@ export async function renameFile(ctx: ContainmentContext, args: Record<string, u
     throw new Error(`Path rejected (newName must be a plain file name): ${newName.slice(0, 120)}`)
   }
   const to = join(dirname(p), newName)
+  // a rename must not create a sensitive name (.env, id_rsa, credentials*)
+  if (isSensitiveFileName(newName)) throw new Error(`Path rejected (sensitive file): ${newName.slice(0, 120)}`)
   assertSafePath(to)
   // row 10 (§4.5 item 1): rename_file had no work-folder check at all; now
   // the file and its new name must both lie inside the work folder, and
@@ -114,6 +116,9 @@ export async function writeReport(ctx: ContainmentContext, args: Record<string, 
   // row 10 (§4.5 item 1): write_report does not go through
   // resolveContainedPath, so it applies the .purr/ refusal itself
   if (isInternalPath(ctx.workFolder, p)) throw new Error(`Path rejected (purr internal folder): ${rel.slice(0, 120)}`)
+  // write_report does not go through resolveContainedPath, so the sensitive
+  // name refusal is applied here too (credentials.txt, .env.txt, ...)
+  if (isSensitiveFileName(basename(p))) throw new Error(`Path rejected (sensitive file): ${rel.slice(0, 120)}`)
   // row 55 (audit zone 1, F1): write_report never asks, so a report through
   // a symlinked folder would land outside the work folder silently
   assertNoSymlinkBelowInCode(ctx, p, args['path'], 'write_report')

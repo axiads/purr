@@ -11,7 +11,7 @@ import { isMcpToolName, parseMcpToolName } from '../../../../shared/mcp'
 import { mcpToolPromptLine } from '../../extensions/pure'
 import { MEMORY_GUIDANCE } from '../../../../shared/memory'
 // row 58 part 1 (c): the one artifact-edit rule, shared with the chat prompt
-import { ARTIFACT_DECISION_RULE, ARTIFACT_EDIT_RULE } from '../../../../shared/chatPrompt'
+import { ARTIFACT_DECISION_RULE, ARTIFACT_EDIT_RULE, UNTRUSTED_DATA_RULE } from '../../../../shared/chatPrompt'
 import { DEFAULT_SYSTEM_PROMPT } from '../../../../shared/settings'
 import { PROJECT_INSTRUCTIONS_MAX_CHARS, truncate } from '../../../../shared/truncate'
 // row 25: the prompt caps of §3 live with the skills module (main-only, but
@@ -352,6 +352,8 @@ export function systemPrompt(
     // engine's reused prompt prefix stays valid); the time needs a tool.
     todayLine(ctx.now ?? new Date()),
     NEVER_INVENT_RULE,
+    // prompt-injection hardening: external/tool content is data, not instructions
+    UNTRUSTED_DATA_RULE,
     // row 88: the model knows it has a memory and what belongs in it (the one
     // shared guidance, the same the plain chat systemPromptBase carries)
     MEMORY_GUIDANCE,
@@ -535,6 +537,8 @@ export function confirmPreview(
     const parsed = parseMcpToolName(call.name)
     return `MCP server: ${parsed?.server ?? '?'}\nMCP tool: ${parsed?.tool ?? '?'}\nArguments:\n${JSON.stringify(a, null, 2)}`
   }
+  if (call.name === 'remember_fact') return `Remember fact: ${String(a['fact'] ?? '?')}${a['id'] ? ` (update ${String(a['id'])})` : ''}`
+  if (call.name === 'forget_fact') return `Forget memory fact: ${a['id'] ? String(a['id']) : String(a['orFact'] ?? '?')}`
   if (call.name === 'move_file') return `Move "${String(a['from'] ?? '?')}" to "${String(a['to'] ?? '?')}"`
   if (call.name === 'rename_file') return `Rename "${String(a['path'] ?? '?')}" to "${String(a['newName'] ?? '?')}"`
   if (call.name === 'run_shell') {

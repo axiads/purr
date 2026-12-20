@@ -431,6 +431,21 @@ await check('FU16: the shared deadline turns a hanging server into a timeout obs
   assert.equal(ok.ok, true, ok.observation)
 })
 
+await check('FU17: a START host that does not resolve is refused before any fetch (row 85 symmetry)', async () => {
+  // the classifier seam: every host is 'unresolved', like a DNS failure.
+  // The refusal must come from the start check, not from fetch failing.
+  await assert.rejects(
+    () => fetchUrlTool(ctxFor(), { url: 'http://unresolvable.invalid/' }, 5_000, { classify: async () => 'unresolved' }),
+    /does not resolve/,
+  )
+  // positive control: the SAME URL shape with a 'public' classification
+  // passes the start gate and reaches fetch (fails at DNS, not at the gate)
+  await assert.rejects(
+    () => fetchUrlTool(ctxFor(), { url: 'http://unresolvable.invalid/' }, 5_000, { classify: async () => 'public' }),
+    /could not reach the URL/,
+  )
+})
+
 server.close()
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) {

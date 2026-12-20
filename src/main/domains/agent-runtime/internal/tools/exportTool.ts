@@ -16,7 +16,7 @@
  * the export.
  */
 import { promises as fs } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { basename, resolve, sep } from 'node:path'
 import {
   EXPORT_FORMATS,
   EXPORT_SOURCES,
@@ -27,7 +27,7 @@ import {
   renderPdfFromHtml,
   existsPath,
 } from '../../../documents/index'
-import { type ContainmentContext } from '../../../safety/index'
+import { isSensitiveFileName, type ContainmentContext } from '../../../safety/index'
 import { isInternalPath, isProtectedPath, protectedBelowRoot, type RunCheckpoint } from '../../../safety/index'
 import { type ToolResult, argString, assertNoSymlinkBelowInCode } from './common'
 
@@ -65,6 +65,9 @@ export async function exportDocumentTool(
   const workRoot = resolve(ctx.workFolder)
   if (p === workRoot || !p.startsWith(workRoot.endsWith(sep) ? workRoot : workRoot + sep)) throw new Error(`Path rejected (outside the work folder): ${fileName.slice(0, 120)}`)
   if (isInternalPath(ctx.workFolder, p)) throw new Error(`Path rejected (purr internal folder): ${fileName.slice(0, 120)}`)
+  // like write_report, export_document does not go through
+  // resolveContainedPath, so the sensitive name refusal is applied here too
+  if (isSensitiveFileName(basename(p))) throw new Error(`Path rejected (sensitive file): ${fileName.slice(0, 120)}`)
   // row 62 part 2 (merged with row 64): the protected folders of the run
   // (~/.ssh, browser profiles, purr's userData, the user's list) are refused
   // in every mode, Bypass included - the same rule resolveContainedPath

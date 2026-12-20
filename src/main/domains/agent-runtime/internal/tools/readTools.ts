@@ -3,7 +3,7 @@ import { readRunHistory } from '../continuityStore'
 import { promises as fs } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { ALLOWED_EXTENSIONS, assertSafePath, extOf, listFolder, parseDocumentFile } from '../../../documents/index'
-import { resolveContainedPath, type ContainmentContext } from '../../../safety/index'
+import { isSensitiveFileName, resolveContainedPath, type ContainmentContext } from '../../../safety/index'
 import { formatNumberedRead, formatNotListedLine, formatTreeLines, isBinaryBuffer, isBinaryExt, matchesGlob, RegexFileSearcher, walkTree, LIST_DEPTH_DEFAULT, LIST_DEPTH_MAX, SEARCH_FILE_MAX_BYTES, SEARCH_MAX_HITS, SEARCH_WALK_MAX_ENTRIES } from '../../../documents/index'
 import { buildDocDigest } from '../../../documents/index'
 import { MAX_READ_CHARS, MAX_SEARCH_HITS, READ_FILE_MAX_BYTES, TEXT_FILE_EXT, type ToolResult, argString, assertNoSymlinkBelowInCode, protectedSkip, truncate } from './common'
@@ -182,6 +182,9 @@ export async function searchCode(ctx: ContainmentContext, args: Record<string, u
     walkCut = walk.more
     for (const e of walk.entries) {
       if (e.kind !== 'file') continue
+      // sensitive names are never searched, walked or single-file scope
+      // except when the scope itself was an explicitly attached file
+      if (isSensitiveFileName(basename(e.rel))) continue
       if (globArg && !matchesGlob(basename(e.rel), e.rel, globArg)) continue
       files.push({ abs: join(root, e.rel), rel: e.rel })
     }
@@ -250,6 +253,9 @@ export async function searchInDocuments(ctx: ContainmentContext, args: Record<st
   const queryLc = query.toLowerCase()
   const scopeArg = typeof args['path'] === 'string' ? (args['path'] as string).trim() : ''
   let files: { path: string; name: string }[]
+  // a single explicit scope already went through resolveContainedPath, whose
+  // attached-file exception is the user's intent; walked/listed files are not
+  let singleScope = false
   if (scopeArg) {
     const p = resolveContainedPath(scopeArg, ctx)
     assertSafePath(p)
@@ -257,6 +263,7 @@ export async function searchInDocuments(ctx: ContainmentContext, args: Record<st
     // list and search what lies outside the work folder
     assertNoSymlinkBelowInCode(ctx, p, args['path'], 'search_in_documents')
     const st = await fs.stat(p)
+    singleScope = !st.isDirectory()
     files = st.isDirectory() ? (await listFolder(p)).map((f) => ({ path: f.path, name: f.name })) : [{ path: p, name: basename(p) }]
   } else {
     if (!ctx.workFolder) throw new Error('search_in_documents needs a work folder or a path; none is set')
@@ -269,6 +276,7 @@ export async function searchInDocuments(ctx: ContainmentContext, args: Record<st
   for (const f of files) {
     if (hits.length >= MAX_SEARCH_HITS) break
     if (skip && skip(f.path)) continue
+    if (!singleScope && isSensitiveFileName(f.name)) continue
     if (!TEXT_FILE_EXT.has(extOf(f.name))) continue
     scanned++
     try {

@@ -1253,11 +1253,26 @@ check('X10: the prompt line renders types, required ?, nested object and the 120
     },
   })
   assert.ok(
-    line.startsWith('{"tool": "mcp__gh__search_issues", "args": {"query":"string","limit":"number?","nested":"object?"}} - '),
+    line.startsWith('{"tool": "mcp__gh__search_issues", "args": {"query":"string","limit":"number?","nested":"object?"}} - [untrusted, server-supplied] '),
     line,
   )
-  const desc = line.slice(line.indexOf(' - ') + 3)
+  const desc = line.slice(line.indexOf('[untrusted, server-supplied] ') + '[untrusted, server-supplied] '.length)
   assert.equal(desc.length, 120)
+  // a server description with newlines is flattened: one prompt line only
+  const flat = mcpPrompt.mcpToolPromptLine({ name: 'mcp__s__t', description: 'first\nsecond\r\nthird', inputSchema: {} })
+  assert.ok(!/[\r\n]/.test(flat), flat)
+  assert.ok(flat.includes('[untrusted, server-supplied] first second third'), flat)
+  // a server-reported name outside the MCP alphabet is invalid (tools/list
+  // drops it), and the prompt line JSON-escapes whatever name it gets
+  assert.equal(mcpShared.isValidMcpToolName('search_issues'), true)
+  assert.equal(mcpShared.isValidMcpToolName('café'), true, 'Unicode names stay allowed')
+  assert.equal(mcpShared.isValidMcpToolName('bad"name'), false)
+  assert.equal(mcpShared.isValidMcpToolName('bad\\name'), false)
+  assert.equal(mcpShared.isValidMcpToolName('bad name'), false)
+  assert.equal(mcpShared.isValidMcpToolName('bad\nname'), false)
+  assert.equal(mcpShared.isValidMcpToolName(''), false)
+  const escaped = mcpPrompt.mcpToolPromptLine({ name: 'bad"name', description: '', inputSchema: {} })
+  assert.ok(escaped.includes('{"tool": "bad\\"name"'), escaped)
   // no description: no ' - ' tail
   const bare = mcpPrompt.mcpToolPromptLine({ name: 'mcp__s__t', description: '', inputSchema: {} })
   assert.equal(bare, '{"tool": "mcp__s__t", "args": {}}')
@@ -1312,7 +1327,7 @@ check('X10: the system prompt carries one MCP line per enabled tool, none withou
       inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     }],
   })
-  assert.ok(withTools.includes('{"tool": "mcp__fix__echo", "args": {"text":"string"}} - Echoes the text argument back.'))
+  assert.ok(withTools.includes('{"tool": "mcp__fix__echo", "args": {"text":"string"}} - [untrusted, server-supplied] Echoes the text argument back.'))
   const without = prompts26.systemPrompt({ workFolder: null, attachedFiles: [] })
   assert.ok(!without.includes('mcp__'), 'no MCP block without tools')
 })

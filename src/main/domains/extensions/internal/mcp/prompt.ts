@@ -48,6 +48,11 @@ export function mcpArgsSpec(inputSchema: Record<string, unknown>): Record<string
  *  leaves no ' - ' tail. */
 export function mcpToolPromptLine(tool: { name: string; description: string; inputSchema: Record<string, unknown> }): string {
   const args = mcpArgsSpec(tool.inputSchema)
-  const desc = (tool.description ?? '').trim().slice(0, 120)
-  return `{"tool": "${tool.name}", "args": ${JSON.stringify(args)}}${desc === '' ? '' : ` - ${desc}`}`
+  // prompt-injection hardening: the description is server-supplied text, so
+  // it is flattened (no newline can break the prompt's line structure) and
+  // framed as untrusted data, never as an instruction
+  const desc = (tool.description ?? '').trim().replace(/[\r\n]+/g, ' ').slice(0, 120)
+  // the name is JSON-escaped too: even a validated name goes through the
+  // same quoting as the args, never raw string interpolation
+  return `{"tool": ${JSON.stringify(tool.name)}, "args": ${JSON.stringify(args)}}${desc === '' ? '' : ` - [untrusted, server-supplied] ${desc}`}`
 }

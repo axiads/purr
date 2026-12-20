@@ -192,6 +192,9 @@ export async function fetchUrlTool(
     if (startClass === 'link-local') {
       throw new Error(`fetch_url does not reach link-local or cloud metadata addresses (${target.hostname})`)
     }
+    if (startClass === 'unresolved') {
+      throw new Error(`fetch_url: the host does not resolve (${target.hostname})`)
+    }
     // decision (b): manual redirects, followed by hand, at most 3 hops
     let res = await fetch(current, { redirect: 'manual', signal: ctrl.signal })
     let hops = 0

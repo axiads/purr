@@ -13861,21 +13861,21 @@ if (existsSync(APP_BIN)) {
     check('V62: Ask mode asked for the ssh write (part 2)', v62AskApprove === 1, String(v62AskApprove));
     const v62AskRun = await waitAgentRunFinal(20000);
     check('V62: the ssh key write was refused in Ask mode (part 2 tests)',
-      !v62AskRun.timeout && /refused.*protected folder/i.test(v62AskRun.answer ?? ''),
+      !v62AskRun.timeout && /refused.*(protected folder|sensitive file)/i.test(v62AskRun.answer ?? ''),
       JSON.stringify(v62AskRun).slice(0, 200));
     // Auto-accept edits: the write needs no card, the refusal still stands
     await setPermViaPill('Auto-accept edits', 'auto-accept');
     await sendComposerText('agent-protected read the ssh key');
     const v62AutoRun = await waitAgentRunFinal(20000);
     check('V62: the ssh key write was refused in Auto-accept edits with no card shown (part 2)',
-      !v62AutoRun.timeout && /refused.*protected folder/i.test(v62AutoRun.answer ?? ''),
+      !v62AutoRun.timeout && /refused.*(protected folder|sensitive file)/i.test(v62AutoRun.answer ?? ''),
       JSON.stringify(v62AutoRun).slice(0, 200));
     // Bypass: never asks, still refuses
     await setPermViaPill('Bypass', 'bypass');
     await sendComposerText('agent-protected read the ssh key');
     const v62BypRun = await waitAgentRunFinal(20000);
     check('V62: the ssh key write was refused in Bypass, the one mode that never asks (parts 2, R16)',
-      !v62BypRun.timeout && /refused.*protected folder/i.test(v62BypRun.answer ?? ''),
+      !v62BypRun.timeout && /refused.*(protected folder|sensitive file)/i.test(v62BypRun.answer ?? ''),
       JSON.stringify(v62BypRun).slice(0, 200));
 
     const v62ProtReq = await readAgentReq();
