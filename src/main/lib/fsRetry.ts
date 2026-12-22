@@ -25,8 +25,11 @@ import { promises as fs } from 'node:fs'
 const BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
 /** At most this many retries, waiting RETRY_STEP_MS, 2x, 3x ... (linear,
-    like Node's own rm retry): 50+100+150+200+250 = 750 ms in the worst case. */
-export const RETRY_COUNT = 5
+    like Node's own rm retry): 50+100+...+500 = 2750 ms in the worst case.
+    A nominal 400 ms lock on a loaded Windows runner can outlast a shorter
+    budget (the R10 cross-platform check), so the budget covers a few
+    seconds of antivirus or indexer hold. */
+export const RETRY_COUNT = 10
 export const RETRY_STEP_MS = 50
 
 /** The options a recursive fs.rm gets: Node retries EBUSY/EPERM itself on

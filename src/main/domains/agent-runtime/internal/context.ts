@@ -25,6 +25,8 @@ export const COMPACT_TOOLCALL_ARG_CHARS = 120
 export const STAGE2_OBSERVATION_CHARS = 1500
 export const OBSERVATION_PREFIX = 'OBSERVATION from '
 export const COMPACTED_MARK = '(compacted)'
+/** Lines a compacted stub must not drop: failures and their traces. */
+const ERROR_LINE_RE = /\b(error|exception|failed|failure|traceback|refused|timed?\s*out|not found)\b|exit code [1-9]/i
 /** An unparsable assistant reply is cut to 300 chars (plan 2.2 stage 1). */
 const TOOLCALL_UNPARSABLE_MAX_CHARS = 300
 
@@ -90,8 +92,17 @@ export function summarizeObservation(content: string): string {
     tool = (colon >= 0 ? header.slice(0, colon) : header).trim() || 'tool'
     body = nl >= 0 ? text.slice(nl + 1) : ''
   }
-  const firstLine = body.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? ''
-  const line = firstLine.slice(0, COMPACT_SUMMARY_CHARS)
+  const lines = body.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
+  const firstLine = lines[0] ?? ''
+  const parts: string[] = [firstLine.slice(0, COMPACT_SUMMARY_CHARS)]
+  // Keep the signal a first-line-only stub used to drop: the first error-like
+  // line (a build/test failure lives at the end, not the start) and the last
+  // line, when distinct from the first.
+  const errorLine = lines.slice(1).find((l) => ERROR_LINE_RE.test(l))
+  if (errorLine) parts.push(`error: ${errorLine.slice(0, 120)}`)
+  const lastLine = lines[lines.length - 1]
+  if (lastLine && lastLine !== firstLine && lastLine !== errorLine) parts.push(`last: ${lastLine.slice(0, 80)}`)
+  const line = parts.join(' | ')
   const header = `${OBSERVATION_PREFIX}${tool} ${COMPACTED_MARK}: `
   const omitted = Math.max(0, text.length - header.length - line.length)
   return header + line + (omitted > 0 ? `... [${omitted} chars omitted]` : '')

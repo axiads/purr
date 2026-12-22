@@ -1216,6 +1216,24 @@ await check('owner 2026-12-17 pure: TargetGuard notes at 3/6/9, refuses at 15 of
   for (const n of ['write_file', 'edit_file', 'run_shell', 'update_plan']) assert.equal(targetOf(n, { path: 'a.ts' }), null, n)
 })
 
+await check('audit P0-4: TargetGuard normalizes path targets and covers document lookups', async () => {
+  const { TargetGuard, targetOf } = await import('../src/main/domains/agent-runtime/internal/targetGuard.ts')
+  assert.equal(targetOf('read_file', { path: './src//a.ts' }).key, targetOf('read_file', { path: 'src/a.ts' }).key)
+  assert.equal(targetOf('read_file', { path: 'src\\A.TS' }).key, targetOf('read_file', { path: 'src/a.ts' }).key)
+  assert.equal(targetOf('read_file', { path: 'sub/../a.pdf' }).key, targetOf('read_file', { path: 'a.pdf' }).key)
+  assert.equal(targetOf('read_file', { path: 'src/./a.ts' }).key, targetOf('read_file', { path: 'src/a.ts' }).key)
+  assert.equal(targetOf('search_code', { query: 'x', path: './src' }).key, targetOf('search_code', { query: 'x', path: 'src' }).key)
+  assert.equal(targetOf('search_in_documents', { query: 'x', path: './docs/' }).key, targetOf('search_in_documents', { query: 'x', path: 'docs' }).key)
+  assert.equal(targetOf('list_files', { dir: './src/' }).key, targetOf('list_files', { dir: 'src' }).key)
+  assert.ok(targetOf('read_document', { path: 'a.pdf' }), 'read_document has no target')
+  assert.ok(targetOf('search_in_documents', { query: 'x' }), 'search_in_documents has no target')
+  assert.ok(targetOf('extract_table', { path: 'a.csv' }), 'extract_table has no target')
+  assert.notEqual(targetOf('read_document', { path: 'a.pdf' }).key, targetOf('extract_table', { path: 'a.pdf' }).key)
+  const g = new TargetGuard()
+  for (let i = 0; i < 14; i++) assert.equal(g.check('read_document', { path: './a.pdf' }).refused, null, `call ${i + 1} refused early`)
+  assert.ok(g.check('read_document', { path: 'a.pdf' }).refused, 'the 15th ask with a different spelling was not refused')
+})
+
 await check('owner 2026-12-17: in a run the same search gets the note first at the 3rd ask, is refused at the 15th, and the run goes on to an answer', async () => {
   // the same search every other call (four identical calls in a row would
   // trip the repetition guard first): its 3rd ask is call 5, its 15th call 29

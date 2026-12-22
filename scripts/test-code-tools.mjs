@@ -1129,6 +1129,50 @@ await check('perm: sawExternal re-arms run_shell, start_process and memory write
   assert.equal(perm.isExternalTool('read_file'), false)
 })
 
+await check('perm: sawExternal re-arms egress too - fetch, web search, research and trusted read-only MCP in every mode', async () => {
+  for (const mode of ['ask', 'auto-accept', 'bypass']) {
+    for (const t of ['fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search']) {
+      assert.equal(perm.confirmDecision(t, mode, null, true), true, `${mode} + sawExternal must ask before ${t} (exfiltration via URL or query)`)
+    }
+    // a trusted read-only MCP tool skips the card only while the run is clean
+    assert.equal(perm.confirmDecision('mcp__srv__r', mode, { trusted: true, readOnlyHint: true }, true), true, `${mode} + sawExternal must ask even for trusted read-only MCP`)
+    // local reads are not egress: they keep their normal rule
+    assert.equal(perm.confirmDecision('read_file', mode, null, true), false, `${mode} + sawExternal leaves read_file unconfirmed`)
+  }
+  // positive controls: before any external data the egress tools stay silent
+  assert.equal(perm.confirmDecision('fetch_url', 'ask', null, false), false)
+  assert.equal(perm.confirmDecision('web_search', 'bypass', null, false), false)
+  assert.equal(perm.confirmDecision('mcp__srv__r', 'ask', { trusted: true, readOnlyHint: true }, false), false)
+})
+
+await check('perm: a purr-history re-read is external, and a resumed run inherits the taint', async () => {
+  assert.equal(perm.externalCall('read_file', { path: 'purr-history:run-1' }), true)
+  assert.equal(perm.externalCall('read_file', { path: 'notes.md' }), false)
+  assert.equal(perm.externalCall('fetch_url', { url: 'https://example.com' }), true)
+  assert.equal(perm.recoveredSawExternal(null), false)
+  assert.equal(perm.recoveredSawExternal({ sawExternal: true, recent: [] }), true)
+  // a checkpoint written before the flag: an external observation in the tail
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'user', content: 'OBSERVATION from fetch_url:\npage' }] }), true)
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'user', content: 'OBSERVATION from mcp__srv__t:\nresult' }] }), true)
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'user', content: 'OBSERVATION from read_file:\nnotes' }] }), false)
+  // compaction rewrites the header with a (compacted) mark before the colon
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'user', content: 'OBSERVATION from fetch_url (compacted): page' }] }), true)
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'user', content: 'OBSERVATION from web_search (compacted): hits' }] }), true)
+  // tainted only by a purr-history re-read: the header says read_file, the
+  // persisted call summary carries the purr-history: path
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'assistant', content: '{"tool":"read_file","args":{"path":"purr-history:run-1"}}' }, { role: 'user', content: 'OBSERVATION from read_file:\nold result' }] }), true)
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'assistant', content: '{"tool":"read_file","args":{"path":"notes.md"}}' }, { role: 'user', content: 'OBSERVATION from read_file:\nnotes' }] }), false)
+  // compaction replaces the persisted call summary with the model's raw
+  // reply, whose JSON is spaced: the history re-read still counts
+  assert.equal(perm.recoveredSawExternal({ recent: [{ role: 'assistant', content: '{ "tool": "read_file", "args": { "path": "purr-history:run-1" } }' }, { role: 'user', content: 'OBSERVATION from read_file:\nold result' }] }), true)
+  // a finished ('done') run does not taint the next prompt in the session:
+  // any other status (running/stopped/error, or a missing one) inherits
+  assert.equal(perm.recoveredSawExternal({ status: 'done', sawExternal: true, recent: [{ role: 'user', content: 'OBSERVATION from fetch_url:\npage' }] }), false)
+  assert.equal(perm.recoveredSawExternal({ status: 'running', sawExternal: true, recent: [] }), true)
+  assert.equal(perm.recoveredSawExternal({ status: 'stopped', sawExternal: true, recent: [] }), true)
+  assert.equal(perm.recoveredSawExternal({ status: 'error', sawExternal: true, recent: [] }), true)
+})
+
 await check('perm: externalObservation marks fetch, web, research and MCP calls (the loop sets it only after an execution)', async () => {
   for (const t of ['fetch_url', 'web_search', 'wikipedia_lookup', 'github_search', 'stackoverflow_search', 'mcp__srv__tool']) {
     assert.equal(perm.externalObservation(t), true, `${t} is external`)

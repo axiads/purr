@@ -51,6 +51,40 @@ export function externalObservation(name: string): boolean {
   return isExternalTool(name) || isMcpToolName(name)
 }
 
+/** True when a read_file re-reads a previous run's transcript: the stored
+    observations include whatever the old run fetched or searched, so the
+    result is external data even though the read itself is local. */
+export function isHistoryReadCall(name: string, args: Record<string, unknown> | undefined): boolean {
+  return name === 'read_file' && typeof args?.['path'] === 'string' && args['path'].startsWith('purr-history:')
+}
+
+/** externalObservation for one call, including a purr-history re-read. */
+export function externalCall(name: string, args: Record<string, unknown> | undefined): boolean {
+  return externalObservation(name) || isHistoryReadCall(name, args)
+}
+
+/** The taint a resumed run inherits: the persisted flag, or, for checkpoints
+    written before the flag existed, any external observation still in the
+    replayed tail. Without this the resume starts untainted and the shell
+    and the egress tools run unconfirmed in bypass again. A 'done' checkpoint
+    is not a resume: it is the last finished run of the session, and the next
+    prompt starts clean, like recoveredRecent and the recovery block do. */
+export function recoveredSawExternal(recovered: { status?: string; sawExternal?: boolean; recent?: readonly { content?: string }[] } | null | undefined): boolean {
+  if (!recovered || recovered.status === 'done') return false
+  if (recovered.sawExternal === true) return true
+  for (const message of recovered.recent ?? []) {
+    const content = message.content ?? ''
+    // compaction rewrites the header as 'OBSERVATION from fetch_url (compacted):'
+    const match = /^OBSERVATION from ([^:\s(]+)/.exec(content)
+    if (match && externalObservation(match[1])) return true
+    // a purr-history re-read is external, but its observation header only
+    // says read_file: the persisted call summary (assistant entry) carries
+    // the purr-history: path
+    if (/"tool"\s*:\s*"read_file"/.test(content) && content.includes('purr-history:')) return true
+  }
+  return false
+}
+
 /** The confirm decision for one call: true = the approval card shows and
  *  the run waits. `mcp` carries the server's trust and the tool's
  *  readOnlyHint for MCP tool names; null for the built-ins. */
@@ -63,8 +97,11 @@ export function confirmDecision(
   // prompt-injection hardening: once the run has consumed external data, a
   // shell or a memory write asks again in EVERY mode (bypass included): the
   // confirmation card is the human check between untrusted content and a
-  // command or a durable fact
-  if (sawExternal && (name === 'run_shell' || name === 'start_process' || name === 'remember_fact' || name === 'forget_fact')) return true
+  // command or a durable fact. Egress asks too: fetch_url and web_search
+  // leave the machine with whatever the model puts in the URL or the query,
+  // and an MCP tool can carry data out in its arguments, so a trusted
+  // readOnlyHint MCP tool does not skip the card once the run is tainted
+  if (sawExternal && (name === 'run_shell' || name === 'start_process' || name === 'remember_fact' || name === 'forget_fact' || isExternalTool(name) || mcp !== null)) return true
   // bypass removes only the confirmation step (row constraint): the tool
   // still runs and the checkpoint still records the change
   if (permMode === 'bypass') return false

@@ -245,10 +245,10 @@ check('resolveContainedPath: relative without a work folder is rejected (conserv
 })
 
 check('resolveContainedPath: sensitive file names refused, placeholder .env variants allowed', () => {
-  for (const p of ['.env', '.env.local', 'sub/.env.production', '.env-prod', '.envrc', '.ENV', 'server.pem', 'key.key', 'id_rsa', 'id_rsa.pub', 'id_ed25519', 'credentials.json', 'CREDENTIALS']) {
+  for (const p of ['.env', '.env.local', 'sub/.env.production', '.env-prod', '.envrc', '.ENV', 'server.pem', 'key.key', 'private.key', 'api.key', 'secret.key', 'ssh.key', 'server.key', 'tls.key', 'ssl.key', 'mykey.key', 'master.key', 'token.key', 'encryption.key', 'keystore.key', 'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'id_ed448', 'credentials.json', 'CREDENTIALS', '.git-credentials', '.netrc', '.npmrc', '.pgpass', 'cert.p12', 'cert.pfx']) {
     assert.throws(() => resolveContainedPath(p, ctx), /sensitive file/, p)
   }
-  for (const p of ['.env.example', '.env.sample', '.env.template', 'sub/.env.example.txt', 'notes.txt']) {
+  for (const p of ['.env.example', '.env.sample', '.env.template', 'sub/.env.example.txt', 'notes.txt', 'Presentation.key', 'Deck.key', 'My Presentation.key']) {
     assert.equal(resolveContainedPath(p, ctx), `/tmp/agent-work/${p}`)
   }
   // a sensitive file in the work folder is refused, but an explicitly
@@ -256,6 +256,30 @@ check('resolveContainedPath: sensitive file names refused, placeholder .env vari
   const attachedCtx = { workFolder: '/tmp/agent-work', attachedFiles: ['/home/user/docs/.env'] }
   assert.equal(resolveContainedPath('/home/user/docs/.env', attachedCtx), '/home/user/docs/.env')
   assert.throws(() => resolveContainedPath('.env', attachedCtx), /sensitive file/)
+})
+
+check('resolveContainedPath: a symlink is judged on its target, not its link name', () => {
+  const root = mkdtempSync(joinPath(tmpdir(), 'agent-work-symlink-'))
+  try {
+    writeFileSync(joinPath(root, '.env'), 'SECRET=1')
+    writeFileSync(joinPath(root, 'real.txt'), 'hello')
+    symlinkSync(joinPath(root, '.env'), joinPath(root, 'notes.txt'))
+    symlinkSync(joinPath(root, 'real.txt'), joinPath(root, 'alias.txt'))
+    const linkCtx = { workFolder: root, attachedFiles: [] }
+    // positive control: the innocent-named link to .env is refused
+    assert.throws(() => resolveContainedPath('notes.txt', linkCtx), /sensitive file/)
+    // a link to a harmless file inside the work folder still resolves
+    assert.equal(resolveContainedPath('alias.txt', linkCtx), joinPath(root, 'alias.txt'))
+    // a link to a sensitive file outside the work folder is refused too:
+    // the target's name decides, wherever the target lives
+    const outsideDir = mkdtempSync(joinPath(tmpdir(), 'agent-outside-'))
+    const outside = joinPath(outsideDir, '.env')
+    writeFileSync(outside, 'SECRET=1')
+    try {
+      symlinkSync(outside, joinPath(root, 'escape.txt'))
+      assert.throws(() => resolveContainedPath('escape.txt', linkCtx), /sensitive file/)
+    } finally { rmSync(outsideDir, { recursive: true, force: true }) }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 check('resolveContainedPath: empty/non-string rejected (positive control)', () => {

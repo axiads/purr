@@ -29,6 +29,37 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
+/** Collapse case and whitespace so ' MTP ', 'mtp' and a double-spaced
+    query are one target. */
+function normText(v: unknown): string {
+  return str(v).toLowerCase().replace(/\s+/g, ' ')
+}
+
+/** Normalize a model-supplied path for the target key only: backslashes
+    become slashes, duplicate separators collapse, '.' segments drop and
+    '..' segments resolve against the previous segment, trailing slashes
+    drop. The label keeps the original spelling. */
+function normPath(v: unknown): string {
+  const p = str(v).replace(/\\/g, '/').replace(/\/{2,}/g, '/')
+  const absolute = p.startsWith('/')
+  const out: string[] = []
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') out.pop()
+      else if (!absolute) out.push('..')
+      continue
+    }
+    out.push(seg)
+  }
+  return (absolute ? '/' : '') + out.join('/').toLowerCase()
+}
+
+function pathTarget(tool: string, args: Record<string, unknown>, label: string): { key: string; label: string } | null {
+  const p = str(args['path'])
+  return p ? { key: `${tool}\u0000${normPath(p)}`, label } : null
+}
+
 /** The target of a call that only looks; null for calls the guard ignores
     (mutating calls, the plan, calls without a usable argument). Keys are
     case-insensitive and ignore surrounding spaces. */
@@ -40,17 +71,29 @@ export function targetOf(name: string, args: Record<string, unknown>): { key: st
       const range = args['startLine'] !== undefined || args['endLine'] !== undefined
         ? ` lines ${String(args['startLine'] ?? '')}-${String(args['endLine'] ?? '')}`
         : ''
-      return { key: `read\u0000${path.toLowerCase()}\u0000${range}`, label: `${path}${range}` }
+      return { key: `read\u0000${normPath(path)}\u0000${range}`, label: `${path}${range}` }
+    }
+    case 'read_document':
+    case 'extract_table': {
+      const t = pathTarget('doc', args, name === 'extract_table' ? `the table in ${str(args['path'])}` : `the document ${str(args['path'])}`)
+      return t ? { ...t, key: `${t.key}\u0000${name}` } : null
     }
     case 'search_code': {
       const q = str(args['query'])
       if (!q) return null
       const where = [str(args['path']), str(args['glob'])].filter(Boolean).join(' ')
-      return { key: `search\u0000${q.toLowerCase()}\u0000${where.toLowerCase()}`, label: `the search "${q}"${where ? ` in ${where}` : ''}` }
+      const whereKey = [str(args['path']) ? normPath(args['path']) : '', str(args['glob']) ? normText(args['glob']) : ''].filter(Boolean).join(' ')
+      return { key: `search\u0000${normText(q)}\u0000${whereKey}`, label: `the search "${q}"${where ? ` in ${where}` : ''}` }
+    }
+    case 'search_in_documents': {
+      const q = str(args['query'])
+      if (!q) return null
+      const where = str(args['path'])
+      return { key: `docsearch\u0000${normText(q)}\u0000${where ? normPath(where) : ''}`, label: `the document search "${q}"${where ? ` in ${where}` : ''}` }
     }
     case 'list_files': {
       const where = str(args['dir']) || str(args['path']) || '.'
-      return { key: `list\u0000${where.toLowerCase()}`, label: `the listing of ${where}` }
+      return { key: `list\u0000${normPath(where)}`, label: `the listing of ${where}` }
     }
     case 'fetch_url': {
       const url = str(args['url'])

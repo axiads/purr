@@ -429,6 +429,20 @@ check('C7 summarizeObservation: the plan example format', () => {
   assert.ok(plain.startsWith(`${OBSERVATION_PREFIX}tool ${COMPACTED_MARK}: just some text`), plain)
 })
 
+check('audit P1-7: summarizeObservation keeps the error line and the last line, not only the first', () => {
+  const content = `${OBSERVATION_PREFIX}run_shell:\nbuild started\n${'log '.repeat(200)}\nError: test foo failed, exit code 1\nDone with failures`
+  const s = summarizeObservation(content)
+  assert.ok(s.startsWith(`${OBSERVATION_PREFIX}run_shell ${COMPACTED_MARK}: build started`), s.slice(0, 60))
+  assert.ok(s.includes('error: Error: test foo failed, exit code 1'), s)
+  assert.ok(s.includes('last: Done with failures'), s)
+  // positive control: a clean two-line body keeps the last line too
+  assert.ok(summarizeObservation('first line\nfinal line').includes('last: final line'))
+  // a body whose last line is the error line does not duplicate it
+  const only = summarizeObservation('start\nError: boom')
+  assert.equal((only.match(/error: /g) || []).length, 1, only)
+  assert.ok(!only.includes('last:'), only)
+})
+
 /* ---------------- C8: idempotence + stage 2 ---------------- */
 
 check('C8 compaction: compacting the output again changes nothing', () => {

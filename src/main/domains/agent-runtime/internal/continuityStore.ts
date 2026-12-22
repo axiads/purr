@@ -20,6 +20,9 @@ export interface RunRecovery {
   recent?: ChatMessage[]
   status: 'running' | 'done' | 'stopped' | 'error'
   pendingTool?: { name: string; args: Record<string, unknown> }
+  /** prompt-injection hardening: an external call (fetch/web/MCP or a
+      purr-history re-read) already ran in this run; a resumed run inherits it */
+  sawExternal?: boolean
 }
 export class ContinuityStore {
   readonly runId: string

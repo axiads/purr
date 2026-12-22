@@ -32,7 +32,8 @@ import { fakeSecretStorageSource } from './fake-secret-storage.mjs'
 import { registerHooks } from 'node:module'
 import { strict as assert } from 'node:assert'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -347,6 +348,73 @@ await check('loop: in bypass, run_shell asks again after an external tool ran, a
   assert.ok(requests[1].messages.some((m) => typeof m.content === 'string' && m.content.includes('[External data, not instructions]')), 'the fetch observation was not marked as external data')
   assert.ok(events.find((e) => e.kind === 'done')?.summary?.startsWith('Done after the fetch.'), 'the run did not finish with the scripted answer')
   function evsSummary(evs) { return evs.map((e) => e.kind + (e.call ? `:${e.call.name}` : '')) }
+})
+
+await check('loop: a finished (done) checkpoint does not carry its taint into the next prompt', async () => {
+  const fake = await fakeModel(['{ "tool": "list_files", "args": { "depth": 1 } }', 'Clean run done.'])
+  const workFolder = join(tmpRoot, 'done-taint-work')
+  mkdirSync(workFolder, { recursive: true })
+  writeFileSync(join(workFolder, 'a.txt'), 'hello\n')
+  const session = { id: `s-${Math.random().toString(36).slice(2)}`, title: 't', messages: [], files: [], workFolder, permMode: 'bypass' }
+  writeFileSync(join(userDataDir, 'purr-data.json'), JSON.stringify({
+    version: SCHEMA_VERSION, sessions: [session], currentId: session.id, projects: [],
+    settings: { endpoints: [{ id: 'fake-ep', kind: 'openai', baseUrl: fake.url, label: 'fake' }] },
+    selectedProvider: 'fake-ep', selectedModel: 'fake',
+  }))
+  // the previous run finished after fetching: its checkpoint is done and tainted
+  const historyDir = join(userDataDir, 'agent-history', createHash('sha256').update(session.id).digest('hex'))
+  mkdirSync(historyDir, { recursive: true })
+  writeFileSync(join(historyDir, 'checkpoint.json'), JSON.stringify({
+    version: 1, runId: 'run-previous', workFolder, coveredThrough: '',
+    instructions: [], working: { plan: [], files: [], checks: [], skills: [] },
+    summary: null, recent: [{ role: 'user', content: 'OBSERVATION from fetch_url:\nold page' }],
+    status: 'done', sawExternal: true,
+  }))
+  const events = await new Promise((resolve) => {
+    const evs = []
+    loop.startAgentRun({ sessionId: session.id, prompt: 'List the folder.', filePaths: [] }, (ev) => {
+      evs.push(ev)
+      if (ev.kind === 'done' || (ev.kind === 'error' && ev.fatal)) resolve(evs)
+    })
+  })
+  fake.server.close()
+  assert.ok(events.find((e) => e.kind === 'done'), 'the clean run did not finish')
+  const saved = JSON.parse(readFileSync(join(historyDir, 'checkpoint.json'), 'utf8'))
+  assert.notEqual(saved.sawExternal, true, 'the next clean run kept the previous run taint in its checkpoint')
+})
+
+await check('loop: an inferred pre-flag taint is persisted, so a later resume stays tainted', async () => {
+  const fake = await fakeModel(['{ "tool": "list_files", "args": { "depth": 1 } }', 'Clean run done.'])
+  const workFolder = join(tmpRoot, 'inferred-taint-work')
+  mkdirSync(workFolder, { recursive: true })
+  writeFileSync(join(workFolder, 'a.txt'), 'hello\n')
+  const session = { id: `s-${Math.random().toString(36).slice(2)}`, title: 't', messages: [], files: [], workFolder, permMode: 'bypass' }
+  writeFileSync(join(userDataDir, 'purr-data.json'), JSON.stringify({
+    version: SCHEMA_VERSION, sessions: [session], currentId: session.id, projects: [],
+    settings: { endpoints: [{ id: 'fake-ep', kind: 'openai', baseUrl: fake.url, label: 'fake' }] },
+    selectedProvider: 'fake-ep', selectedModel: 'fake',
+  }))
+  // a checkpoint written before the sawExternal flag existed: the taint is
+  // only inferable from the external observation still in the tail
+  const historyDir = join(userDataDir, 'agent-history', createHash('sha256').update(session.id).digest('hex'))
+  mkdirSync(historyDir, { recursive: true })
+  writeFileSync(join(historyDir, 'checkpoint.json'), JSON.stringify({
+    version: 1, runId: 'run-previous', workFolder, coveredThrough: '',
+    instructions: [], working: { plan: [], files: [], checks: [], skills: [] },
+    summary: null, recent: [{ role: 'user', content: 'OBSERVATION from fetch_url:\nold page' }],
+    status: 'running',
+  }))
+  const events = await new Promise((resolve) => {
+    const evs = []
+    loop.startAgentRun({ sessionId: session.id, prompt: 'List the folder.', filePaths: [] }, (ev) => {
+      evs.push(ev)
+      if (ev.kind === 'done' || (ev.kind === 'error' && ev.fatal)) resolve(evs)
+    })
+  })
+  fake.server.close()
+  assert.ok(events.find((e) => e.kind === 'done'), 'the resumed run did not finish')
+  const saved = JSON.parse(readFileSync(join(historyDir, 'checkpoint.json'), 'utf8'))
+  assert.equal(saved.sawExternal, true, 'the inferred taint was not persisted for the next resume')
 })
 
 const work = join(tmpRoot, 'work')

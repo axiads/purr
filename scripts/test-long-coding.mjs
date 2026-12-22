@@ -47,6 +47,18 @@ const { decideTurn, createTurnState } = await import('../src/main/domains/agent-
 const { runShell } = await import('../src/main/domains/agent-runtime/internal/tools/shellTools.ts')
 const store = await import('../src/main/domains/memory/internal/store.ts')
 const loop = await import('../src/main/domains/agent-runtime/internal/loop.ts')
+/** Remove a tree, retrying while a still-settling async write recreates a
+    file inside it (a done event can fire before the continuity save lands).
+    A plain fs.rm then dies on rmdir with ENOTEMPTY. */
+async function rmRetry(path, attempts = 20) {
+  for (let attempt = 0; ; attempt++) {
+    try { await fs.rm(path, { recursive: true, force: true }); return }
+    catch (e) {
+      if (attempt >= attempts || !['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(e?.code)) throw e
+      await delay(50)
+    }
+  }
+}
 const results = []
 function observed(id, details) { results.push({ id, ...details }); console.log(`${id}: ${JSON.stringify(details)}`) }
 let script = []
@@ -88,7 +100,7 @@ const provider = createServer(async (req, res) => {
 const tool = (name, args) => ({ tool: name, args })
 const shellContext = { workFolder: work, attachedFiles: [], mode: 'code', protectedPaths: [] }
 async function runScenario(steps, onEvent, resume = false) {
-  if (!resume) await fs.rm(join(profile, 'agent-history'), { recursive: true, force: true })
+  if (!resume) await rmRetry(join(profile, 'agent-history'))
   script = steps
   requests = []
   summaries = 0
@@ -363,5 +375,5 @@ try {
   provider.closeAllConnections()
   if (provider.listening) await new Promise((ok) => provider.close(ok))
   await store.pendingStoreWrites()
-  await fs.rm(temp, { recursive: true, force: true })
+  await rmRetry(temp)
 }

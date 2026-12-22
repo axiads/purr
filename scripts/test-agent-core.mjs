@@ -36,7 +36,8 @@ registerHooks({
 const {
   FALLBACK_CONTEXT_WINDOW, readContextWindow, readVisionInput,
 } = await import('../src/main/domains/providers/internal/contextWindow.ts')
-const { parseAgentReplyWithProse, extractAllJsonObjects } = await import('../src/main/lib/jsonRepair.ts')
+const { parseAgentReplyWithProse, extractAllJsonObjects, diagnoseAgentReply, diagnoseNativeToolCall, correctiveMessageFor } = await import('../src/main/lib/jsonRepair.ts')
+const { createRunEvents, recordRunEvent, ensureRunEvents } = await import('../src/main/domains/agent-runtime/internal/runEvents.ts')
 const {
   createTurnState, feedTurnChunk, decideTurn, cutMessage, cutOffMessage,
 } = await import('../src/main/domains/agent-runtime/internal/turn.ts')
@@ -125,6 +126,38 @@ await check('C48-5a: parseAgentReplyWithProse accepts a reply with no JSON objec
   const padded = parseAgentReplyWithProse('\n\n  hello there  \n\n', TOOLS)
   assert.equal(padded.kind, 'prose')
   assert.equal(padded.text, 'hello there')
+})
+
+await check('audit P0-1: diagnoseAgentReply names the failure so the repair retry can fix it', async () => {
+  assert.match(diagnoseAgentReply('{"tool": "no_such_tool", "args": {}}', TOOLS), /no_such_tool.*not available/)
+  assert.match(diagnoseAgentReply('{"tool": "read_file", "args": "a.ts"}', TOOLS), /"args" must be a JSON object/)
+  assert.match(diagnoseAgentReply('{"answer": "   "}', TOOLS), /"answer" field was empty/)
+  assert.match(diagnoseAgentReply('{"tool": "read_file", "args":', TOOLS), /incomplete or unbalanced/)
+  assert.match(diagnoseAgentReply('{"tool": "read_file", "args": {,}}', TOOLS), /not valid JSON/)
+  assert.equal(diagnoseAgentReply('{"tool": "read_file", "args": {}}', TOOLS), null)
+  assert.equal(diagnoseAgentReply('A plain answer, no JSON.', TOOLS), null)
+  assert.match(diagnoseAgentReply('', TOOLS), /empty/)
+  assert.match(correctiveMessageFor('the tool "x" is not available'), /Why the previous reply was rejected: the tool "x" is not available/)
+})
+
+await check('audit P0-1: diagnoseNativeToolCall names unknown tools and bad native arguments', async () => {
+  assert.match(diagnoseNativeToolCall({ name: 'nope', arguments: '{}' }, TOOLS), /nope.*not available/)
+  assert.match(diagnoseNativeToolCall({ name: 'read_file', arguments: '{bad' }, TOOLS), /not valid JSON/)
+  assert.match(diagnoseNativeToolCall({ name: 'read_file', arguments: '[1]' }, TOOLS), /not a JSON object/)
+  assert.equal(diagnoseNativeToolCall({ name: 'read_file', arguments: '{"path": "a.ts"}' }, TOOLS), null)
+  assert.equal(diagnoseNativeToolCall({ name: 'read_file', arguments: '' }, TOOLS), null)
+})
+
+await check('audit P2-11: runEvents counters start at zero, record amounts, and attach to stats once', async () => {
+  const events = createRunEvents()
+  assert.deepEqual(events, { repairRetries: 0, cutRetries: 0, cuts: 0, verificationNudges: 0, compactions: 0, guardRefusals: 0 })
+  recordRunEvent(events, 'compactions', 3)
+  recordRunEvent(events, 'guardRefusals')
+  assert.equal(events.compactions, 3)
+  assert.equal(events.guardRefusals, 1)
+  const stats = {}
+  assert.equal(ensureRunEvents(stats), ensureRunEvents(stats))
+  assert.equal(stats.runEvents.repairRetries, 0)
 })
 
 await check('C48-5b: an empty text and a broken tool attempt stay broken (the repair retry fires)', async () => {

@@ -7,6 +7,7 @@
    scripts/test-guards.mjs.
    ============================================================ */
 import type { AllowedToolName } from '../../shared/contracts/agent'
+import type { NativeToolCall } from '../../shared/contracts/providers'
 
 export type AgentReply =
   | { kind: 'tool'; name: AllowedToolName; args: Record<string, unknown> }
@@ -28,6 +29,12 @@ export const SMALLER_EDITS_SYSTEM_MESSAGE =
   'Do not write the whole file in one reply: use edit_file with small chunks (one change per call, or a few edits per call), ' +
   'or write_file with the first part of the file and continue it in the next reply. ' +
   'Reply with exactly one JSON object and nothing else.'
+
+/** The corrective message with the reason the previous reply was rejected,
+    so the model can fix that one thing instead of guessing. */
+export function correctiveMessageFor(reason: string): string {
+  return `${CORRECTIVE_SYSTEM_MESSAGE}\nWhy the previous reply was rejected: ${reason}`
+}
 
 /** Removes markdown code fences (```json ... ``` and bare ```). */
 export function stripCodeFences(text: string): string {
@@ -296,4 +303,73 @@ export function parseAgentReplyWithProse(text: string, allowedTools: AllowedTool
   const trimmed = text.trim()
   if (trimmed.length === 0) return { kind: 'broken' }
   return { kind: 'prose', text: trimmed }
+}
+
+/** The reason one parsed JSON object is not a valid reply, or null when it
+    is. Pure and shared by diagnoseAgentReply so the repair retry can say
+    what to fix. */
+function diagnoseReplyObject(o: Record<string, unknown>, allowedTools: AllowedToolName[]): string | null {
+  if ('answer' in o) {
+    if (typeof o['answer'] !== 'string') return 'the "answer" field must be a string'
+    if (o['answer'].trim().length === 0) return 'the "answer" field was empty'
+    return null
+  }
+  if (typeof o['tool'] !== 'string' && typeof o['name'] === 'string' && ('arguments' in o || 'parameters' in o)) {
+    if (!allowedTools.includes(o['name'] as AllowedToolName)) return `the tool "${o['name']}" is not available; use one of the tools listed in Available tools`
+    const native = o['arguments'] ?? o['parameters']
+    if (typeof native === 'string') {
+      try { JSON.parse(native) } catch { return 'the "arguments" string is not valid JSON' }
+    }
+    if (native !== undefined && (native === null || typeof native !== 'object' || Array.isArray(native))) return '"arguments" must be a JSON object'
+    return null
+  }
+  if ('tool' in o) {
+    if (typeof o['tool'] !== 'string') return '"tool" must be a string tool name'
+    if (!allowedTools.includes(o['tool'] as AllowedToolName)) return `the tool "${o['tool']}" is not available; use one of the tools listed in Available tools`
+    const args = o['args']
+    if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) return '"args" must be a JSON object'
+    return null
+  }
+  return 'the JSON object has neither a "tool" call nor an "answer"'
+}
+
+/** The reason a native (delta.tool_calls) call is not a valid reply, or null
+    when it would parse. */
+export function diagnoseNativeToolCall(call: NativeToolCall, allowedTools: AllowedToolName[]): string | null {
+  if (!allowedTools.includes(call.name as AllowedToolName)) return `the tool "${call.name}" is not available; use one of the tools listed in Available tools`
+  const raw = call.arguments.trim()
+  if (raw.length === 0) return null
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return `the native call to "${call.name}" carried arguments that are not valid JSON` }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return `the native call to "${call.name}" carried arguments that are not a JSON object`
+  return null
+}
+
+/** Why a reply that decideTurn judged invalid was rejected, in one sentence
+    for the repair retry, or null when the reply is in fact a valid call or
+    prose (no diagnosis to give). */
+export function diagnoseAgentReply(text: string, allowedTools: AllowedToolName[]): string | null {
+  if (typeof text !== 'string' || text.trim().length === 0) return 'the reply was empty'
+  const xml = parseXmlInvoke(text, allowedTools) ?? parseXmlToolCall(text, allowedTools)
+  if (xml) return null
+  if (/<invoke\s+name\s*=\s*"([^"]+)"|<function\s*=\s*([\w.-]+)/.test(normalizeDsml(text))) {
+    const name = /<invoke\s+name\s*=\s*"([^"]+)"/.exec(normalizeDsml(text))?.[1] ?? /<function\s*=\s*([\w.-]+)/.exec(text)?.[1]
+    if (name && !allowedTools.includes(name as AllowedToolName)) return `the XML tool call names "${name}", which is not available; use one of the tools listed in Available tools`
+    return 'the XML tool call could not be parsed; send the call as one JSON object {"tool": "<name>", "args": {...}}'
+  }
+  let sawBalanced = false
+  for (const candidate of [text, stripCodeFences(text)]) {
+    for (const raw of extractAllJsonObjects(candidate)) {
+      sawBalanced = true
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { continue }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      const reason = diagnoseReplyObject(parsed as Record<string, unknown>, allowedTools)
+      if (reason === null) return null
+      return reason
+    }
+  }
+  if (sawBalanced) return 'the JSON object is not valid JSON (syntax error)'
+  if (ATTEMPT_RE.test(normalizeDsml(text)) || ATTEMPT_RE.test(stripCodeFences(normalizeDsml(text)))) return 'the JSON object is incomplete or unbalanced (no closing })'
+  return null
 }

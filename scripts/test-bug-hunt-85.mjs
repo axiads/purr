@@ -221,6 +221,10 @@ await check('F02 loop: Stop while the compaction summary streams ends the run; n
       const all = []
       runId = loop.startAgentRun({ sessionId: session.id, prompt: 'read three pages', filePaths: [] }, (ev) => {
         all.push(ev)
+        // after the first fetch_url the run is tainted, so every further
+        // fetch asks for confirmation (egress re-armed); approve them so
+        // the run reaches the compaction summary this check is about
+        if (ev.kind === 'confirm') setImmediate(() => loop.confirmAgentRun(runId, true))
         if (ev.kind === 'done' || (ev.kind === 'error' && ev.fatal)) resolve(all)
       })
     }), 20000, 'the run')

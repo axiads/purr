@@ -8,7 +8,7 @@
    emit JSON tables and reports without truncation.
    ============================================================ */
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync } from 'node:fs'
+import { lstatSync, realpathSync, readdirSync } from 'node:fs'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
 import type { ModeId, ToolName } from '../../../../shared/contracts/agent'
 import { isInternalPath, isPurrSegment } from './checkpoints'
@@ -419,17 +419,31 @@ export interface ContainmentContext {
 /** Prompt-injection hardening: sensitive file names refused by every file
     tool, in every permission mode. `.env*` is blocked except the placeholder
     variants (.env.example, .env.sample, .env.template, with any suffix after
-    them); *.pem and *.key, id_rsa* and id_ed25519* keys, and credentials*
-    are always blocked. Case-insensitive on the base name. */
+    them); *.pem, *.p12 and *.pfx, the SSH key names (id_rsa*, id_ed25519*,
+    id_ecdsa*, id_dsa*, id_ed448*), the credential stores (.git-credentials,
+    .netrc, .npmrc, .pgpass), credentials* and private-key-looking *.key
+    names are always blocked. A plain *.key is not: Keynote documents use
+    the same extension. Case-insensitive on the base name. */
 export function isSensitiveFileName(name: string): boolean {
   const lower = name.toLowerCase()
   if (/^\.env\.(example|sample|template)(\..*)?$/.test(lower)) return false
   // every .env* name (.env, .env.local, .env-prod, .envrc): the placeholder
   // variants above already returned false
   if (lower.startsWith('.env')) return true
-  if (lower.endsWith('.pem') || lower.endsWith('.key')) return true
-  if (lower.startsWith('id_rsa') || lower.startsWith('id_ed25519')) return true
+  if (lower === '.git-credentials' || lower === '.netrc' || lower === '.npmrc' || lower === '.pgpass') return true
+  if (lower.endsWith('.pem') || lower.endsWith('.p12') || lower.endsWith('.pfx')) return true
+  if (lower.startsWith('id_rsa') || lower.startsWith('id_ed25519') || lower.startsWith('id_ecdsa') || lower.startsWith('id_dsa') || lower.startsWith('id_ed448')) return true
   if (lower.startsWith('credentials')) return true
+  if (lower.endsWith('.key')) {
+    const stem = lower.slice(0, -'.key'.length)
+    // a key file, not a Keynote document: the bare name, a generic key
+    // noun (server.key, tls.key, api.key), a stem ending in 'key', or an
+    // ssh/private/api/secret marker. Descriptive document names
+    // (Presentation.key, My Talk.key) stay allowed.
+    if (stem === 'key' || stem.endsWith('key')) return true
+    if (['server', 'tls', 'ssl', 'private', 'api', 'secret', 'ssh', 'client', 'host', 'root', 'ca', 'cert', 'main', 'local', 'prod', 'production', 'dev', 'staging', 'master', 'token', 'encryption', 'keystore', 'credential', 'credentials', 'vault', 'cipher', 'signing', 'jwt', 'auth'].includes(stem)) return true
+    return /(^|[-_.])(private|id_|api[-_]?key|secret[-_]?key|ssh[-_]?key|master|token|encryption|keystore|credential)([-_.]|$)/.test(stem)
+  }
   return false
 }
 
@@ -488,6 +502,20 @@ export function resolveContainedPath(raw: unknown, ctx: ContainmentContext): str
   const insideWork = ctx.workFolder !== null && isInside(resolve(ctx.workFolder), abs)
   if (!insideWork && !isAttached) {
     throw new Error(`Path rejected (outside the work folder and the attached files): ${safePreview(trimmed)}`)
+  }
+  // the lexical name can lie: a symlink inside the work folder pointing
+  // at a sensitive file (notes.txt -> .env) must be judged on its target,
+  // in every mode (the code-mode symlink walk is separate). A path that
+  // does not exist yet has no target to follow.
+  if (!isAttached) {
+    try {
+      if (isSensitiveFileName(basename(realpathSync(abs)))) {
+        throw new Error(`Path rejected (sensitive file): ${safePreview(trimmed)}`)
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith('Path rejected')) throw e
+      // missing path or unreadable target: the lexical checks already ran
+    }
   }
   return abs
 }

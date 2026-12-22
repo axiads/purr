@@ -110,6 +110,21 @@ export interface ChatStats {
       (usage.completion_tokens_details.reasoning_tokens); absent = none
       reported, never estimated */
   reasoningTokens?: number
+  /** Local reliability counters of the run (repair retries, cuts,
+      verification nudges, compactions, guard refusals). Never sent anywhere:
+      the terminal done event carries them for display and tuning only. */
+  runEvents?: RunEvents
+}
+
+/** Reliability-event counts of one agent run, recorded by the loop. */
+export interface RunEvents {
+  repairRetries: number
+  cutRetries: number
+  cuts: number
+  verificationNudges: number
+  /** messages stubbed by context compaction, summed over the run */
+  compactions: number
+  guardRefusals: number
 }
 
 export interface ChatRequest {
