@@ -6,6 +6,8 @@
 
 <p><b>Your local AI agent: chat, documents and code, on your own computer.</b></p>
 
+<p>An open-source agent harness with its own agent loop, tools, approvals and context compaction, built for 7B to 35B local models.</p>
+
 <p>Local models or a cloud API with your own key. No account, no telemetry, no runtime dependencies.</p>
 
 <p>
